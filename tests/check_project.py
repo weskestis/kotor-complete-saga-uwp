@@ -15,7 +15,7 @@ assert P.find('.//m:CompileAsWinRT',ns).text=='true'
 assert {el.attrib['Include'] for el in P.findall('.//m:ClCompile',ns) if 'Include' in el.attrib} >= {
     'App.cpp','GraphicsHost.cpp',r'..\..\src\GraphicsMenu.cpp',r'..\..\src\FramePacer.cpp'}
 assert M.find('.//a:TargetDeviceFamily',ns).attrib['Name']=='Windows.Universal'
-assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.3.0'
+assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.4.0'
 for img in P.findall('.//m:Image',ns):
     assert (proj.parent/img.attrib['Include'].replace('\\','/')).is_file(), img.attrib
 for f in ['App.cpp','GraphicsHost.cpp','GraphicsHost.hpp','Package.appxmanifest']:
@@ -34,8 +34,20 @@ assert 'FATAL render' in (proj.parent/'App.cpp').read_text()
 assert 'diagnostics.log' in (proj.parent/'App.cpp').read_text()
 assert 'Remove-Item -Path $storePath' in script.read_text()
 assert 'signing cert' in script.read_text().lower()
-assert 'CP1D' in (proj.parent/'GraphicsHost.cpp').read_text()
+assert 'CP1E' in (proj.parent/'GraphicsHost.cpp').read_text()
 assert 'CreateTexture2D' in (proj.parent/'GraphicsHost.cpp').read_text()
 assert 'sceneBitmap_' in (proj.parent/'GraphicsHost.cpp').read_text()
 assert '4K/120 SELECTION DOES NOT GUARANTEE' in (proj.parent/'GraphicsHost.cpp').read_text()
-print('CP1D: offscreen scene, diagnostics, and Windows CI packaging validated structurally')
+print('CP1E: offscreen scene, diagnostics, and Windows CI packaging validated structurally')
+
+assert M.find('.//a:Identity',ns).attrib['Name']=='KotorSaga.CP1D.PlatformProbe'
+sources={el.attrib['Include'] for el in P.findall('.//m:ClCompile',ns) if 'Include' in el.attrib}
+assert 'MeshPreview.cpp' in sources
+for name in ('TextureLibrary','TexturePack','TextureDecoder'):
+    assert '..\\..\\src\\'+name+'.cpp' in sources
+shaders={el.attrib['Include'] for el in P.findall('.//m:FxCompile',ns)}
+assert shaders=={'PreviewVS.hlsl','PreviewPS.hlsl'}
+for shader in shaders:
+    assert (proj.parent/shader).is_file()
+    assert shader.replace('.hlsl','.cso') in (root/'ci/verify-package.ps1').read_text()
+print('Texture library, D3D mesh and shader packaging checks present')

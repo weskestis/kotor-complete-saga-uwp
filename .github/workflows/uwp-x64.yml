@@ -1,4 +1,4 @@
-name: KOTOR Saga CP1D / Xbox UWP x64 package
+name: KOTOR Saga CP1E / Xbox UWP x64 package
 on:
   workflow_dispatch:
   push:
@@ -34,7 +34,7 @@ jobs:
       - name: Save development APPX and PUBLIC certificate
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1D-Xbox-UWP-x64
+          name: KotorSaga-CP1E-Xbox-UWP-x64
           path: |
             appx-output/**/*.appx
             appx-output/**/*.msix
@@ -46,7 +46,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1D-Windows-Build-Logs
+          name: KotorSaga-CP1E-Windows-Build-Logs
           path: |
             appx-output/**/*.binlog
             appx-output/**/build-transcript.txt

@@ -9,6 +9,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
+#include <utility>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -72,7 +74,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1D / 0.1.3: game host created");
+        diagnostic("CP1E / 0.1.4: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -95,6 +97,7 @@ public:
             renderer_=std::make_unique<xbox::GraphicsHost>();
             renderer_->initialize(reinterpret_cast<IUnknown*>(window_));
             diagnostic("Direct3D 11 / Direct2D initialized");
+            requestTexture(0,1);
         } catch(const std::exception& e) {
             diagnostic(std::string("FATAL initialize: ")+e.what());
             renderer_.reset(); closed_=true;
@@ -112,6 +115,8 @@ public:
                 window_->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
                 continue;
             }
+            if(closed_)break;
+            finishTexture();
             pollGamepad();
             const auto now=std::chrono::steady_clock::now();
             const double elapsed=std::chrono::duration<double>(now-start).count();
@@ -152,7 +157,60 @@ public:
     }
     virtual void Uninitialize() {renderer_.reset();}
 private:
+    // A single worker owns the index and decodes at most one request at a
+    // time. Only the UI thread touches the graphics device or the renderer.
+    void requestTexture(int step,unsigned game) {
+        if(!renderer_ || pending_.valid())return;
+        renderer_->loading(game);
+        try {
+            auto root=configPath().parent_path();
+            auto library=library_;
+            pending_=std::async(std::launch::async,[root,game,step,library]() {
+                return step==0?library->scan(root,game):library->move(step);
+            });
+            game_=game;
+        } catch(...) {
+            renderer_->failed("Could not start the loader. Press A to retry.");
+            diagnostic("Resource worker could not start");
+        }
+    }
+    void finishTexture() {
+        if(!pending_.valid() || pending_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        try {
+            auto preview=pending_.get();
+            std::ostringstream info;
+            info<<"KOTOR"<<preview.game<<" resources="<<preview.count<<" source="<<preview.source
+                <<" name="<<preview.name<<" size="<<preview.image.width<<"x"<<preview.image.height
+                <<" calibration="<<preview.calibration<<" warning="<<preview.warning;
+            diagnostic(info.str());
+            auto warning=renderer_->setPreview(std::move(preview));
+            if(!warning.empty())diagnostic("Preview: "+warning);
+        } catch(const std::exception& e) {
+            diagnostic(std::string("Texture load failed: ")+e.what());
+            renderer_->failed("Texture load failed. Press A to rescan.");
+        } catch(...) {
+            diagnostic("Unknown error loading texture");
+            renderer_->failed("Texture load failed. Press A to rescan.");
+        }
+    }
+    void resourceKey(unsigned key) {
+        if(!renderer_ || menu_.visible())return;
+        if(key==0)renderer_->toggleProbe();
+        if(renderer_->probe())return;
+        if(key==1)renderer_->toggleMesh();
+        if(key==2)requestTexture(0,game_==1?2:1);
+    }
     void action(video::MenuAction a) {
+        if(!menu_.visible() && renderer_ && !renderer_->probe()) {
+            switch(a) {
+                case video::MenuAction::Left: requestTexture(-1,game_);return;
+                case video::MenuAction::Right: requestTexture(1,game_);return;
+                case video::MenuAction::Up: requestTexture(-25,game_);return;
+                case video::MenuAction::Down: requestTexture(25,game_);return;
+                case video::MenuAction::Confirm: requestTexture(0,game_);return;
+                default:break;
+            }
+        }
         if(menu_.dispatch(a)) {
             pacer_.setCap(menu_.settings().fpsCap);
             pacer_.reset();
@@ -166,7 +224,10 @@ private:
         const unsigned current=static_cast<unsigned>(reading.Buttons);
         const unsigned pressed=current&~previousButtons_;
         previousButtons_=current;
-        if(pressed&bits(GamepadButtons::Menu))action(video::MenuAction::Menu);
+        if(pressed&bits(GamepadButtons::Menu)){action(video::MenuAction::Menu);return;}
+        if(pressed&bits(GamepadButtons::Y))resourceKey(0);
+        if(pressed&bits(GamepadButtons::X))resourceKey(1);
+        if(pressed&(bits(GamepadButtons::LeftShoulder)|bits(GamepadButtons::RightShoulder)))resourceKey(2);
         if(pressed&bits(GamepadButtons::B))action(video::MenuAction::Back);
         if(pressed&bits(GamepadButtons::DPadUp))action(video::MenuAction::Up);
         if(pressed&bits(GamepadButtons::DPadDown))action(video::MenuAction::Down);
@@ -176,6 +237,9 @@ private:
     }
     void onKeyDown(CoreWindow^,KeyEventArgs^ e) {
         switch(e->VirtualKey) {
+        case VirtualKey::Y: resourceKey(0);break;
+        case VirtualKey::X: resourceKey(1);break;
+        case VirtualKey::Tab: resourceKey(2);break;
         case VirtualKey::F1: action(video::MenuAction::Menu);break;
         case VirtualKey::Escape: action(video::MenuAction::Back);break;
         case VirtualKey::Up: action(video::MenuAction::Up);break;
@@ -204,6 +268,9 @@ private:
     std::unique_ptr<xbox::GraphicsHost> renderer_;
     video::GraphicsMenu menu_;
     video::FramePacer pacer_;
+    std::shared_ptr<saga::TextureLibrary> library_{std::make_shared<saga::TextureLibrary>()};
+    std::future<saga::Preview> pending_;
+    unsigned game_{1};
     unsigned previousButtons_{0};
     bool closed_{false};
     bool visible_{true};

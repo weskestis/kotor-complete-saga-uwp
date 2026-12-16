@@ -59,15 +59,35 @@
   <ItemGroup>
     <ClCompile Include="App.cpp" />
     <ClCompile Include="GraphicsHost.cpp" />
+    <ClCompile Include="MeshPreview.cpp" />
+    <ClCompile Include="..\..\src\TexturePack.cpp" />
+    <ClCompile Include="..\..\src\TextureDecoder.cpp" />
+    <ClCompile Include="..\..\src\TextureLibrary.cpp" />
     <ClCompile Include="..\..\src\GraphicsSettings.cpp" />
     <ClCompile Include="..\..\src\GraphicsMenu.cpp" />
     <ClCompile Include="..\..\src\FramePacer.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="GraphicsHost.hpp" />
+    <ClInclude Include="MeshPreview.hpp" />
+    <ClInclude Include="..\..\src\TexturePack.hpp" />
+    <ClInclude Include="..\..\src\TextureDecoder.hpp" />
+    <ClInclude Include="..\..\src\TextureLibrary.hpp" />
     <ClInclude Include="..\..\src\GraphicsSettings.hpp" />
     <ClInclude Include="..\..\src\GraphicsMenu.hpp" />
     <ClInclude Include="..\..\src\FramePacer.hpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <FxCompile Include="PreviewVS.hlsl">
+      <ShaderType>Vertex</ShaderType><ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName><ObjectFileOutput>$(OutDir)%(Filename).cso</ObjectFileOutput>
+      <DeploymentContent>true</DeploymentContent>
+    </FxCompile>
+    <FxCompile Include="PreviewPS.hlsl">
+      <ShaderType>Pixel</ShaderType><ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName><ObjectFileOutput>$(OutDir)%(Filename).cso</ObjectFileOutput>
+      <DeploymentContent>true</DeploymentContent>
+    </FxCompile>
   </ItemGroup>
   <ItemGroup>
     <AppxManifest Include="Package.appxmanifest"><SubType>Designer</SubType></AppxManifest>

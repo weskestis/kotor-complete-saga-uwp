@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <d2d1_1.h>
+#include "MeshPreview.hpp"
+#include "../../src/TextureLibrary.hpp"
 #include <d3d11_1.h>
 #include <dwrite.h>
 #include <dxgi1_3.h>
@@ -10,13 +12,19 @@
 #include "../../src/GraphicsMenu.hpp"
 
 namespace kotor::xbox {
-// CP1C: real GPU offscreen target + scaled swap-chain output, NO KOTOR gameplay.
+// CP1E resource viewer with the CP1D graphics probe retained for comparison.
 class GraphicsHost final {
 public:
     void initialize(IUnknown* coreWindow);
     void resize();
     void draw(const video::GraphicsMenu& menu, float fps, double elapsedSeconds);
     void trim();
+    void loading(unsigned game) { loading_=true; currentGame_=game; }
+    void failed(const std::string& reason);
+    std::string setPreview(saga::Preview preview);
+    void toggleProbe() { probe_=!probe_; }
+    bool probe() const { return probe_; }
+    void toggleMesh() { if(meshReady_)showMesh_=!showMesh_; }
     uint32_t width() const noexcept { return width_; }
     uint32_t height() const noexcept { return height_; }
     uint32_t sceneWidth() const noexcept { return sceneWidth_; }
@@ -25,6 +33,18 @@ private:
     void createSizeDependentResources(bool resizeBuffers);
     void ensureSceneTarget(const video::GraphicsSettings& settings);
     void drawScene(double elapsedSeconds);
+    void drawPreview(double seconds);
+    void drawLabels(const video::GraphicsSettings& settings,float fps);
+    void label(const std::wstring& value,float x,float y,float right,ID2D1Brush* brush,
+               IDWriteTextFormat* font);
+    bool probe_{false}, showMesh_{true}, meshReady_{false}, loading_{false};
+    unsigned currentGame_{1};
+    MeshPreview mesh_;
+    saga::Preview preview_;
+    std::string meshWarning_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> flat_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> caption_, heading_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> lineBrush_,amberBrush_;
     void text(const std::wstring& value, float x, float y, bool selected=false);
     uint32_t width_{0}, height_{0}, sceneWidth_{0}, sceneHeight_{0};
     int requestedWidth_{-1}, requestedHeight_{-1};

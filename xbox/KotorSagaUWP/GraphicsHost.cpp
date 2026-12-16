@@ -2,6 +2,8 @@
 #include "GraphicsHost.hpp"
 #include <d2d1helper.h>
 #include <cmath>
+#include <algorithm>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -48,10 +50,20 @@ void GraphicsHost::initialize(IUnknown* coreWindow) {
     check(dwrite_->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,33.0f,L"en-us",&typeface_),"TextFormat");
     check(typeface_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP),"WordWrapping");
+    auto makeFont=[&](float size,IDWriteTextFormat** format) {
+        check(dwrite_->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_SEMI_BOLD,
+            DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"en-us",format),"Viewer text");
+        check((*format)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP),"Viewer wrapping");
+    };
+    makeFont(25,caption_.GetAddressOf()); makeFont(59,heading_.GetAddressOf());
     createSizeDependentResources(false);
+    try {mesh_.initialize(device_.Get());}
+    catch(const std::exception& ex) {meshWarning_=ex.what();}
+    catch(...) {meshWarning_="Unable to initialize preview shaders";}
 }
 void GraphicsHost::createSizeDependentResources(bool resizeBuffers) {
     if(d2dContext_) d2dContext_->SetTarget(nullptr);
+    lineBrush_.Reset();amberBrush_.Reset();
     whiteBrush_.Reset();greenBrush_.Reset();grayBrush_.Reset();darkBrush_.Reset();
     d2dTarget_.Reset();renderTarget_.Reset();
     context_->OMSetRenderTargets(0,nullptr,nullptr);
@@ -68,10 +80,12 @@ void GraphicsHost::createSizeDependentResources(bool resizeBuffers) {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
     check(d2dContext_->CreateBitmapFromDxgiSurface(surface.Get(),&props,&d2dTarget_),"Backbuffer D2D bitmap");
     d2dContext_->SetTarget(d2dTarget_.Get());
+    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.11f,0.25f,0.29f),&lineBrush_),"line brush");
+    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(1.0f,0.74f,0.33f),&amberBrush_),"warning brush");
     check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.97f,0.99f,0.98f),&whiteBrush_),"white brush");
-    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.13f,0.92f,0.37f),&greenBrush_),"green brush");
-    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.55f,0.70f,0.60f),&grayBrush_),"gray brush");
-    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.015f,0.04f,0.02f),&darkBrush_),"dark brush");
+    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.30f,0.95f,0.72f),&greenBrush_),"green brush");
+    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.57f,0.72f,0.76f),&grayBrush_),"gray brush");
+    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.025f,0.075f,0.096f),&darkBrush_),"dark brush");
 }
 void GraphicsHost::resize() {
     if(!swapChain_)return;
@@ -118,6 +132,118 @@ void GraphicsHost::text(const std::wstring& s,float x,float y,bool selected) {
     d2dContext_->DrawText(s.c_str(),static_cast<UINT32>(s.size()),typeface_.Get(),rc,
         selected?greenBrush_.Get():whiteBrush_.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
+void GraphicsHost::failed(const std::string& reason) {
+    loading_=false; meshReady_=false; flat_.Reset();
+    preview_={}; preview_.game=currentGame_;
+    preview_.name="Preview unavailable"; preview_.warning=reason;
+}
+std::string GraphicsHost::setPreview(saga::Preview preview) {
+    loading_=false; currentGame_=preview.game; meshReady_=false; flat_.Reset();
+    preview_=std::move(preview);
+    auto& image=preview_.image;
+    if(image.rgba.empty())return preview_.warning;
+    // Show the color channels even for materials with a transparent effect mask.
+    auto pixels=std::move(image.rgba);
+    const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
+    for(std::size_t i=0;i<pixels.size();i+=4)std::swap(pixels[i],pixels[i+2]);
+    check(d2dContext_->CreateBitmap(D2D1::SizeU(image.width,image.height),pixels.data(),
+        image.width*4,&props,flat_.GetAddressOf()),"Create flat preview");
+    for(std::size_t i=0;i<pixels.size();i+=4)std::swap(pixels[i],pixels[i+2]);
+    image.rgba.swap(pixels);
+    try {
+        mesh_.setTexture(device_.Get(),image);
+        meshReady_=meshWarning_.empty();
+    } catch(const std::exception& ex) {
+        image.rgba.swap(pixels);
+        preview_.warning="3D upload failed. Showing flat view.";
+        return ex.what();
+    }
+    image.rgba.swap(pixels); // release the CPU buffer after upload
+    if(!meshReady_)preview_.warning="3D unavailable. Showing flat view.";
+    return meshWarning_;
+}
+void GraphicsHost::drawPreview(double seconds) {
+    const float clear[]={0.016f,0.051f,0.071f,1.0f};
+    context_->ClearRenderTargetView(sceneRtv_.Get(),clear);
+    const bool cube=showMesh_ && meshReady_;
+    // 2D and 3D previews both pass through the selected internal render size.
+    d2dContext_->SetTarget(sceneBitmap_.Get());
+    d2dContext_->BeginDraw();
+    d2dContext_->SetTransform(D2D1::Matrix3x2F::Scale(
+        static_cast<float>(sceneWidth_)/1920,static_cast<float>(sceneHeight_)/1080));
+    auto grid=lineBrush_.Get();
+    for(float r:{180.0f,252.0f,324.0f}) {
+        d2dContext_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(1300,528),r,r),grid,1.4f);
+    }
+    for(int i=0;i<72;++i) {
+        const double angle=i*3.14159265/36.0;
+        const float dx=static_cast<float>(std::cos(angle)),dy=static_cast<float>(std::sin(angle));
+        const float inner=i%6==0?305.0f:317.0f;
+        d2dContext_->DrawLine(D2D1::Point2F(1300+inner*dx,528+inner*dy),
+            D2D1::Point2F(1300+324*dx,528+324*dy),grid,2);
+    }
+    if(!loading_ && !cube && flat_) {
+        float w=static_cast<float>(preview_.image.width),h=static_cast<float>(preview_.image.height);
+        float scale=(std::min)(920.0f/w,650.0f/h);
+        const auto rect=D2D1::RectF(1300-scale*w/2,528-scale*h/2,1300+scale*w/2,528+scale*h/2);
+        d2dContext_->DrawBitmap(flat_.Get(),rect,1,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+    check(d2dContext_->EndDraw(),"Texture preview EndDraw");
+    d2dContext_->SetTarget(d2dTarget_.Get());
+    if(!loading_ && cube)mesh_.draw(context_.Get(),sceneRtv_.Get(),sceneWidth_,sceneHeight_,
+        static_cast<float>(std::fmod(seconds*0.46+0.5,6.283185307)));
+}
+void GraphicsHost::label(const std::wstring& value,float x,float y,float right,ID2D1Brush* brush,
+                         IDWriteTextFormat* font) {
+    d2dContext_->DrawText(value.c_str(),static_cast<UINT32>(value.size()),font,
+        D2D1::RectF(x,y,right,y+80),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+void GraphicsHost::drawLabels(const video::GraphicsSettings& settings,float fps) {
+    auto mint=greenBrush_.Get(), white=whiteBrush_.Get(), muted=grayBrush_.Get();
+    auto cap=caption_.Get();
+    auto line=[&](float x,float y,float right,float bottom) {
+        d2dContext_->FillRectangle(D2D1::RectF(x,y,right,bottom),lineBrush_.Get());
+    };
+    line(98,154,1822,156); line(98,908,1822,910); line(750,200,752,852);
+    d2dContext_->FillRectangle(D2D1::RectF(98,79,106,126),mint);
+    label(L"KOTOR   /   COMPLETE SAGA",130,75,795,white,typeface_.Get());
+    label(L"TEXTURE VIEWER    /    CP1E",810,83,1300,mint,cap);
+    auto perf=std::to_wstring(sceneWidth_)+L" x "+std::to_wstring(sceneHeight_);
+    if(settings.fpsOverlay)perf+=L"    /    "+std::to_wstring(static_cast<int>(std::lround(fps)))+L" FPS";
+    label(perf,1460,83,1820,muted,cap);
+    auto folder=L"KOTOR"+std::to_wstring(currentGame_);
+    label(L"LB    /    RB       GAME FOLDER",100,201,720,muted,cap);
+    label(currentGame_==1?L"KOTOR  I":L"KOTOR  II",98,236,720,white,heading_.Get());
+    line(100,340,664,342);
+    if(loading_) {
+        label(L"Reading "+folder+L" ...",100,387,730,mint,typeface_.Get());
+    } else {
+        const auto& p=preview_;
+        auto title=p.calibration?L"BUILT-IN TEST   /   NO GAME TEXTURE":
+            (p.count?L"TEXTURE    "+std::to_wstring(p.index+1)+L"   /   "+std::to_wstring(p.count):L"LOAD ERROR");
+        label(title,100,380,732,mint,cap);
+        label(wide(p.name),98,420,732,white,typeface_.Get());
+        label(wide(p.source),100,477,732,muted,cap);
+        if(flat_) {
+            label(std::to_wstring(p.image.width)+L" x "+std::to_wstring(p.image.height)+
+                (showMesh_ && meshReady_?L"    /    3D":L"    /    FLAT"),100,519,732,white,cap);
+        }
+        line(100,604,664,606);
+        label(L"DEVICE PORTAL    /    UPLOAD TO",100,649,732,muted,cap);
+        label(L"LocalState / "+folder,99,687,732,white,typeface_.Get());
+        label(L"PC files     .erf     .tpc     .tga",100,746,732,muted,cap);
+        if(!p.warning.empty()) {
+            label(wide(p.warning.substr(0,42)),100,795,735,amberBrush_.Get(),cap);
+            if(p.warning.size()>42)label(wide(p.warning.substr(42,42)),100,832,735,amberBrush_.Get(),cap);
+        }
+    }
+    label(L"D-PAD   Browse    /    Up or down skips 25",100,948,695,white,cap);
+    label(L"A   Rescan",719,948,915,mint,cap);
+    label(L"X   Flat / 3D",945,948,1160,white,cap);
+    label(L"Y   Graphics test",1190,948,1488,white,cap);
+    label(L"MENU   Settings",1550,948,1822,white,cap);
+}
 void GraphicsHost::drawScene(double elapsedSeconds) {
     // CP1D diagnostic scene only: offscreen Direct3D target, 2D geometry overlay, no KOTOR models.
     const float pulse=static_cast<float>(0.025*std::sin(elapsedSeconds*1.4));
@@ -146,7 +272,8 @@ void GraphicsHost::drawScene(double elapsedSeconds) {
 }
 void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsedSeconds) {
     ensureSceneTarget(menu.settings());
-    drawScene(elapsedSeconds);
+    if(probe_ || menu.visible())drawScene(elapsedSeconds);
+    else drawPreview(elapsedSeconds);
     const auto& settings=menu.settings();
     d2dContext_->SetTarget(d2dTarget_.Get());
     d2dContext_->BeginDraw();
@@ -156,8 +283,11 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     d2dContext_->SetTransform(D2D1::Matrix3x2F::Scale(
         static_cast<float>(width_)/1920.0f,static_cast<float>(height_)/1080.0f));
+    if(!probe_ && !menu.visible()) {
+        drawLabels(settings,fps);
+    } else {
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / XBOX CP1D",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1E    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);
@@ -177,8 +307,9 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         }
         text(L"DPAD: NAVIGATE     A: INCREASE     B: BACK     MENU: CLOSE",80,980);
     } else {
-        text(L"MENU: GRAPHICS    /    B: BACK, NEVER QUIT",80,960);
+        text(L"Y: TEXTURE VIEWER    /    MENU: GRAPHICS",80,960);
         text(L"4K/120 SELECTION DOES NOT GUARANTEE DISPLAY OR GAME PERFORMANCE",80,1015);
+    }
     }
     check(d2dContext_->EndDraw(),"Backbuffer EndDraw");
     check(swapChain_->Present(settings.vsync?1:0,0),"DXGI Present");

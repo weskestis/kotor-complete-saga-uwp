@@ -35,12 +35,24 @@ foreach ($package in $packages) {
         if (-not $identity) { throw 'Package identity missing from packed manifest.' }
         if ($identity.GetAttribute('Name') -ne 'KotorSaga.CP1D.PlatformProbe') { throw "Unexpected identity $($identity.GetAttribute('Name'))" }
         if ($identity.GetAttribute('Publisher') -ne $expectedPublisher) { throw 'Packaged publisher mismatch.' }
-        if ($identity.GetAttribute('Version') -ne '0.1.3.0') { throw 'Incorrect package version.' }
+        if ($identity.GetAttribute('Version') -ne '0.1.4.0') { throw 'Incorrect package version.' }
         $cpu = $identity.GetAttribute('ProcessorArchitecture')
         if ($cpu -and $cpu -ne 'x64') { throw "Unexpected package architecture $cpu" }
         if ($Signed -and -not ($archive.Entries | Where-Object { $_.FullName -eq 'AppxSignature.p7x' })) { throw 'Signed package has no signature entry.' }
+        foreach ($name in @('PreviewVS.cso','PreviewPS.cso')) {
+            $shader = $archive.GetEntry($name)
+            if (-not $shader -or $shader.Length -lt 32) { throw "Missing compiled shader in package root: $name" }
+        }
         $sizeKiB = [math]::Round($package.Length/1KB,1)
         Write-Host "Verified $($package.Name) ($sizeKiB KiB), Version $($identity.GetAttribute('Version')), CPU $cpu"
     } finally { $archive.Dispose() }
 }
-'Native gameplay: NOT INCLUDED. Xbox runtime: NOT VERIFIED.' | Set-Content -Path (Join-Path $PackageDir 'PACKAGE-READ-ME.txt')
+@(
+    'CP1E 0.1.4.0 - Texture viewer only. Xbox runtime unverified.'
+    'Install MSIX and x64 Microsoft.VCLibs dependency using Xbox Device Portal.'
+    'Launch once. No game files required for the built-in test chart.'
+    'Copy one PC texture .tga, .tpc or .erf to LocalState/KOTOR1 or LocalState/KOTOR2.'
+    'LB/RB switches folders. A rescans. D-pad browses. X changes 3D/flat. Y toggles the graphics test.'
+    'MENU opens settings. B closes settings. Start at 1080p / 60.'
+    'See LocalState/diagnostics.log for the load result.'
+) | Set-Content -Path (Join-Path $PackageDir 'PACKAGE-READ-ME.txt')
