@@ -17,6 +17,7 @@
 #include <sstream>
 #include <iomanip>
 #include <exception>
+#include <stdexcept>
 
 using namespace Windows::ApplicationModel;
 using namespace Windows::ApplicationModel::Activation;
@@ -67,6 +68,7 @@ namespace {
         } catch(...) {} // Never permit logging to crash a running game.
         OutputDebugStringA(("KotorSaga: "+message+"\n").c_str());
     }
+    enum class ViewerAction { Probe, Mesh, SwitchGame };
     unsigned bits(GamepadButtons button) {return static_cast<unsigned>(button);}
 }
 
@@ -84,7 +86,6 @@ public:
         CoreApplication::Resuming+=ref new EventHandler<Platform::Object^>(this,&SagaView::onResuming);
     }
     virtual void SetWindow(CoreWindow^ window) {
-        window_=window;
         window->Closed+=ref new TypedEventHandler<CoreWindow^,CoreWindowEventArgs^>(this,&SagaView::onClosed);
         window->VisibilityChanged+=ref new TypedEventHandler<CoreWindow^,VisibilityChangedEventArgs^>(
             this,&SagaView::onVisibility);
@@ -95,7 +96,9 @@ public:
     virtual void Load(Platform::String^) {
         try {
             renderer_=std::make_unique<xbox::GraphicsHost>();
-            renderer_->initialize(reinterpret_cast<IUnknown*>(window_));
+            auto window=CoreWindow::GetForCurrentThread();
+            if(!window)throw std::runtime_error("Missing CoreWindow");
+            renderer_->initialize(reinterpret_cast<IUnknown*>(window));
             diagnostic("Direct3D 11 / Direct2D initialized");
             requestTexture(0,1);
         } catch(const std::exception& e) {
@@ -107,15 +110,17 @@ public:
         }
     }
     virtual void Run() {
+        if(closed_)return;
+        const auto dispatcher=CoreWindow::GetForCurrentThread()->Dispatcher;
         const auto start=std::chrono::steady_clock::now();
         while(!closed_) {
-            window_->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+            dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
+            if(closed_)break;
             if(!visible_) {
                 pacer_.reset();
-                window_->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
+                dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
                 continue;
             }
-            if(closed_)break;
             finishTexture();
             pollGamepad();
             const auto now=std::chrono::steady_clock::now();
@@ -193,12 +198,12 @@ private:
             renderer_->failed("Texture load failed. Press A to rescan.");
         }
     }
-    void resourceKey(unsigned key) {
+    void resourceKey(ViewerAction key) {
         if(!renderer_ || menu_.visible())return;
-        if(key==0)renderer_->toggleProbe();
+        if(key==ViewerAction::Probe){renderer_->toggleProbe();return;}
         if(renderer_->probe())return;
-        if(key==1)renderer_->toggleMesh();
-        if(key==2)requestTexture(0,game_==1?2:1);
+        if(key==ViewerAction::Mesh)renderer_->toggleMesh();
+        if(key==ViewerAction::SwitchGame)requestTexture(0,game_==1?2:1);
     }
     void action(video::MenuAction a) {
         if(!menu_.visible() && renderer_ && !renderer_->probe()) {
@@ -225,9 +230,9 @@ private:
         const unsigned pressed=current&~previousButtons_;
         previousButtons_=current;
         if(pressed&bits(GamepadButtons::Menu)){action(video::MenuAction::Menu);return;}
-        if(pressed&bits(GamepadButtons::Y))resourceKey(0);
-        if(pressed&bits(GamepadButtons::X))resourceKey(1);
-        if(pressed&(bits(GamepadButtons::LeftShoulder)|bits(GamepadButtons::RightShoulder)))resourceKey(2);
+        if(pressed&bits(GamepadButtons::Y))resourceKey(ViewerAction::Probe);
+        if(pressed&bits(GamepadButtons::X))resourceKey(ViewerAction::Mesh);
+        if(pressed&(bits(GamepadButtons::LeftShoulder)|bits(GamepadButtons::RightShoulder)))resourceKey(ViewerAction::SwitchGame);
         if(pressed&bits(GamepadButtons::B))action(video::MenuAction::Back);
         if(pressed&bits(GamepadButtons::DPadUp))action(video::MenuAction::Up);
         if(pressed&bits(GamepadButtons::DPadDown))action(video::MenuAction::Down);
@@ -237,9 +242,9 @@ private:
     }
     void onKeyDown(CoreWindow^,KeyEventArgs^ e) {
         switch(e->VirtualKey) {
-        case VirtualKey::Y: resourceKey(0);break;
-        case VirtualKey::X: resourceKey(1);break;
-        case VirtualKey::Tab: resourceKey(2);break;
+        case VirtualKey::Y: resourceKey(ViewerAction::Probe);break;
+        case VirtualKey::X: resourceKey(ViewerAction::Mesh);break;
+        case VirtualKey::Tab: resourceKey(ViewerAction::SwitchGame);break;
         case VirtualKey::F1: action(video::MenuAction::Menu);break;
         case VirtualKey::Escape: action(video::MenuAction::Back);break;
         case VirtualKey::Up: action(video::MenuAction::Up);break;
@@ -250,7 +255,7 @@ private:
         default: break;
         }
     }
-    void onActivated(CoreApplicationView^,IActivatedEventArgs^) {window_->Activate();}
+    void onActivated(CoreApplicationView^,IActivatedEventArgs^) {CoreWindow::GetForCurrentThread()->Activate();}
     void onClosed(CoreWindow^,CoreWindowEventArgs^) {closed_=true;}
     void onVisibility(CoreWindow^,VisibilityChangedEventArgs^ e) {visible_=e->Visible;}
     void onSizeChanged(CoreWindow^,WindowSizeChangedEventArgs^) {
@@ -264,7 +269,6 @@ private:
     }
     void onResuming(Platform::Object^,Platform::Object^) {pacer_.reset();}
 
-    CoreWindow^ window_{nullptr};
     std::unique_ptr<xbox::GraphicsHost> renderer_;
     video::GraphicsMenu menu_;
     video::FramePacer pacer_;

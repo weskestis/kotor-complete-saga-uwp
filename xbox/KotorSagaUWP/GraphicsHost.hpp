@@ -34,6 +34,7 @@ private:
     void ensureSceneTarget(const video::GraphicsSettings& settings);
     void drawScene(double elapsedSeconds);
     void drawPreview(double seconds);
+    void drawDiagnostics(const video::GraphicsMenu& menu,float fps);
     void drawLabels(const video::GraphicsSettings& settings,float fps);
     void label(const std::wstring& value,float x,float y,float right,ID2D1Brush* brush,
                IDWriteTextFormat* font);
@@ -48,7 +49,6 @@ private:
     void text(const std::wstring& value, float x, float y, bool selected=false);
     uint32_t width_{0}, height_{0}, sceneWidth_{0}, sceneHeight_{0};
     int requestedWidth_{-1}, requestedHeight_{-1};
-    IUnknown* window_{nullptr}; // Borrowed: owned by CoreWindow for host lifetime.
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swapChain_;

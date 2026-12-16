@@ -17,7 +17,6 @@ namespace {
     std::wstring wide(const std::string& s) {return std::wstring(s.begin(),s.end());}
 }
 void GraphicsHost::initialize(IUnknown* coreWindow) {
-    window_=coreWindow;
     constexpr D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
     D3D_FEATURE_LEVEL actual{};
     HRESULT hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,
@@ -40,7 +39,7 @@ void GraphicsHost::initialize(IUnknown* coreWindow) {
     desc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     desc.Scaling=DXGI_SCALING_STRETCH;
     desc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
-    check(factory->CreateSwapChainForCoreWindow(device_.Get(),window_,&desc,nullptr,&swapChain_),"CreateSwapChainForCoreWindow");
+    check(factory->CreateSwapChainForCoreWindow(device_.Get(),coreWindow,&desc,nullptr,&swapChain_),"CreateSwapChainForCoreWindow");
     check(dxgiDevice->SetMaximumFrameLatency(1),"SetMaximumFrameLatency");
     check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), nullptr, reinterpret_cast<void**>(d2dFactory_.GetAddressOf())),"D2D factory");
     check(d2dFactory_->CreateDevice(dxgiDevice.Get(),&d2dDevice_),"D2D device");
@@ -143,25 +142,23 @@ std::string GraphicsHost::setPreview(saga::Preview preview) {
     auto& image=preview_.image;
     if(image.rgba.empty())return preview_.warning;
     // Show the color channels even for materials with a transparent effect mask.
+    std::string warning=meshWarning_;
+    if(warning.empty()) {
+        try {
+            mesh_.setTexture(device_.Get(),image);
+            meshReady_=true;
+        } catch(const std::exception& ex) {warning=ex.what();}
+    }
+    if(!meshReady_)preview_.warning="3D unavailable. Showing flat view.";
+    // The D3D shader consumes RGBA. Convert once in place for Direct2D,
+    // then let the CPU pixel storage go when this method returns.
     auto pixels=std::move(image.rgba);
     const auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
     for(std::size_t i=0;i<pixels.size();i+=4)std::swap(pixels[i],pixels[i+2]);
     check(d2dContext_->CreateBitmap(D2D1::SizeU(image.width,image.height),pixels.data(),
         image.width*4,&props,flat_.GetAddressOf()),"Create flat preview");
-    for(std::size_t i=0;i<pixels.size();i+=4)std::swap(pixels[i],pixels[i+2]);
-    image.rgba.swap(pixels);
-    try {
-        mesh_.setTexture(device_.Get(),image);
-        meshReady_=meshWarning_.empty();
-    } catch(const std::exception& ex) {
-        image.rgba.swap(pixels);
-        preview_.warning="3D upload failed. Showing flat view.";
-        return ex.what();
-    }
-    image.rgba.swap(pixels); // release the CPU buffer after upload
-    if(!meshReady_)preview_.warning="3D unavailable. Showing flat view.";
-    return meshWarning_;
+    return warning;
 }
 void GraphicsHost::drawPreview(double seconds) {
     const float clear[]={0.016f,0.051f,0.071f,1.0f};
@@ -283,9 +280,13 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     d2dContext_->SetTransform(D2D1::Matrix3x2F::Scale(
         static_cast<float>(width_)/1920.0f,static_cast<float>(height_)/1080.0f));
-    if(!probe_ && !menu.visible()) {
-        drawLabels(settings,fps);
-    } else {
+    if(!probe_ && !menu.visible())drawLabels(settings,fps);
+    else drawDiagnostics(menu,fps);
+    check(d2dContext_->EndDraw(),"Backbuffer EndDraw");
+    check(swapChain_->Present(settings.vsync?1:0,0),"DXGI Present");
+}
+void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
+    const auto& settings=menu.settings();
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
     text(L"KOTOR COMPLETE SAGA / CP1E    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
@@ -310,9 +311,6 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         text(L"Y: TEXTURE VIEWER    /    MENU: GRAPHICS",80,960);
         text(L"4K/120 SELECTION DOES NOT GUARANTEE DISPLAY OR GAME PERFORMANCE",80,1015);
     }
-    }
-    check(d2dContext_->EndDraw(),"Backbuffer EndDraw");
-    check(swapChain_->Present(settings.vsync?1:0,0),"DXGI Present");
 }
 void GraphicsHost::trim() {
     ComPtr<IDXGIDevice3> dxgi;

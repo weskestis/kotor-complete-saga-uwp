@@ -2,15 +2,15 @@
 
 A non-commercial experimental native Xbox Series X Developer Mode host for *Star Wars: Knights of the Old Republic* and *Knights of the Old Republic II*.
 
-## Status — Checkpoint 1D handoff
+## CP1E · Texture viewer · 0.1.4.0
 
-- CP1D version 0.1.3 source code is committed to this repository (`src/`, `xbox/`, `ci/`, `docs/`, `tests/`).
-- Rendering host: Direct3D 11 / x64 UWP proof of concept, **not** KOTOR gameplay.
-- Graphics menu target: 720p through 4K, frame cap up to 120 FPS. Actual performance not measured on Xbox.
-- Windows UWP x64 compilation, development signing, and package verification: **passed on GitHub Actions** ([successful run](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/43778112398)). Xbox installation and hardware performance: **not yet tested**.
-- No proprietary KOTOR game files included.
+[Install on Xbox and try the controls](docs/CP1E-XBOX.md)
 
-The CP1D source has been imported, including the original build scripts and sample imagery. The CI runs exposed and helped fix a Direct2D factory compilation issue, missing UWP manifest metadata, and package verification of framework dependencies. The successful CI artifact includes the MSIX, public development certificate and VCLibs dependencies.
+This native x64 UWP build reads 2D textures from user-supplied PC ERF packs and loose TPC or TGA files. View a texture flat or mapped to a rotating Direct3D 11 mesh. Launch once to create **LocalState/KOTOR1** and **LocalState/KOTOR2**. The built-in chart exercises the parser without game data. The optional CP1E_Test.erf in the build artifact lets you test the Device Portal transfer and browsing controls.
+
+Press **LB/RB** to change folders, **A** to rescan, **D-pad** to browse, **X** to change the view and **Y** for the original CP1D graphics test. **Menu** opens graphics settings. Start at 1080p and 60 FPS.
+
+The [first CP1E package](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49859355990) passed Windows compilation, development signing and packaging. Xbox launch, performance and loading original game files await hardware testing. The viewer has no game engine or playable campaigns.
 
 ## Goals
 

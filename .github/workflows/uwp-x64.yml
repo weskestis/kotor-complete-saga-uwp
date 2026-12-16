@@ -6,12 +6,14 @@ on:
       - 'xbox/**'
       - 'src/**'
       - 'ci/**'
+      - 'tests/make_texture_fixture.py'
       - '.github/workflows/uwp-x64.yml'
   pull_request:
     paths:
       - 'xbox/**'
       - 'src/**'
       - 'ci/**'
+      - 'tests/make_texture_fixture.py'
       - '.github/workflows/uwp-x64.yml'
 permissions:
   contents: read
@@ -31,12 +33,15 @@ jobs:
       - name: Compile, sign, and verify UWP x64 package
         shell: pwsh
         run: ./ci/build-uwp.ps1 -Configuration Release -Platform x64
-      - name: Save development APPX and PUBLIC certificate
+      - name: Generate optional three-texture Device Portal test pack
+        run: python tests/make_texture_fixture.py appx-output/CP1E_Test.erf
+      - name: Save development MSIX, x64 dependency, test pack and public certificate
         uses: actions/upload-artifact@v4
         with:
           name: KotorSaga-CP1E-Xbox-UWP-x64
           path: |
-            appx-output/**/*.appx
+            appx-output/**/x64/Microsoft.VCLibs.x64.14.00.appx
+            appx-output/CP1E_Test.erf
             appx-output/**/*.msix
             appx-output/**/*.cer
             appx-output/**/PACKAGE-READ-ME.txt
