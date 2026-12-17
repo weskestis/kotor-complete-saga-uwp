@@ -1,4 +1,4 @@
-# KOTOR Saga CP1G · 0.1.6.0
+# KOTOR Saga CP1G · 0.1.6.1
 
 ## Xbox Developer Mode
 
@@ -10,6 +10,19 @@ Install the x64 MSIX as an update. Keep the existing Microsoft.VCLibs.140.00 x64
 4. Choose New game, then Soldier, Scout or Scoundrel. The Soldier starts with more health and receives a blaster rifle from the footlocker.
 
 For optional removable storage, extract the pack to a drive with KOTOR1 at its root. Choose USB for the first game from the graphics menu and press LB on Meridian. The USB reader expects loose files. Keep the Data, Rooms and TexturePacks subfolders and movie files together. Xbox hardware access to USB needs a physical test.
+
+## If pressing LB leaves you on Meridian
+
+Open Menu and check that the version is 0.1.6.1 and the KOTOR I source is Internal. Leave existing uploads and checkpoints in place when updating. On Meridian, press LB to scan again. The app also tries a direct Windows.Storage lookup for the prologue when the first scan fails or opens only the older room explorer.
+
+| What the app reports | What to check |
+| --- | --- |
+| No ZIP visible | Refresh Device Portal and verify the folder under this app's LocalState. Check the filename and size. |
+| Upload unfinished or invalid ZIP | Compare the reported bytes with the file on your phone. Wait for the upload to finish before retrying. |
+| RAR files found | Use the prepared prologue ZIP. The Xbox loader cannot install a multi-part RAR. |
+| ZIP found with no complete rooms | Verify that the pack contains the Rooms folder as well as the campaign data. |
+
+If Device Portal shows a second KOTOR1 folder beside Rooms, leave it there. Version 0.1.6.1 reads either the intact ZIP or the extracted game files inside LocalState/KOTOR1/KOTOR1. The extracted prologue has Data/campaign.k1s, Rooms, TexturePacks and movie files in the inner folder. LB also recognizes renamed ZIPs in KOTOR1 and KOTOR1_Prologue.zip directly in LocalState. The scan reads in place. It never moves or deletes an upload. The last scan details are in LocalState/diagnostics.log under “Portal scan KOTOR1” and “Direct internal lookup”.
 
 ## Controller
 
