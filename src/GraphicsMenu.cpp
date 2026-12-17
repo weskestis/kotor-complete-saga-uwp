@@ -45,6 +45,8 @@ void GraphicsMenu::adjust(int dir) {
     case 4: settings_.vsync=!settings_.vsync;break;
     case 5: settings_.fpsOverlay=!settings_.fpsOverlay;break;
     case 6: settings_.adaptiveResolution=!settings_.adaptiveResolution;break;
+    case storageStart: settings_.kotor1Usb=!settings_.kotor1Usb;break;
+    case storageStart+1: settings_.kotor2Usb=!settings_.kotor2Usb;break;
     }
     validate(settings_);
 }
@@ -71,7 +73,9 @@ std::vector<std::string> GraphicsMenu::lines() const {
         "Internal scale:     " + str(s.resolutionScale) + "% (" + str(internal.width) + " x " + str(internal.height) + ")",
         std::string("VSync:              ")+(s.vsync?"On":"Off"),
         std::string("FPS overlay:        ")+(s.fpsOverlay?"On":"Off"),
-        std::string("Adaptive scaling:   ")+(s.adaptiveResolution?"On (not implemented)":"Off")
+        std::string("Adaptive scaling:   ")+(s.adaptiveResolution?"On (not implemented)":"Off"),
+        std::string("KOTOR I source     /     ")+(s.kotor1Usb?"USB":"Internal"),
+        std::string("KOTOR II source    /     ")+(s.kotor2Usb?"USB":"Internal")
     };
 }
 }

@@ -7,7 +7,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
+#include <istream>
+#include <memory>
 #include <map>
 #include <set>
 #include <sstream>
@@ -24,90 +25,81 @@ std::string lower(std::string s) {
     return s;
 }
 struct Triple {
-    fs::path mdl,mdx,wok;
-    bool complete() const { return !mdl.empty() && !mdx.empty() && !wok.empty(); }
+    const GameFile *mdl{},*mdx{},*wok{};
+    bool complete() const { return mdl && mdx && wok; }
 };
 struct Files {
     std::map<std::string,Triple> loose;
-    std::vector<fs::path> textures,packs,layouts;
+    std::vector<const GameFile*> textures,packs,layouts;
 };
 
-// Only paths discovered inside the chosen game folder are opened. Neither
-// model texture identifiers nor names inside archives become filesystem paths.
-Files discover(const fs::path& root) {
-    std::error_code ec;
-    if(!fs::is_directory(fs::symlink_status(root,ec)))
-        throw std::runtime_error("Game folder unavailable. Check LocalState.");
-    std::map<std::string,fs::path> dirs;
-    std::size_t visited=0;
+int priority(const GameFile& file) {
+    const auto dir=lower(file.path.parent_path().u8string());
+    return dir=="override"?0:dir=="rooms"?1:2;
+}
+
+// Relative paths are labels only. All reads go through the supplied open
+// callbacks so a brokered USB catalog never requires direct path access.
+Files discover(const GameFiles& source) {
+    if(source.files.size()>32768)throw std::runtime_error("Too many files in game folder.");
     Files files;
-    auto scan=[&](const fs::path& dir,bool top,bool allowModels) {
-        fs::directory_iterator it(dir,ec),end;
-        for(;!ec && it!=end;it.increment(ec)) {
-            if(++visited>32768)throw std::runtime_error("Too many files in game folder.");
-            const auto status=it->symlink_status(ec);
-            if(ec)break;
-            const auto& path=it->path();
-            if(top && fs::is_directory(status)) {
-                dirs.emplace(lower(path.filename().u8string()),path);
-                continue;
-            }
-            if(!fs::is_regular_file(status))continue;
-            const auto ext=lower(path.extension().u8string());
-            if(ext==".tga" || ext==".tpc")files.textures.push_back(path);
-            else if(ext==".erf")files.packs.push_back(path);
-            else if(ext==".lyt")files.layouts.push_back(path);
-            else if(allowModels && (ext==".mdl" || ext==".mdx" || ext==".wok")) {
-                auto& set=files.loose[lower(path.stem().u8string())];
-                if(ext==".mdl")set.mdl=path;
-                else if(ext==".mdx")set.mdx=path;
-                else set.wok=path;
-            }
+    for(const auto& file:source.files) {
+        const auto& path=file.path;
+        const auto dir=lower(path.parent_path().u8string());
+        if(!dir.empty() && dir!="rooms" && dir!="override" && dir!="texturepacks")continue;
+        const auto ext=lower(path.extension().u8string());
+        if(ext==".tga" || ext==".tpc")files.textures.push_back(&file);
+        else if(ext==".erf")files.packs.push_back(&file);
+        else if(ext==".lyt")files.layouts.push_back(&file);
+        else if(dir!="texturepacks" && (ext==".mdl" || ext==".mdx" || ext==".wok")) {
+            auto& set=files.loose[lower(path.stem().u8string())];
+            auto& slot=ext==".mdl"?set.mdl:ext==".mdx"?set.mdx:set.wok;
+            if(!slot || priority(file)<priority(*slot))slot=&file;
         }
-        if(ec)throw std::runtime_error("Cannot scan game folder. Check uploads.");
-    };
-    scan(root,true,true);
-    for(const std::string name:{"rooms","override","texturepacks"}) {
-        const auto sub=dirs.find(name);
-        if(sub!=dirs.end())scan(sub->second,false,name!="texturepacks");
     }
     // Prefer loose replacements over base packs. Alphabetical ERF order
     // selects the high-resolution A pack before B/C variants.
-    auto priority=[](const fs::path& path) {
-        const auto dir=lower(path.parent_path().filename().u8string());
-        return dir=="override"?0:dir=="rooms"?1:2;
-    };
-    auto order=[&](const fs::path& a,const fs::path& b) {
-        const int pa=priority(a),pb=priority(b);
-        return pa==pb?lower(a.filename().u8string())<lower(b.filename().u8string()):pa<pb;
+    auto order=[](const GameFile* a,const GameFile* b) {
+        const int pa=priority(*a),pb=priority(*b);
+        return pa==pb?lower(a->path.filename().u8string())<lower(b->path.filename().u8string()):pa<pb;
     };
     for(auto* list:{&files.textures,&files.packs,&files.layouts})
         std::sort(list->begin(),list->end(),order);
     return files;
 }
 
-std::vector<std::uint8_t> bytes(const fs::path& path,std::size_t limit) {
-    std::ifstream input(path,std::ios::binary|std::ios::ate);
+std::unique_ptr<std::istream> openFile(const GameFile& file) {
+    if(!file.open)throw std::runtime_error("Room file unavailable.");
+    auto input=file.open();
+    if(!input || !*input)throw std::runtime_error("Cannot open room file. Check storage.");
+    return input;
+}
+std::size_t fileSize(std::istream& input,std::size_t limit) {
+    input.seekg(0,std::ios::end);
     const std::streamoff size=input.tellg();
     if(size<=0 || static_cast<std::uint64_t>(size)>limit)
         throw std::runtime_error("Room file missing, empty or too large.");
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(size));
-    if(!input.seekg(0).read(reinterpret_cast<char*>(data.data()),size))
-        throw std::runtime_error("Incomplete room upload.");
+    return static_cast<std::size_t>(size);
+}
+std::vector<std::uint8_t> bytes(const GameFile& file,std::size_t limit) {
+    auto input=openFile(file);
+    std::vector<std::uint8_t> data(fileSize(*input,limit));
+    if(!input->seekg(0,std::ios::beg).read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(data.size())))
+        throw std::runtime_error("Incomplete room data. Check storage.");
     return data;
 }
-RoomBytes readLoose(const Triple& paths) {
-    return {bytes(paths.mdl,32*MiB),bytes(paths.mdx,64*MiB),bytes(paths.wok,16*MiB)};
+RoomBytes readLoose(const Triple& files) {
+    return {bytes(*files.mdl,32*MiB),bytes(*files.mdx,64*MiB),bytes(*files.wok,16*MiB)};
 }
 
 // A .lyt is an ASCII area layout. Each line in the roomcount section
 // contains a room identifier followed by its world-space XYZ translation.
 bool layoutOffset(const Files& files,const std::string& name,Vec3& offset) {
     std::size_t budget=8*MiB,attempts=0;
-    for(const auto& path:files.layouts) {
+    for(const auto* file:files.layouts) {
         if(!budget || ++attempts>512)break;
         try {
-            auto raw=bytes(path,(std::min)(budget,MiB));
+            auto raw=bytes(*file,(std::min)(budget,MiB));
             budget-=raw.size();
             std::istringstream lines(std::string(raw.begin(),raw.end()));
             std::string line,id;
@@ -183,7 +175,7 @@ void loadMaterials(Room& room,const Files& files,std::string& warning) {
     std::size_t memory=128*MiB,io=256*MiB,attempts=0;
     auto finished=[&] {return pending.empty() || memory<4 || !io ||
                               attempts>=512 || room.textures.size()>=256;};
-    auto load=[&](std::ifstream& file,const TextureEntry& entry) {
+    auto load=[&](std::istream& file,const TextureEntry& entry) {
         const auto name=lower(entry.name);
         if(!pending.count(name) || entry.size>io)return;
         ++attempts;
@@ -196,24 +188,25 @@ void loadMaterials(Room& room,const Files& files,std::string& warning) {
             pending.erase(name);
         }catch(const std::runtime_error&){} // Try another source for this material.
     };
-    for(const auto& path:files.textures) {
+    for(const auto* texture:files.textures) {
         if(finished())break;
-        const auto name=lower(path.stem().u8string());
+        const auto name=lower(texture->path.stem().u8string());
         if(!pending.count(name))continue;
-        std::error_code ec;
-        const auto len=fs::file_size(path,ec);
-        if(ec || !len || len>96*MiB)continue;
-        std::ifstream file(path,std::ios::binary);
-        load(file,{name,lower(path.extension().u8string())==".tpc",0,static_cast<std::uint32_t>(len)});
+        try {
+            auto file=openFile(*texture);
+            const auto len=fileSize(*file,96*MiB);
+            load(*file,{name,lower(texture->path.extension().u8string())==".tpc",0,
+                        static_cast<std::uint32_t>(len)});
+        }catch(const std::runtime_error&){} // Optional media can be disconnected.
     }
     std::size_t packs=0;
-    for(const auto& path:files.packs) {
+    for(const auto* pack:files.packs) {
         if(finished() || ++packs>32)break;
         try {
-            std::ifstream file(path,std::ios::binary);
-            for(const auto& entry:readTextureIndex(file)) {
+            auto file=openFile(*pack);
+            for(const auto& entry:readTextureIndex(*file)) {
                 if(finished())break;
-                load(file,entry);
+                load(*file,entry);
             }
         }catch(const std::runtime_error&){}
     }
@@ -224,10 +217,14 @@ void loadMaterials(Room& room,const Files& files,std::string& warning) {
 
 RoomLoad loadRoom(const fs::path& localState,unsigned game,int index,int direction) {
     if(game!=1 && game!=2)throw std::runtime_error("Choose KOTOR1 or KOTOR2.");
-    const auto root=localState/(game==1?"KOTOR1":"KOTOR2");
-    const auto files=discover(root);
+    return loadRoom(localGameFiles(localState/(game==1?"KOTOR1":"KOTOR2")),game,index,direction);
+}
+
+RoomLoad loadRoom(const GameFiles& gameFiles,unsigned game,int index,int direction) {
+    if(game!=1 && game!=2)throw std::runtime_error("Choose KOTOR1 or KOTOR2.");
+    const auto files=discover(gameFiles);
     std::vector<ArchiveRoom> archive;
-    try {archive=findArchiveRooms(root);}
+    try {archive=findArchiveRooms(gameFiles);}
     catch(const std::runtime_error&) {
         if(files.loose.empty())throw;
     }

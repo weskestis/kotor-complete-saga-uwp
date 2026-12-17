@@ -255,8 +255,9 @@ void GraphicsHost::drawLabels(const video::GraphicsSettings& settings,float fps)
                 (showMesh_ && meshReady_?L"    /    3D":L"    /    FLAT"),100,519,732,white,cap);
         }
         line(100,604,664,606);
-        label(L"DEVICE PORTAL    /    UPLOAD TO",100,649,732,muted,cap);
-        label(L"LocalState / "+folder,99,687,732,white,typeface_.Get());
+        const bool usb=settings.usb(currentGame_);
+        label(usb?L"USB DRIVE    /    READ FROM":L"DEVICE PORTAL    /    UPLOAD TO",100,649,732,muted,cap);
+        label((usb?L"USB / ":L"LocalState / ")+folder,99,687,732,white,typeface_.Get());
         label(L"PC files     .erf     .tpc     .tga",100,746,732,muted,cap);
         if(!p.warning.empty()) {
             label(wide(p.warning.substr(0,42)),100,795,735,amberBrush_.Get(),cap);
@@ -385,7 +386,7 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
             L"A   /   Rescan selected game folder",
             L"D-pad   /   Previous or next room   /   Up or down 25",
             L"B   /   Return to observation deck",
-            L"View   /   Texture viewer       Menu   /   Graphics",
+            L"View   /   Texture viewer       Menu   /   Settings",
             L"Y   /   Close controls"
         };
         float y=295;
@@ -402,30 +403,48 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
 }
 void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
     const auto& settings=menu.settings();
+    if(menu.visible()) {
+        const auto cap=caption_.Get();
+        auto panel=[&](float left,float right) {
+            d2dContext_->FillRectangle(D2D1::RectF(left,214,right,903),darkBrush_.Get());
+            d2dContext_->FillRectangle(D2D1::RectF(left,214,right,219),greenBrush_.Get());
+        };
+        d2dContext_->Clear(D2D1::ColorF(0.025f,0.055f,0.076f));
+        label(L"Settings",98,78,755,whiteBrush_.Get(),heading_.Get());
+        label(L"KOTOR    /    COMPLETE SAGA      +      CP1F  0.1.5.1",1120,106,1820,grayBrush_.Get(),cap);
+        panel(98,1000);
+        panel(1034,1822);
+        label(L"GRAPHICS",144,255,966,greenBrush_.Get(),cap);
+        label(L"STORAGE",1080,255,1788,greenBrush_.Get(),cap);
+        const auto lines=menu.lines();
+        for(int i=0;i<static_cast<int>(lines.size());++i) {
+            const bool selected=i==menu.selected();
+            const bool storage=i>=video::GraphicsMenu::storageStart;
+            const float x=storage?1080.f:144.f;
+            const float y=325.f+(storage?i-video::GraphicsMenu::storageStart:i)*73.f;
+            const float right=storage?1788.f:966.f;
+            if(selected)d2dContext_->FillRectangle(D2D1::RectF(x-17,y-7,right,y+54),greenBrush_.Get());
+            label(wide(lines[i]),x,y,right,selected?darkBrush_.Get():whiteBrush_.Get(),typeface_.Get());
+        }
+        label(L"Internal",1080,523,1780,whiteBrush_.Get(),typeface_.Get());
+        label(L"Upload to LocalState / KOTOR1 or KOTOR2",1080,576,1780,grayBrush_.Get(),cap);
+        label(L"USB",1080,655,1780,whiteBrush_.Get(),typeface_.Get());
+        label(L"Place KOTOR1 or KOTOR2 at the drive root.",1080,708,1780,grayBrush_.Get(),cap);
+        label(L"Close settings, then press LB or RB to load.",1080,813,1780,greenBrush_.Get(),cap);
+        label(L"D-pad   Navigate and adjust      /      A   Change      /      B   Back",98,951,1160,whiteBrush_.Get(),cap);
+        label(L"OUTPUT   "+std::to_wstring(width_)+L" x "+std::to_wstring(height_),1430,951,1820,grayBrush_.Get(),cap);
+        return;
+    }
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / CP1F 0.1.5.0    -    GRAPHICS TEST",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1F 0.1.5.1    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);
     text(L"ALLOCATED INTERNAL: " + std::to_wstring(sceneWidth_) + L" x " + std::to_wstring(sceneHeight_),90,278);
     text(L"TARGET CAP: " + std::to_wstring(settings.fpsCap) + L" FPS / VSYNC: " +(settings.vsync?L"ON":L"OFF"),90,331);
     if(settings.fpsOverlay)text(L"MEASURED LOOP: " + std::to_wstring(static_cast<int>(std::lround(fps))) + L" FPS",90,384,true);
-    if(menu.visible()) {
-        d2dContext_->FillRectangle(D2D1::RectF(45,443,1870,960),darkBrush_.Get());
-        auto lines=menu.lines();
-        for(int i=0;i<static_cast<int>(lines.size());++i) {
-            const float y=473.0f+i*62.0f;
-            if(i==menu.selected())d2dContext_->FillRectangle(D2D1::RectF(69,y-5,1830,y+45),greenBrush_.Get());
-            const auto value=wide(lines[i]);
-            const auto rc=D2D1::RectF(95,y,1810,y+50);
-            d2dContext_->DrawText(value.c_str(),static_cast<UINT32>(value.size()),typeface_.Get(),rc,
-                i==menu.selected()?darkBrush_.Get():whiteBrush_.Get());
-        }
-        text(L"DPAD: NAVIGATE     A: INCREASE     B: BACK     MENU: CLOSE",80,980);
-    } else {
-        text(L"Y: TEXTURE VIEWER    /    MENU: GRAPHICS",80,960);
-        text(L"4K/120 SELECTION DOES NOT GUARANTEE DISPLAY OR GAME PERFORMANCE",80,1015);
-    }
+    text(L"Y   Texture viewer    /    Menu   Settings",80,945);
+    text(L"4K/120 SELECTION DOES NOT GUARANTEE DISPLAY OR GAME PERFORMANCE",80,994);
 }
 void GraphicsHost::trim() {
     ComPtr<IDXGIDevice3> dxgi;

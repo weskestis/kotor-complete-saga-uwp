@@ -4,7 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <fstream>
+#include <istream>
 #include <locale>
 #include <map>
 #include <sstream>
@@ -43,80 +43,63 @@ std::string field(const Byte* p,std::size_t bytes) {
     return fold(std::move(value));
 }
 
-bool normalDirectory(const fs::path& path) {
-    std::error_code ec;
-    return fs::is_directory(fs::symlink_status(path,ec));
-}
-bool normalFile(const fs::path& path) {
-    std::error_code ec;
-    return fs::is_regular_file(fs::symlink_status(path,ec));
-}
-
 struct Files {
-    fs::path key;
-    std::map<std::string,fs::path> bifs;
+    const GameFile* key{};
+    std::map<std::string,const GameFile*> bifs;
 };
 
-Files discover(const fs::path& root) {
+Files discover(const GameFiles& catalog) {
     Files files;
-    if(!normalDirectory(root))return files;
-    fs::path data;
-    unsigned visited=0;
-    auto scan=[&](const fs::path& dir,bool top) {
-        std::error_code ec;
-        fs::directory_iterator iter(dir,ec),end;
-        for(;!ec && iter!=end;iter.increment(ec)) {
-            if(++visited>32768)throw std::runtime_error("Too many files in game folders");
-            const auto& p=iter->path();
-            const auto name=fold(p.filename().u8string());
-            if(top && name=="data" && normalDirectory(p))data=p;
-            if(top && name=="chitin.key" && normalFile(p))files.key=p;
-            if(name.size()>4 && name.compare(name.size()-4,4,".bif")==0 && normalFile(p))
-                files.bifs[name]=p;
-        }
-        if(ec)throw std::runtime_error("Cannot scan game archive folder");
-    };
-    scan(root,true);
-    if(!files.key.empty() && !data.empty())scan(data,false);
+    for(const auto& file:catalog.files) {
+        const auto dir=fold(file.path.parent_path().u8string());
+        if(!dir.empty() && dir!="data")continue;
+        const auto name=fold(file.path.filename().u8string());
+        if(dir.empty() && name=="chitin.key")files.key=&file;
+        if(name.size()<=4 || name.compare(name.size()-4,4,".bif")!=0)continue;
+        // Prefer the PC data directory over a flat copy, regardless of USB order.
+        if(dir=="data")files.bifs[name]=&file;
+        else files.bifs.emplace(name,&file);
+    }
     return files;
 }
 
-// Only match an enumerated, non-symlink file. A KEY string is never opened as a path.
-fs::path matchBif(const Files& files,std::string name) {
+// A KEY string only selects an enumerated file. Never open a raw archive path.
+const GameFile* matchBif(const Files& files,std::string name) {
     std::replace(name.begin(),name.end(),'\\','/');
     if(name.compare(0,5,"data/")==0)name.erase(0,5);
-    if(name.empty() || name.find_first_of("/:")!=std::string::npos)return {};
+    if(name.empty() || name.find_first_of("/:")!=std::string::npos)return nullptr;
     const auto found=files.bifs.find(name);
-    return found==files.bifs.end()?fs::path{}:found->second;
+    return found==files.bifs.end()?nullptr:found->second;
 }
 
 struct Input {
-    std::ifstream file;
+    std::unique_ptr<std::istream> file;
     U64 size;
-    explicit Input(const fs::path& path):file(path,std::ios::binary|std::ios::ate) {
-        const std::streamoff end=file.tellg();
+    explicit Input(const GameFile& source) {
+        if(!source.open || !(file=source.open()) || !file->seekg(0,std::ios::end))
+            throw std::runtime_error("Game archive unavailable. Reconnect and rescan.");
+        const std::streamoff end=file->tellg();
         if(end<0)throw std::runtime_error("Cannot open game archive");
         size=static_cast<U64>(end);
     }
     Bytes read(U64 pos,U32 count) {
         if(pos+count>size)throw std::runtime_error("Incomplete game archive");
         Bytes bytes(count);
-        if(count && !file.seekg(static_cast<std::streamoff>(pos)).read(
+        if(count && !file->seekg(static_cast<std::streamoff>(pos),std::ios::beg).read(
                 reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(count)))
             throw std::runtime_error("Error reading game archive");
         return bytes;
     }
 };
 
-struct PathInfo {fs::path root, path;};
 struct Record {
-    std::shared_ptr<const PathInfo> source;
+    std::shared_ptr<const GameFile> source;
     U32 index{}, start{}, length{};
 };
 struct Bif {
     Input in;
     U32 count{}, table{};
-    explicit Bif(const fs::path& path):in(path) {
+    explicit Bif(const GameFile& source):in(source) {
         auto h=in.read(0,bifHeader);
         count=u32(h.data()+8); table=u32(h.data()+16);
         if(std::memcmp(h.data(),"BIFFV1  ",8)!=0 || u32(h.data()+12)!=0 ||
@@ -131,11 +114,7 @@ struct Bif {
     }
 };
 
-Bytes payload(const Record& rec,std::size_t kind) {
-    if(!rec.source || !normalDirectory(rec.source->root) ||
-       !normalDirectory(rec.source->path.parent_path()) || !normalFile(rec.source->path))
-        throw std::runtime_error("BIF unavailable. Rescan after uploading.");
-    Bif data(rec.source->path);
+Bytes payload(Bif& data,const Record& rec,std::size_t kind) {
     if(rec.index>=data.count)throw std::runtime_error("BIF changed. Rescan the folder.");
     const auto row=data.in.read(U64(data.table)+rec.index*bifRow,bifRow);
     if(!data.valid(row.data(),kind) || u32(row.data()+4)!=rec.start || u32(row.data()+8)!=rec.length)
@@ -169,9 +148,13 @@ struct RoomArchiveData {
 };
 
 std::vector<ArchiveRoom> findArchiveRooms(const fs::path& root) {
-    const auto files=discover(root);
-    if(files.key.empty())return {};
-    Input index(files.key);
+    return findArchiveRooms(localGameFiles(root));
+}
+
+std::vector<ArchiveRoom> findArchiveRooms(const GameFiles& catalog) {
+    const auto files=discover(catalog);
+    if(!files.key)return {};
+    Input index(*files.key);
     if(index.size<keyHeader || index.size>32*MiB)throw std::runtime_error("Invalid chitin.key size");
     const auto key=index.read(0,static_cast<U32>(index.size));
     const auto* p=key.data();
@@ -199,14 +182,16 @@ std::vector<ArchiveRoom> findArchiveRooms(const fs::path& root) {
         const auto* entry=p+fileTable+i*keyFileSize;
         const auto off=u32(entry+4), len=u16(entry+8);
         if(off<keyHeader || len>512 || U64(off)+len>key.size())continue;
-        const auto path=matchBif(files,field(p+off,len));
-        if(path.empty())continue;
+        const auto* file=matchBif(files,field(p+off,len));
+        if(!file)continue;
         try {
-            Bif archive(path);
+            Bif archive(*file);
             if(archive.count>rowBudget)continue;
             rowBudget-=archive.count;
             const auto table=archive.in.read(archive.table,archive.count*bifRow);
-            auto source=std::make_shared<const PathInfo>(PathInfo{root,path});
+            // The catalog may be temporary. Keep the opener, not a live handle,
+            // and share one copy across all matching rooms from this BIF.
+            auto source=std::make_shared<const GameFile>(*file);
             for(const auto slot:slots[i]) {
                 const auto* item=p+keys+slot*keyRow;
                 const auto ordinal=u32(item+18)&0xfffffu;
@@ -253,7 +238,15 @@ std::vector<ArchiveRoom> findArchiveRooms(const fs::path& root) {
 
 RoomBytes readArchiveRoom(const ArchiveRoom& entry) {
     if(!entry.refs)throw std::runtime_error("Missing archive reference");
-    const auto& refs=entry.refs->records;
-    return {payload(refs[0],0),payload(refs[1],1),payload(refs[2],2)};
+    // Open each participating BIF once per selection and revalidate its rows.
+    std::map<const GameFile*,std::unique_ptr<Bif>> opened;
+    auto load=[&](std::size_t kind) {
+        const auto& rec=entry.refs->records[kind];
+        if(!rec.source)throw std::runtime_error("Missing archive reference");
+        auto& archive=opened[rec.source.get()];
+        if(!archive)archive=std::make_unique<Bif>(*rec.source);
+        return payload(*archive,rec,kind);
+    };
+    return {load(0),load(1),load(2)};
 }
 } // namespace saga

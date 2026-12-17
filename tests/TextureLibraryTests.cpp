@@ -7,6 +7,10 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
 using namespace saga;
 namespace fs=std::filesystem;
 static void save(const fs::path& file,const std::string& data) {
@@ -14,6 +18,71 @@ static void save(const fs::path& file,const std::string& data) {
     out.write(data.data(),data.size());
     assert(out);
 }
+
+static void checkReadOnly(const fs::path& root,const std::string& red,
+                          const std::string& blue,const std::string& pack) {
+    TextureLibrary lib;
+    bool connected=true;
+    unsigned opens=0;
+    std::weak_ptr<int> lifetime;
+    {
+        const auto device=std::make_shared<int>(1);
+        lifetime=device;
+        GameFiles files;
+        auto add=[&](const char* name,const std::string& data) {
+            files.files.push_back({name,[device,data,&connected,&opens] {
+                ++opens;
+                if(!connected || !*device)throw std::runtime_error("USB disconnected");
+                return std::make_unique<std::istringstream>(data,std::ios::in|std::ios::binary);
+            }});
+        };
+        add("tExturePacks/usb.ERF",pack+red);
+        add("Blue.TGA",blue);
+        add("OvErride/override.tGa",blue);
+        add("rOoMs/room.TgA",blue);
+        add("dAtA/ignored.erf",pack+red);
+        add("Rooms/extra/ignored.tga",red);
+        add("Other/ignored.tga",red);
+        add("model.mdl",red);
+        const auto first=lib.scan(files,2);
+        assert(first.game==2 && first.count==4 && first.index==0 && first.warning.empty());
+        assert(first.image.rgba[2]==255);
+        assert(opens==2); // ERF index + selected loose file, no other USB opens.
+    }
+    assert(!lifetime.expired());
+    std::set<std::string> sources;
+    for(int i=0;i<4;++i) {
+        const auto image=lib.move(1);
+        assert(image.game==2 && image.count==4 && image.warning.empty());
+        sources.insert(image.source);
+        if(image.source=="usb.ERF")assert(image.name=="red.tga" && image.image.rgba[0]==255);
+        else assert(image.image.rgba[2]==255);
+    }
+    assert(sources==std::set<std::string>({"Blue.TGA","override.tGa","room.TgA","usb.ERF"}));
+    connected=false;
+    const auto lost=lib.move(1);
+    assert(lost.image.rgba.empty() && lost.warning.find("USB disconnected")!=std::string::npos);
+    assert(!fs::exists(root)); // A virtual source never creates local import folders.
+    const auto before=opens;
+    const auto local=lib.scan(root,1);
+    assert(lifetime.expired() && local.game==1 && local.calibration && local.warning.empty());
+    assert(lib.move(-1).calibration && opens==before);
+    fs::remove_all(root);
+
+    // A stale ERF index must not permit a read beyond a replaced file.
+    GameFiles changed;
+    changed.files.push_back({"usb.erf",[&] {
+        return std::make_unique<std::istringstream>(connected?pack+red:pack);
+    }});
+    connected=true;
+    assert(lib.scan(changed,2).image.rgba[0]==255);
+    connected=false;
+    const auto truncated=lib.move(1);
+    assert(truncated.image.rgba.empty() && !truncated.warning.empty());
+    assert(lib.scan(GameFiles{},1).calibration);
+    assert(lib.move(1).count==0);
+}
+
 int main(){
     const auto root=fs::temp_directory_path()/("saga-test-"+std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -66,6 +135,17 @@ int main(){
     auto gone=lib.move(1);
     assert(!gone.warning.empty() && gone.image.rgba.empty());
     assert(lib.scan(root,2).calibration);
+    fs::create_directory(root/"KOTOR2"/"RoOmS");
+    fs::create_directory(root/"KOTOR2"/"data");
+    save(root/"KOTOR2"/"RoOmS"/"ground.tga",blue);
+    save(root/"KOTOR2"/"data"/"ignored.tga",red);
+    const auto room=lib.scan(root,2);
+    assert(room.count==1 && room.name=="ground.tga" && room.image.rgba[2]==255);
+    fs::remove_all(root/"KOTOR2");
+    save(root/"KOTOR2","wrong file type");
+    const auto blocked=lib.scan(root,2);
+    assert(blocked.calibration && !blocked.warning.empty() && lib.move(1).count==0);
     fs::remove_all(root);
-    std::cout<<"ERF calibration, upload folders, mixed inputs, safe browsing and rescan passed\n";
+    checkReadOnly(root,red,blue,pack);
+    std::cout<<"ERF calibration, local and read-only inputs, disconnect and rescan passed\n";
 }

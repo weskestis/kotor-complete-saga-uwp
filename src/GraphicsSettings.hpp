@@ -44,6 +44,10 @@ struct GraphicsSettings {
     bool ssao{true};
     bool ssr{true};
     bool sharpen{true};
+    bool kotor1Usb{false}, kotor2Usb{false};
+    bool usb(unsigned game) const noexcept {
+        return game==1?kotor1Usb:(game==2 && kotor2Usb);
+    }
 };
 
 struct RenderSize { int width; int height; };

@@ -36,13 +36,17 @@ cd /d "$work"
 cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /DNOMINMAX /DSAGA_ROOM_SMOKE /I"$src" /I"$xbox" "$root\tests\RoomSmoke.cpp" "$src\Deck.cpp" "$src\RoomWalk.cpp" "$xbox\RoomRenderer.cpp" /FeRoomSmoke.exe /link d3d11.lib windowscodecs.lib ole32.lib
 if errorlevel 1 exit /b 1
 RoomSmoke.exe
+if errorlevel 1 exit /b 1
+cl.exe /nologo /std:c++17 /permissive- /EHsc /O2 /W4 /DNOMINMAX /DSAGA_USB_SMOKE /I"$src" /I"$xbox" "$root\tests\StorageSmoke.cpp" "$xbox\UsbFiles.cpp" "$src\GameFiles.cpp" "$src\TextureLibrary.cpp" "$src\TexturePack.cpp" "$src\TextureDecoder.cpp" /FeStorageSmoke.exe /link windowsapp.lib
+if errorlevel 1 exit /b 1
+StorageSmoke.exe
 exit /b %errorlevel%
 "@
     $script | Set-Content -LiteralPath (Join-Path $work 'run.cmd') -Encoding ascii
     Push-Location -LiteralPath $work
     try {
         & $env:ComSpec /d /c run.cmd
-        if ($LASTEXITCODE -ne 0) { throw "D3D11 room smoke test failed ($LASTEXITCODE)." }
+        if ($LASTEXITCODE -ne 0) { throw "Room or storage smoke test failed ($LASTEXITCODE)." }
     } finally { Pop-Location }
 } finally {
     # Only export known screenshots. Executables, CSOs and build files stay temporary.

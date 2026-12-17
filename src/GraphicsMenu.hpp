@@ -14,7 +14,7 @@ public:
     int selected() const noexcept { return selected_; }
     const GraphicsSettings& settings() const noexcept { return settings_; }
     std::vector<std::string> lines() const;
-    static constexpr int rowCount = 7;
+    static constexpr int storageStart = 7, rowCount = storageStart+2;
 private:
     void adjust(int direction);
     GraphicsSettings settings_;

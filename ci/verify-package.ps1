@@ -35,7 +35,7 @@ foreach ($package in $packages) {
         if (-not $identity) { throw 'Package identity missing from packed manifest.' }
         if ($identity.GetAttribute('Name') -ne 'KotorSaga.CP1D.PlatformProbe') { throw "Unexpected identity $($identity.GetAttribute('Name'))" }
         if ($identity.GetAttribute('Publisher') -ne $expectedPublisher) { throw 'Packaged publisher mismatch.' }
-        if ($identity.GetAttribute('Version') -ne '0.1.5.0') { throw 'Incorrect package version.' }
+        if ($identity.GetAttribute('Version') -ne '0.1.5.1') { throw 'Incorrect package version.' }
         $cpu = $identity.GetAttribute('ProcessorArchitecture')
         if ($cpu -and $cpu -ne 'x64') { throw "Unexpected package architecture $cpu" }
         if ($Signed -and -not ($archive.Entries | Where-Object { $_.FullName -eq 'AppxSignature.p7x' })) { throw 'Signed package has no signature entry.' }
@@ -48,10 +48,12 @@ foreach ($package in $packages) {
     } finally { $archive.Dispose() }
 }
 @(
-    'CP1F 0.1.5.0 - First-person room explorer for Xbox Developer Mode.'
+    'CP1F 0.1.5.1 - First-person room explorer for Xbox Developer Mode.'
     'Install the MSIX and the matching Microsoft.VCLibs x64 APPX if needed.'
     'The built-in Meridian observation deck is original. Turn around and enter the engine gallery.'
     'Left stick moves. Right stick looks. RT sprints. Y shows controls. X resets. Menu opens graphics.'
+    'Menu > Storage selects Internal or USB separately for each game. Internal is the default.'
+    'For USB use a KOTOR1 or KOTOR2 folder at the drive root. Press LB or RB to load.'
     'For PC game rooms upload matching MDL, MDX and WOK files to LocalState/KOTOR1 or KOTOR2.'
     'Alternatively supply chitin.key, models.bif and layouts.bif. Optional PC texture ERF packs go alongside.'
     'LB loads KOTOR I. RB loads KOTOR II. D-pad browses. A rescans. B returns to Meridian.'

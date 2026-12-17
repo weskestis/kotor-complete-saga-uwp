@@ -48,7 +48,7 @@
       <PreprocessorDefinitions>WINAPI_FAMILY=WINAPI_FAMILY_APP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>windowsapp.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -58,6 +58,11 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="App.cpp" />
+    <ClCompile Include="UsbFiles.cpp">
+      <CompileAsWinRT>false</CompileAsWinRT>
+      <ConformanceMode>true</ConformanceMode>
+    </ClCompile>
+    <ClCompile Include="..\..\src\GameFiles.cpp" />
     <ClCompile Include="GraphicsHost.cpp" />
     <ClCompile Include="RoomRenderer.cpp" />
     <ClCompile Include="..\..\src\Deck.cpp" />
@@ -75,6 +80,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="GraphicsHost.hpp" />
+    <ClInclude Include="UsbFiles.hpp" />
+    <ClInclude Include="..\..\src\GameFiles.hpp" />
     <ClInclude Include="RoomRenderer.hpp" />
     <ClInclude Include="..\..\src\Deck.hpp" />
     <ClInclude Include="..\..\src\RoomModel.hpp" />

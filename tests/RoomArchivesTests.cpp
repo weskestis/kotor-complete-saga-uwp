@@ -7,6 +7,7 @@
 #include <chrono>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 namespace fs=std::filesystem;
@@ -58,10 +59,77 @@ Blob bifFile(const std::vector<std::pair<U32,std::string>>& resources) {
     }
     return data;
 }
+
+// A seekable brokered source with no usable native path. Track actual bytes
+// requested so that an accidental whole-BIF read fails the test.
+struct TrackedInput : std::istream {
+    struct Buffer : std::stringbuf {
+        std::size_t& readBytes;
+        Buffer(const Blob& data,std::size_t& count):std::stringbuf(data),readBytes(count) {}
+        std::streamsize xsgetn(char* out,std::streamsize amount) override {
+            const auto n=std::stringbuf::xsgetn(out,amount);
+            readBytes+=static_cast<std::size_t>(n);
+            return n;
+        }
+    } buffer;
+    TrackedInput(const Blob& data,std::size_t& count):std::istream(nullptr),buffer(data,count) {
+        rdbuf(&buffer);
+    }
+};
+
+void checkBrokeredFiles() {
+    using namespace saga;
+    const auto key=keyFile({"DATA\\models.bif","layouts.bif"},{
+        {"one",2002,0,0},{"one",3008,0,2},{"one",2016,0,3},{"layout",3000,1,0}});
+    const auto layout=bifFile({{3000,"roomcount 1\n one -1 2 3\n"}});
+    auto model=bifFile({{2002,"M"},{7,Blob(512*1024,'-')},{3008,"X"},{2016,"W"}});
+    bool connected=true;
+    unsigned opens=0,unwanted=0;
+    std::size_t readBytes=0;
+    auto forbid=[&]() -> std::unique_ptr<std::istream> {
+        ++unwanted;
+        throw std::runtime_error("Unexpected broker request");
+    };
+    std::vector<ArchiveRoom> catalog;
+    {
+        GameFiles files;
+        files.files.push_back({"ChiTin.KEY",[&]{return std::make_unique<std::istringstream>(key);}});
+        files.files.push_back({"DaTA/MODELS.bif",[&]{
+            if(!connected)throw std::runtime_error("USB disconnected");
+            ++opens;
+            return std::make_unique<TrackedInput>(model,readBytes);
+        }});
+        files.files.push_back({"LAYOUTS.bif",[&]{return std::make_unique<std::istringstream>(layout);}});
+        files.files.push_back({"models.bif",forbid});
+        files.files.push_back({"Rooms/Chitin.key",forbid});
+        files.files.push_back({"data/chitin.key",forbid});
+        files.files.push_back({"Override/models.bif",forbid});
+        files.files.push_back({"../models.bif",forbid});
+        files.files.push_back({"data/unused.bif",forbid});
+        catalog=findArchiveRooms(files);
+        assert(catalog.size()==1 && catalog[0].name=="one");
+        assert(catalog[0].hasLayout && catalog[0].x==-1 && catalog[0].y==2 && catalog[0].z==3);
+        assert(opens==1 && unwanted==0 && readBytes==20+4*16);
+    }
+    const auto chosen=readArchiveRoom(catalog.front());
+    assert(chosen.mdl[0]=='M' && chosen.mdx[0]=='X' && chosen.wok[0]=='W');
+    assert(opens==2 && readBytes==20+4*16+20+3*16+3);
+    connected=false;
+    fails([&]{readArchiveRoom(catalog.front());});
+    connected=true;
+    assert(readArchiveRoom(catalog.front()).wok[0]=='W');
+    model.resize(48);
+    fails([&]{readArchiveRoom(catalog.front());});
+    GameFiles broken;
+    broken.files.push_back({"chitin.key",[]{return std::unique_ptr<std::istream>{};}});
+    fails([&]{findArchiveRooms(broken);});
+}
+
 }
 
 int main() {
     using namespace saga;
+    checkBrokeredFiles();
     auto root=fs::temp_directory_path()/("saga-archives-"+std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     assert(fs::create_directory(root));
@@ -153,5 +221,5 @@ int main() {
     rooms=findArchiveRooms(root);
     assert(rooms.size()==1 && readArchiveRoom(rooms[0]).wok[0]=='W');
     fs::remove_all(root);
-    std::cout<<"PC KEY / BIF room indices, LYT offsets, missing files and bounded reads passed\n";
+    std::cout<<"Local and brokered KEY/BIF indices, LYT offsets, disconnects and bounded reads passed\n";
 }

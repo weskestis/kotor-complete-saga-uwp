@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "GameFiles.hpp"
 #include "TextureDecoder.hpp"
 #include "TexturePack.hpp"
 #include <filesystem>
@@ -20,16 +21,20 @@ class TextureLibrary {
 public:
     // Creates both import folders. A rescan also picks up uploads after launch.
     Preview scan(const std::filesystem::path& localState, unsigned game);
+    // Read-only input. The caller may discard its file list after this call.
+    Preview scan(const GameFiles& files, unsigned game);
     Preview move(int step);
 private:
     struct Source {
-        std::filesystem::path path;
+        GameFile file;
         std::vector<TextureEntry> entries;
     };
     std::vector<Source> sources_;
     std::size_t count_{}, index_{};
     unsigned game_{1};
     std::string warning_;
+    void beginScan(unsigned game);
+    Preview indexFiles(const GameFiles& files);
     Preview load() const;
 };
 }

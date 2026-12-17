@@ -2,7 +2,8 @@
 #include "TextureLibrary.hpp"
 #include <algorithm>
 #include <cmath>
-#include <fstream>
+#include <istream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -19,6 +20,12 @@ std::string ascii(const fs::path& filename) {
 std::string lower(std::string value) {
     for(char& c:value) if(c>='A' && c<='Z') c=static_cast<char>(c-'A'+'a');
     return value;
+}
+
+std::unique_ptr<std::istream> openTextureFile(const GameFile& file) {
+    auto input=file.open();
+    if(!input || !*input)throw std::runtime_error("File unavailable. Rescan the source.");
+    return input;
 }
 
 // An in-memory ERF containing one RGB TPC. Exercises the actual read and
@@ -75,64 +82,72 @@ TextureImage calibration() {
 }
 }
 
-Preview TextureLibrary::scan(const fs::path& root,unsigned game) {
+void TextureLibrary::beginScan(unsigned game) {
+    sources_.clear(); count_=index_=0; warning_.clear();
     if(game!=1 && game!=2) throw std::invalid_argument("Unknown game folder");
-    sources_.clear(); count_=index_=0; game_=game; warning_.clear();
+    game_=game;
+}
+
+Preview TextureLibrary::scan(const fs::path& root,unsigned game) {
+    beginScan(game);
+    for(const auto* name:{"KOTOR1","KOTOR2"}) {
+        std::error_code ec; fs::create_directories(root/name,ec);
+        if(ec && warning_.empty())warning_=std::string("Cannot create ")+name+" folder";
+    }
+    GameFiles files;
+    try {
+        files=localGameFiles(root/(game==1?"KOTOR1":"KOTOR2"));
+    } catch(const std::runtime_error& e) {
+        if(warning_.empty())warning_=e.what();
+        return load(); // Preserve the local calibration screen on storage failure.
+    }
+    return indexFiles(files);
+}
+
+Preview TextureLibrary::scan(const GameFiles& files,unsigned game) {
+    beginScan(game);
+    return indexFiles(files);
+}
+
+Preview TextureLibrary::indexFiles(const GameFiles& files) {
     auto warn=[this](const std::string& message) {
         if(warning_.empty())warning_=message;
     };
-    for(const auto* name:{"KOTOR1","KOTOR2"}) {
-        std::error_code ec; fs::create_directories(root/name,ec);
-        if(ec) warn(std::string("Cannot create ")+name+" folder");
+    struct Candidate {const GameFile* file; std::string ext;};
+    std::vector<Candidate> candidates;
+    for(const auto& file:files.files) {
+        const auto dir=lower(ascii(file.path.parent_path()));
+        if(!dir.empty() && dir!="override" && dir!="texturepacks" && dir!="rooms")continue;
+        const auto ext=lower(ascii(file.path.extension()));
+        if(ext!=".tpc" && ext!=".tga" && ext!=".erf")continue;
+        if(candidates.size()>=maxFiles){warn("Too many files. Scan limited to 8192.");break;}
+        candidates.push_back({&file,ext});
     }
-    const auto folder=root/(game==1?"KOTOR1":"KOTOR2");
-    std::vector<fs::path> files,subdirs;
-    std::size_t visited=0;
-    auto collect=[&](const fs::path& dir,bool topLevel) {
-        std::error_code ec;
-        fs::directory_iterator it(dir,ec),end;
-        for(;!ec && it!=end;it.increment(ec)) {
-            if(++visited>maxFiles){warn("Too many files. Scan limited to 8192.");break;}
-            const auto& path=it->path();
-            const auto status=it->symlink_status(ec);
-            if(ec)break;
-            if(topLevel && fs::is_directory(status)) {
-                const auto name=lower(ascii(path.filename()));
-                if(name=="override" || name=="texturepacks")subdirs.push_back(path);
-            } else if(fs::is_regular_file(status)) {
-                const auto ext=lower(ascii(path.extension()));
-                if(ext==".tpc" || ext==".tga" || ext==".erf")files.push_back(path);
-            }
-        }
-        if(ec)warn("Folder unavailable. Check Device Portal.");
-    };
-    collect(folder,true);
-    for(const auto& dir:subdirs)collect(dir,false);
     // Loose files first for small phone uploads, then packs in name order.
-    std::sort(files.begin(),files.end(),[](const fs::path& a,const fs::path& b){
-        bool ea=lower(ascii(a.extension()))==".erf",eb=lower(ascii(b.extension()))==".erf";
-        return ea==eb?a<b:!ea;
+    std::sort(candidates.begin(),candidates.end(),[](const Candidate& a,const Candidate& b){
+        const bool ea=a.ext==".erf",eb=b.ext==".erf";
+        return ea==eb?a.file->path<b.file->path:!ea;
     });
-    for(const auto& path:files) {
+    for(const auto& candidate:candidates) {
         if(count_>=maxTextures){warn("Texture index full. Remove a pack.");break;}
+        const auto& file=*candidate.file;
+        const auto& path=file.path;
         try {
             std::vector<TextureEntry> entries;
-            auto ext=lower(ascii(path.extension()));
-            if(ext==".erf") {
-                std::ifstream stream(path,std::ios::binary);
-                if(!stream)throw std::runtime_error("Cannot open pack");
-                entries=readTextureIndex(stream);
+            if(candidate.ext==".erf") {
+                auto stream=openTextureFile(file);
+                entries=readTextureIndex(*stream);
                 if(entries.empty()){warn("No textures in "+ascii(path.filename()));continue;}
             } else {
-                auto size=fs::file_size(path);
-                if(size==0 || size>96u*1024*1024)throw std::runtime_error("Check texture size");
-                entries.push_back({ascii(path.stem()),ext==".tpc",0,static_cast<std::uint32_t>(size)});
+                // ERF payloads always have non-zero offsets. Defer opening
+                // loose images until selected to avoid an open per USB file.
+                entries.push_back({ascii(path.stem()),candidate.ext==".tpc",0,0});
             }
             if(entries.size()>maxTextures-count_){
                 entries.resize(maxTextures-count_);
                 warn("Texture index full. Remove a pack.");
             }
-            sources_.push_back({path,std::move(entries)});
+            sources_.push_back({file,std::move(entries)});
             count_+=sources_.back().entries.size();
         } catch(const std::exception& e) {
             warn(ascii(path.filename())+": "+e.what());
@@ -149,14 +164,19 @@ Preview TextureLibrary::load() const {
         p.calibration=true; p.image=calibration(); return p;
     }
     auto offset=index_;
-    for(const auto& file:sources_) {
-        if(offset>=file.entries.size()){offset-=file.entries.size();continue;}
-        const auto& entry=file.entries[offset];
-        p.source=ascii(file.path.filename());
+    for(const auto& source:sources_) {
+        if(offset>=source.entries.size()){offset-=source.entries.size();continue;}
+        auto entry=source.entries[offset];
+        p.source=ascii(source.file.path.filename());
         p.name=entry.name+(entry.tpc?".tpc":".tga");
-        std::ifstream stream(file.path,std::ios::binary);
-        if(!stream)throw std::runtime_error("File moved. Press A to rescan.");
-        p.image=decodeTexture(readTexture(stream,entry),entry.tpc);
+        auto stream=openTextureFile(source.file);
+        if(!entry.offset) {
+            stream->seekg(0,std::ios::end);
+            const std::streamoff size=stream->tellg();
+            if(size<=0 || size>96*1024*1024)throw std::runtime_error("Check texture size");
+            entry.size=static_cast<std::uint32_t>(size);
+        }
+        p.image=decodeTexture(readTexture(*stream,entry),entry.tpc);
         return p;
     }
     throw std::logic_error("Invalid texture index");
@@ -178,7 +198,7 @@ Preview TextureLibrary::move(int step) {
     }
     Preview result;
     result.game=game_;result.index=index_;result.count=count_;
-    result.warning="Cannot decode: "+skipped;
+    result.warning="Cannot load: "+skipped;
     result.name="Try next texture";result.source="D-pad to browse";
     return result;
 }

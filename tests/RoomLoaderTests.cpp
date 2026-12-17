@@ -10,6 +10,9 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
+#include <sstream>
+#include <utility>
 #include <stdexcept>
 #include <string>
 
@@ -30,7 +33,8 @@ void save(const fs::path& path,const std::string& data) {
 }
 
 // Synthetic PC binary model and world-space WOK. No retail game files.
-void makeRoom(const fs::path& dir,const std::string& name,bool k2=false) {
+struct SyntheticRoom {std::string mdl,mdx,wok;};
+SyntheticRoom buildRoom(bool k2) {
     constexpr unsigned base=12,node=base+196,m=node+80,face=m+340;
     std::string mdl(face+32,0),mdx(60,0),wok(188,0);
     put(mdl,4,static_cast<unsigned>(mdl.size())-base); put(mdl,8,60);
@@ -48,9 +52,14 @@ void makeRoom(const fs::path& dir,const std::string& name,bool k2=false) {
         number(mdx,20*i,x);number(mdx,20*i+4,y);
         number(wok,136+12*i,x+100);number(wok,140+12*i,y-5);number(wok,144+12*i,3);
     }
-    save(dir/(name+".mDL"),mdl);
-    save(dir/(name+".mdx"),mdx);
-    save(dir/(name+".WOK"),wok);
+    return {std::move(mdl),std::move(mdx),std::move(wok)};
+}
+
+void makeRoom(const fs::path& dir,const std::string& name,bool k2=false) {
+    auto bytes=buildRoom(k2);
+    save(dir/(name+".mDL"),bytes.mdl);
+    save(dir/(name+".mdx"),bytes.mdx);
+    save(dir/(name+".WOK"),bytes.wok);
 }
 
 // One archive contains a complete model, WOK and LYT. This tests the real
@@ -76,6 +85,51 @@ void makeArchive(const fs::path& source,const fs::path& out) {
     save(out/"chitin.key",key);save(out/"models.bif",bif);
 }
 
+// All entries below are virtual. This also exercises a disconnect between
+// selecting a folder and opening a required file, without touching the disk.
+void testBrokeredRoom() {
+    auto room=buildRoom(true);
+    auto file=[](const fs::path& path,const std::string& data) {
+        return saga::GameFile{path,[data]{
+            return std::make_unique<std::istringstream>(data,std::ios::in|std::ios::binary);
+        }};
+    };
+    auto offline=[]()->std::unique_ptr<std::istream> {
+        throw std::runtime_error("USB disconnected");
+    };
+    saga::GameFiles catalog;
+    auto& list=catalog.files;
+    list.push_back(file("Rooms/Remote.mdl",room.mdl));
+    list.push_back(file("rOOMS/ReMoTe.MDX",room.mdx));
+    list.push_back(file("Rooms/REMOTE.wok",room.wok));
+    list.push_back(file("area.LYT","beginlayout\nroomcount 1\nremote 101 -5 3\ndonelayout\n"));
+    auto loaded=saga::loadRoom(catalog,2,0);
+    assert(loaded.room.name=="remote" && loaded.room.textures.empty() && !loaded.warning.empty());
+    assert(loaded.room.parts.front().vertices.front().position.x==101);
+    assert(loaded.room.walk.front().a.x==100);
+    std::string tga(21,0),pack(192,0);
+    tga[2]=2;tga[12]=tga[14]=1;tga[16]=24;tga[20]=27;
+    pack.replace(0,8,"ERF V1.0");put(pack,16,1);put(pack,24,160);put(pack,28,184);
+    pack.replace(160,4,"Deck");put(pack,180,3);put(pack,184,192);put(pack,188,21);
+    list.push_back(file("TexturePacks/test.erf",pack+tga));
+    tga[20]=71;
+    list.push_back(file("Override/dEcK.tga",tga));
+    loaded=saga::loadRoom(catalog,2,0);
+    assert(loaded.warning.empty() && loaded.room.textures.at("deck").rgba.front()==71);
+    list.back().open=offline;
+    loaded=saga::loadRoom(catalog,2,0);
+    assert(loaded.warning.empty() && loaded.room.textures.at("deck").rgba.front()==27);
+    list[4].open=offline;
+    loaded=saga::loadRoom(catalog,2,0);
+    assert(loaded.room.textures.empty() && loaded.warning.find("Missing textures")!=std::string::npos);
+    list[1].open=offline;
+    try { saga::loadRoom(catalog,2,0);assert(false); }
+    catch(const std::runtime_error& e) {assert(std::string(e.what()).find("USB disconnected")!=std::string::npos);}
+    list.erase(list.begin()+1);
+    try { saga::loadRoom(catalog,2,0);assert(false); }
+    catch(const std::runtime_error& e) {assert(*e.what());}
+}
+
 void expectFailure(const fs::path& root,unsigned game) {
     try { saga::loadRoom(root,game,0); assert(false); }
     catch(const std::runtime_error& e) {assert(*e.what());}
@@ -83,6 +137,7 @@ void expectFailure(const fs::path& root,unsigned game) {
 }
 
 int main() {
+    testBrokeredRoom();
     const auto root=fs::temp_directory_path()/("saga-rooms-"+std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     const auto game=root/"KOTOR1",other=root/"KOTOR2",dir=game/"RoOms";
@@ -136,5 +191,5 @@ int main() {
     auto end=walker.eye();
     assert(end.y>start.y && (end.x-100)+(end.y+5)<8);
     fs::remove_all(root);
-    std::cout<<"Room discovery, K1/K2 isolation, layouts, failed uploads and texture lookup passed\n";
+    std::cout<<"Brokered streams, disconnects, room discovery, K1/K2 isolation, layouts and textures passed\n";
 }

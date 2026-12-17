@@ -118,7 +118,8 @@ std::string serialize(const GraphicsSettings& input) {
         <<"\ndraw_distance="<<s.drawDistanceMeters<<"\ntexture_quality="<<s.textureQuality
         <<"\nfxaa="<<s.fxaa<<"\ngrass="<<s.grass<<"\nshadows="<<s.shadows
         <<"\nparticles="<<s.particles<<"\npbr="<<s.pbr<<"\nssao="<<s.ssao
-        <<"\nssr="<<s.ssr<<"\nsharpen="<<s.sharpen<<"\n";
+        <<"\nssr="<<s.ssr<<"\nsharpen="<<s.sharpen
+        <<"\nkotor1_usb="<<s.kotor1Usb<<"\nkotor2_usb="<<s.kotor2Usb<<"\n";
     return out.str();
 }
 
@@ -139,6 +140,7 @@ GraphicsSettings deserialize(std::string_view text) {
     number("resolution_scale",s.resolutionScale);number("fps_cap",s.fpsCap);
     number("shadow_map_size",s.shadowMapSize);number("anisotropy",s.anisotropy);
     number("draw_distance",s.drawDistanceMeters);number("texture_quality",s.textureQuality);
+    flag("kotor1_usb",s.kotor1Usb);flag("kotor2_usb",s.kotor2Usb);
     flag("vsync",s.vsync);flag("fps_overlay",s.fpsOverlay);
     flag("adaptive_resolution",s.adaptiveResolution);flag("fxaa",s.fxaa);
     flag("grass",s.grass);flag("shadows",s.shadows);

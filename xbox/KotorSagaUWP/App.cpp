@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // C++/CX Windows.Universal DirectX CoreWindow entry point (no Win32/desktop process).
 #include "GraphicsHost.hpp"
+#include "UsbFiles.hpp"
 #include "../../src/RoomLoader.hpp"
 #include <cmath>
 #include "../../src/FramePacer.hpp"
@@ -83,7 +84,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1F / 0.1.5.0: game host created");
+        diagnostic("CP1F / 0.1.5.1: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -186,21 +187,32 @@ public:
 private:
     void requestRoom(unsigned game,int amount) {
         if(roomJob_.valid() || !renderer_)return;
-        if(game!=roomGame_ || amount==0)roomIndex_=0;
+        if(game!=roomGame_ || amount==0 || roomIndex_>1000000 || roomIndex_<-1000000)roomIndex_=0;
+        roomJobUsb_=menu_.settings().usb(game);
         roomGame_=game;
         roomIndex_+=amount;
         try {
             const auto root=configPath().parent_path();
             const int index=roomIndex_;
-            renderer_->note("Reading LocalState / KOTOR"+std::to_string(game)+" ...",90);
-            roomJob_=std::async(std::launch::async,[root,game,index,amount] {
-                return saga::loadRoom(root,game,index,amount);
+            const bool usb=roomJobUsb_;
+            auto source=std::string(usb?"USB":"LocalState")+" / KOTOR"+std::to_string(game);
+            renderer_->note("Reading "+source+" ...",90);
+            diagnostic("Room source "+source);
+            roomJob_=std::async(std::launch::async,[root,game,index,amount,usb] {
+                if(!usb)return saga::loadRoom(root,game,index,amount);
+                xbox::UsbApartment apartment;
+                return saga::loadRoom(xbox::usbGameFiles(game),game,index,amount);
             });
         } catch(...) {renderer_->note("Could not start the room loader. Press A to retry.");}
     }
     void finishRoom() {
         if(!roomJob_.valid() || roomJob_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
-        const auto folder="KOTOR"+std::to_string(roomGame_);
+        if(roomJobUsb_!=menu_.settings().usb(roomGame_)) {
+            try {roomJob_.get();} catch(...) {}
+            renderer_->note("Storage changed. Press A to load the selected source.");
+            return;
+        }
+        const auto folder=std::string(roomJobUsb_?"USB / ":"Internal / ")+"KOTOR"+std::to_string(roomGame_);
         try {
             auto data=roomJob_.get();
             roomIndex_=static_cast<int>(data.index);
@@ -240,13 +252,21 @@ private:
     void requestTexture(int step,unsigned game) {
         if(!renderer_ || pending_.valid())return;
         renderer_->loading(game);
+        const bool usb=menu_.settings().usb(game);
+        if(game!=game_ || !textureIndexed_ || textureUsb_!=usb)step=0;
+        textureUsb_=usb;
+        textureIndexed_=false;
+        game_=game;
         try {
             auto root=configPath().parent_path();
+            if(!step)library_=std::make_shared<saga::TextureLibrary>();
             auto library=library_;
-            pending_=std::async(std::launch::async,[root,game,step,library]() {
-                return step==0?library->scan(root,game):library->move(step);
+            pending_=std::async(std::launch::async,[root,game,step,library,usb]() {
+                if(!usb)return step==0?library->scan(root,game):library->move(step);
+                xbox::UsbApartment apartment;
+                if(step)return library->move(step);
+                return library->scan(xbox::usbGameFiles(game),game);
             });
-            game_=game;
         } catch(...) {
             renderer_->failed("Could not start the loader. Press A to retry.");
             diagnostic("Resource worker could not start");
@@ -254,10 +274,18 @@ private:
     }
     void finishTexture() {
         if(!pending_.valid() || pending_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        if(textureUsb_!=menu_.settings().usb(game_)) {
+            try {pending_.get();} catch(...) {}
+            if(!renderer_->walking() && !menu_.visible())requestTexture(0,game_);
+            return;
+        }
         try {
             auto preview=pending_.get();
+            textureIndexed_=true;
+            if(textureUsb_ && preview.calibration && preview.warning.empty())
+                preview.warning="No USB textures. Add ERF, TGA or TPC files and press A.";
             std::ostringstream info;
-            info<<"KOTOR"<<preview.game<<" resources="<<preview.count<<" source="<<preview.source
+            info<<(textureUsb_?"USB / ":"Internal / ")<<"KOTOR"<<preview.game<<" resources="<<preview.count<<" source="<<preview.source
                 <<" name="<<preview.name<<" size="<<preview.image.width<<"x"<<preview.image.height
                 <<" calibration="<<preview.calibration<<" warning="<<preview.warning;
             diagnostic(info.str());
@@ -265,7 +293,7 @@ private:
             if(!warning.empty())diagnostic("Preview: "+warning);
         } catch(const std::exception& e) {
             diagnostic(std::string("Texture load failed: ")+e.what());
-            renderer_->failed("Texture load failed. Press A to rescan.");
+            renderer_->failed(e.what());
         } catch(...) {
             diagnostic("Unknown error loading texture");
             renderer_->failed("Texture load failed. Press A to rescan.");
@@ -289,10 +317,21 @@ private:
                 default:break;
             }
         }
+        const bool wasOpen=menu_.visible();
+        const auto previous=menu_.settings();
         if(menu_.dispatch(a)) {
+            if(previous.usb(roomGame_)!=menu_.settings().usb(roomGame_))roomIndex_=0;
+            if(previous.kotor1Usb!=menu_.settings().kotor1Usb ||
+               previous.kotor2Usb!=menu_.settings().kotor2Usb)storageChanged_=true;
             pacer_.setCap(menu_.settings().fpsCap);
             pacer_.reset();
             saveSettings(menu_.settings());
+        }
+        if(wasOpen && !menu_.visible() && storageChanged_) {
+            storageChanged_=false;
+            if(renderer_->walking())
+                renderer_->note("Storage saved. Press LB for KOTOR I or RB for KOTOR II.");
+            else if(textureUsb_!=menu_.settings().usb(game_))requestTexture(0,game_);
         }
     }
     void pollGamepad(float dt) {
@@ -398,6 +437,7 @@ private:
     std::shared_ptr<saga::TextureLibrary> library_{std::make_shared<saga::TextureLibrary>()};
     std::future<saga::Preview> pending_;
     std::future<saga::RoomLoad> roomJob_;
+    bool roomJobUsb_{false},textureUsb_{false},textureIndexed_{false},storageChanged_{false};
     unsigned roomGame_{1};
     int roomIndex_{0};
     unsigned game_{1};

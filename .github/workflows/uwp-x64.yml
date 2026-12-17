@@ -8,6 +8,7 @@ on:
       - 'ci/**'
       - 'tests/make_texture_fixture.py'
       - 'tests/RoomSmoke.cpp'
+      - 'tests/StorageSmoke.cpp'
       - '.github/workflows/uwp-x64.yml'
   pull_request:
     paths:
@@ -16,6 +17,7 @@ on:
       - 'ci/**'
       - 'tests/make_texture_fixture.py'
       - 'tests/RoomSmoke.cpp'
+      - 'tests/StorageSmoke.cpp'
       - '.github/workflows/uwp-x64.yml'
 permissions:
   contents: read
@@ -35,7 +37,7 @@ jobs:
       - name: Compile, sign, and verify UWP x64 package
         shell: pwsh
         run: ./ci/build-uwp.ps1 -Configuration Release -Platform x64
-      - name: Render three room views with packaged shaders and walk forward
+      - name: Test room rendering and WinRT storage with simulated drives
         shell: pwsh
         run: ./ci/room-smoke.ps1
       - name: Save rendered room views

@@ -14,7 +14,7 @@ enable_testing()
 add_test(NAME GraphicsSettingsTests COMMAND kotor_settings_tests)
 add_test(NAME HostLogicTests COMMAND kotor_host_logic_tests)
 
-add_library(kotor_textures src/TexturePack.cpp src/TextureDecoder.cpp src/TextureLibrary.cpp)
+add_library(kotor_textures src/GameFiles.cpp src/TexturePack.cpp src/TextureDecoder.cpp src/TextureLibrary.cpp)
 target_include_directories(kotor_textures PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 foreach(test TexturePackTests TextureDecoderTests TextureLibraryTests)
   add_executable(${test} tests/${test}.cpp)

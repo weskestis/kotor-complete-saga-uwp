@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "GameFiles.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -24,6 +25,7 @@ struct RoomBytes {
 
 // No KEY or no complete triplets is an empty catalog. Corrupt KEYs throw.
 // Scan reads indices and optional LYT records only. Models are loaded on selection.
+std::vector<ArchiveRoom> findArchiveRooms(const GameFiles& files);
 std::vector<ArchiveRoom> findArchiveRooms(const std::filesystem::path& gameRoot);
 RoomBytes readArchiveRoom(const ArchiveRoom& entry);
 }
