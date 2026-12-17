@@ -31,7 +31,9 @@ void GraphicsHost::initialize(IUnknown* coreWindow) {
     ComPtr<IDXGIFactory2> factory;
     check(adapter->GetParent(IID_PPV_ARGS(&factory)),"DXGI factory");
     DXGI_SWAP_CHAIN_DESC1 desc{};
-    desc.Width=0; desc.Height=0; // physical CoreWindow output; NOT the selected internal resolution
+    // CoreWindow can report a tiny placeholder during Xbox activation.
+    // Give the swap chain real pixel dimensions even before the first SizeChanged.
+    desc.Width=video::fullHD.width; desc.Height=video::fullHD.height;
     desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count=1;
     desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -54,24 +56,43 @@ void GraphicsHost::initialize(IUnknown* coreWindow) {
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size,L"en-us",format),"Viewer text");
         check((*format)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP),"Viewer wrapping");
     };
-    makeFont(25,caption_.GetAddressOf()); makeFont(59,heading_.GetAddressOf());
-    createSizeDependentResources(false);
+    makeFont(27,caption_.GetAddressOf()); makeFont(59,heading_.GetAddressOf());
+    d2dContext_->SetDpi(96.0f,96.0f);
+    createSizeDependentResources(video::fullHD,false);
     try {mesh_.initialize(device_.Get());}
     catch(const std::exception& ex) {meshWarning_=ex.what();}
     catch(...) {meshWarning_="Unable to initialize preview shaders";}
 }
-void GraphicsHost::createSizeDependentResources(bool resizeBuffers) {
+void GraphicsHost::createSizeDependentResources(video::OutputSize wanted,bool resizeBuffers) {
+    // Release all Direct2D and D3D references before resizing the existing flip chain.
     if(d2dContext_) d2dContext_->SetTarget(nullptr);
     lineBrush_.Reset();amberBrush_.Reset();
     whiteBrush_.Reset();greenBrush_.Reset();grayBrush_.Reset();darkBrush_.Reset();
     d2dTarget_.Reset();renderTarget_.Reset();
-    context_->OMSetRenderTargets(0,nullptr,nullptr);
+    context_->ClearState();
     context_->Flush();
-    if(resizeBuffers)check(swapChain_->ResizeBuffers(2,0,0,DXGI_FORMAT_B8G8R8A8_UNORM,0),"ResizeBuffers");
     ComPtr<ID3D11Texture2D> buffer;
-    check(swapChain_->GetBuffer(0,IID_PPV_ARGS(&buffer)),"Backbuffer");
-    D3D11_TEXTURE2D_DESC desc{}; buffer->GetDesc(&desc);
-    width_=desc.Width;height_=desc.Height;
+    auto acquire=[&](video::OutputSize size,bool resize)->video::OutputSize {
+        buffer.Reset();
+        HRESULT status=S_OK;
+        if(resize) {
+            status=swapChain_->ResizeBuffers(2,size.width,size.height,DXGI_FORMAT_B8G8R8A8_UNORM,0);
+            if(status==DXGI_ERROR_DEVICE_REMOVED || status==DXGI_ERROR_DEVICE_RESET)
+                check(status,"ResizeBuffers");
+        }
+        D3D11_TEXTURE2D_DESC actual{};
+        const auto hr=swapChain_->GetBuffer(0,IID_PPV_ARGS(&buffer));
+        if(SUCCEEDED(hr))buffer->GetDesc(&actual);
+        outputLog_+=std::string(resize?"resize":"inspect")+" request="+std::to_string(size.width)+
+            "x"+std::to_string(size.height)+" actual="+std::to_string(actual.Width)+"x"+
+            std::to_string(actual.Height)+" hr="+std::to_string(FAILED(hr)?hr:status)+" ";
+        return {actual.Width,actual.Height};
+    };
+    const auto actual=video::acquireOutput(wanted,resizeBuffers,acquire);
+    if(!actual.width)throw std::runtime_error("No usable Xbox display buffer. "+outputLog_);
+    width_=actual.width;height_=actual.height;
+    outputRequest_=wanted;
+    recheck_=false;
     check(device_->CreateRenderTargetView(buffer.Get(),nullptr,&renderTarget_),"Backbuffer RTV");
     ComPtr<IDXGISurface> surface;
     check(buffer.As(&surface),"Backbuffer DXGI surface");
@@ -86,16 +107,12 @@ void GraphicsHost::createSizeDependentResources(bool resizeBuffers) {
     check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.57f,0.72f,0.76f),&grayBrush_),"gray brush");
     check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.025f,0.075f,0.096f),&darkBrush_),"dark brush");
 }
-void GraphicsHost::resize() {
-    if(!swapChain_)return;
-    createSizeDependentResources(true);
-}
 void GraphicsHost::ensureSceneTarget(const video::GraphicsSettings& settings) {
     const auto desired=video::internalSize(settings);
     if(sceneTexture_ && desired.width==requestedWidth_ && desired.height==requestedHeight_)return;
     requestedWidth_=desired.width;requestedHeight_=desired.height;
     // Scene texture is a real, independently allocated GPU target. Its size changes with
-    // user resolution AND internal scale; the swap chain continues to track CoreWindow.
+    // user resolution and scale. The UI never inherits a reduced internal scale.
     d2dContext_->SetTarget(nullptr);
     context_->OMSetRenderTargets(0,nullptr,nullptr);
     context_->Flush();
@@ -205,10 +222,10 @@ void GraphicsHost::drawLabels(const video::GraphicsSettings& settings,float fps)
     line(98,154,1822,156); line(98,908,1822,910); line(750,200,752,852);
     d2dContext_->FillRectangle(D2D1::RectF(98,79,106,126),mint);
     label(L"KOTOR   /   COMPLETE SAGA",130,75,795,white,typeface_.Get());
-    label(L"TEXTURE VIEWER    /    CP1E",810,83,1300,mint,cap);
-    auto perf=std::to_wstring(sceneWidth_)+L" x "+std::to_wstring(sceneHeight_);
+    label(L"TEXTURE VIEWER    /    0.1.4.1",790,83,1260,mint,cap);
+    auto perf=L"OUTPUT   "+std::to_wstring(width_)+L" x "+std::to_wstring(height_);
     if(settings.fpsOverlay)perf+=L"    /    "+std::to_wstring(static_cast<int>(std::lround(fps)))+L" FPS";
-    label(perf,1460,83,1820,muted,cap);
+    label(perf,1340,83,1820,muted,cap);
     auto folder=L"KOTOR"+std::to_wstring(currentGame_);
     label(L"LB    /    RB       GAME FOLDER",100,201,720,muted,cap);
     label(currentGame_==1?L"KOTOR  I":L"KOTOR  II",98,236,720,white,heading_.Get());
@@ -217,7 +234,7 @@ void GraphicsHost::drawLabels(const video::GraphicsSettings& settings,float fps)
         label(L"Reading "+folder+L" ...",100,387,730,mint,typeface_.Get());
     } else {
         const auto& p=preview_;
-        auto title=p.calibration?L"BUILT-IN TEST   /   NO GAME TEXTURE":
+        auto title=p.calibration?L"BUILT-IN TEST CHART":
             (p.count?L"TEXTURE    "+std::to_wstring(p.index+1)+L"   /   "+std::to_wstring(p.count):L"LOAD ERROR");
         label(title,100,380,732,mint,cap);
         label(wide(p.name),98,420,732,white,typeface_.Get());
@@ -268,6 +285,12 @@ void GraphicsHost::drawScene(double elapsedSeconds) {
     d2dContext_->SetTarget(d2dTarget_.Get());
 }
 void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsedSeconds) {
+    const auto output=video::presentationSize(menu.settings());
+    if(recheck_ || !(output==outputRequest_)) {
+        // Recheck only after activation/resize or a target change. Never loop
+        // retrying 4K on every frame if the device has fallen back to 1080p.
+        createSizeDependentResources(output,!(output==outputRequest_));
+    }
     ensureSceneTarget(menu.settings());
     if(probe_ || menu.visible())drawScene(elapsedSeconds);
     else drawPreview(elapsedSeconds);
@@ -288,7 +311,7 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
 void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
     const auto& settings=menu.settings();
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / CP1E    -    GRAPHICS TEST",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1E 0.1.4.1    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);

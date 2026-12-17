@@ -45,10 +45,10 @@ void MeshPreview::initialize(ID3D11Device* device) {
                    "Create preview constants");
 
     D3D11_SAMPLER_DESC desc{};
-    desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    desc.Filter = D3D11_FILTER_ANISOTROPIC;
     desc.AddressU = desc.AddressV = desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-    desc.MaxAnisotropy = 1;
+    desc.MaxAnisotropy = 8;
     desc.MaxLOD = D3D11_FLOAT32_MAX;
     requireSuccess(device->CreateSamplerState(&desc, sampler_.ReleaseAndGetAddressOf()),
                    "Create preview sampler");
@@ -64,16 +64,27 @@ void MeshPreview::setTexture(ID3D11Device* device, const saga::TextureImage& ima
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = image.width;
     desc.Height = image.height;
-    desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+    desc.ArraySize = desc.SampleDesc.Count = 1;
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    desc.Usage = D3D11_USAGE_IMMUTABLE;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SUBRESOURCE_DATA pixels{image.rgba.data(), image.width * 4, 0};
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> resource;
-    requireSuccess(device->CreateTexture2D(&desc, &pixels, resource.GetAddressOf()),
-                   "Create preview texture");
+    // A full mip chain limits shimmer as the high-resolution chart rotates.
+    // Keep single-level uploads available if memory is tight.
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, resource.GetAddressOf()))) {
+        desc.MipLevels = 1;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = 0;
+        requireSuccess(device->CreateTexture2D(&desc, nullptr, resource.ReleaseAndGetAddressOf()),
+                       "Create preview texture");
+    }
     requireSuccess(device->CreateShaderResourceView(resource.Get(), nullptr, texture_.GetAddressOf()),
                    "Create preview texture view");
+    Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
+    device->GetImmediateContext(context.GetAddressOf());
+    context->UpdateSubresource(resource.Get(), 0, nullptr, image.rgba.data(), image.width * 4, 0);
+    if (desc.MiscFlags) context->GenerateMips(texture_.Get());
 }
 
 void MeshPreview::draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* target,

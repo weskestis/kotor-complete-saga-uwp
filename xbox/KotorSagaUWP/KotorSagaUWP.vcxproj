@@ -69,6 +69,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="GraphicsHost.hpp" />
+    <ClInclude Include="..\..\src\Presentation.hpp" />
     <ClInclude Include="MeshPreview.hpp" />
     <ClInclude Include="..\..\src\TexturePack.hpp" />
     <ClInclude Include="..\..\src\TextureDecoder.hpp" />

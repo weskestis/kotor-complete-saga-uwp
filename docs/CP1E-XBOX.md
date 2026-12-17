@@ -5,8 +5,8 @@ The x64 package is a resource and rendering test. You can check it with the buil
 ## From a phone
 
 1. Put the Xbox in Developer Mode. Connect your phone to the same network and open the Device Portal address shown in Dev Home.
-2. Install the signed KotorSagaUWP 0.1.4.0 MSIX with its x64 Microsoft.VCLibs APPX dependency. Use the matching public development certificate only if prompted. Each CI build creates its own signer. The package keeps CP1D's identity. Back up LocalState before considering any uninstall.
-3. Launch once at 1080p and 60 FPS. You should see a rotating cube with a green alignment chart. Press **X** for a flat view. Check the white arrow points up and the small red, green and blue bars appear in the top left. This is a synthetic texture in a tiny ERF archive generated in memory.
+2. Install the signed KotorSagaUWP 0.1.4.1 MSIX with its x64 Microsoft.VCLibs APPX dependency. Use the matching public development certificate only if prompted. Each CI build creates its own signer. The package keeps CP1D's identity. Back up LocalState before considering any uninstall.
+3. Launch once at 1080p and 60 FPS. You should see a rotating cube with a green alignment chart. Press **X** for a flat view. Check the white arrow points up and the small red, green and blue bars appear in the top left. This is a synthetic texture in an ERF archive generated in memory.
 4. In Device Portal's file explorer, open the app's **LocalState** directory. Look for **KOTOR1** and **KOTOR2**. The package identity still includes CP1D. If the folders are missing after launch, check **diagnostics.log**.
 5. Upload one loose PC .tpc or .tga file, or one PC texture .erf archive from your own installation, into the matching game folder. You can use an existing Override or TexturePacks subfolder inside it. Keep the file intact and wait for upload completion. No installer, executable, full game directory or ZIP is needed.
 6. Select the folder with **LB** or **RB** and press **A** to rescan. Confirm that the screen shows a filename, resource count and dimensions. Check **X** again. The built-in test label should be gone.
@@ -21,6 +21,8 @@ The x64 package is a resource and rendering test. You can check it with the buil
 | Y | Y | Switch between the viewer and the CP1D graphics test |
 | Menu | F1 | Open or close settings |
 | B | Esc | Close settings |
+
+The top right shows the actual presentation buffer size. At the default settings it should read **OUTPUT 1920 x 1080**. The test image is 1024 × 1024. Press **Y** to compare the output buffer and the internal scene size. The app requests an explicit Full HD buffer at launch and tries a matching larger buffer for the higher resolution targets. If allocation fails, it retries at 1080p and then 720p. Internal scale changes affect only the scene. Check the header again after suspending and returning to the app.
 
 With settings open, use the D-pad to select and adjust. A increases or toggles the selected setting. The viewer uses the chosen internal size. A 4K target or 120 FPS cap cannot establish Xbox output mode or performance. Adaptive resolution remains a placeholder.
 

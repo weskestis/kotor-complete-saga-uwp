@@ -15,7 +15,7 @@ assert P.find('.//m:CompileAsWinRT',ns).text=='true'
 assert {el.attrib['Include'] for el in P.findall('.//m:ClCompile',ns) if 'Include' in el.attrib} >= {
     'App.cpp','GraphicsHost.cpp',r'..\..\src\GraphicsMenu.cpp',r'..\..\src\FramePacer.cpp'}
 assert M.find('.//a:TargetDeviceFamily',ns).attrib['Name']=='Windows.Universal'
-assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.4.0'
+assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.4.1'
 for img in P.findall('.//m:Image',ns):
     assert (proj.parent/img.attrib['Include'].replace('\\','/')).is_file(), img.attrib
 for f in ['App.cpp','GraphicsHost.cpp','GraphicsHost.hpp','Package.appxmanifest']:
@@ -51,3 +51,11 @@ for shader in shaders:
     assert (proj.parent/shader).is_file()
     assert shader.replace('.hlsl','.cso') in (root/'ci/verify-package.ps1').read_text()
 print('Texture library, D3D mesh and shader packaging checks present')
+
+host=(proj.parent/'GraphicsHost.cpp').read_text()
+assert 'desc.Width=video::fullHD.width' in host and 'desc.Height=video::fullHD.height' in host
+assert 'ResizeBuffers(2,size.width,size.height,' in host
+assert not re.search(r'ResizeBuffers\(\s*\d+\s*,\s*0\s*,',host)
+assert 'video::acquireOutput(' in host and 'buffer->GetDesc(&actual)' in host
+assert 'renderer_->recheckOutput()' in (proj.parent/'App.cpp').read_text()
+print('Explicit Xbox buffer sizes and actual texture checks present')

@@ -21,3 +21,7 @@ foreach(test TexturePackTests TextureDecoderTests TextureLibraryTests)
   target_link_libraries(${test} PRIVATE kotor_textures)
   add_test(NAME ${test} COMMAND ${test})
 endforeach()
+
+add_executable(PresentationTests tests/PresentationTests.cpp)
+target_link_libraries(PresentationTests PRIVATE kotor_graphics_settings)
+add_test(NAME PresentationTests COMMAND PresentationTests)

@@ -35,7 +35,7 @@ foreach ($package in $packages) {
         if (-not $identity) { throw 'Package identity missing from packed manifest.' }
         if ($identity.GetAttribute('Name') -ne 'KotorSaga.CP1D.PlatformProbe') { throw "Unexpected identity $($identity.GetAttribute('Name'))" }
         if ($identity.GetAttribute('Publisher') -ne $expectedPublisher) { throw 'Packaged publisher mismatch.' }
-        if ($identity.GetAttribute('Version') -ne '0.1.4.0') { throw 'Incorrect package version.' }
+        if ($identity.GetAttribute('Version') -ne '0.1.4.1') { throw 'Incorrect package version.' }
         $cpu = $identity.GetAttribute('ProcessorArchitecture')
         if ($cpu -and $cpu -ne 'x64') { throw "Unexpected package architecture $cpu" }
         if ($Signed -and -not ($archive.Entries | Where-Object { $_.FullName -eq 'AppxSignature.p7x' })) { throw 'Signed package has no signature entry.' }
@@ -48,7 +48,7 @@ foreach ($package in $packages) {
     } finally { $archive.Dispose() }
 }
 @(
-    'CP1E 0.1.4.0 - Texture viewer only. Xbox runtime unverified.'
+    'CP1E 0.1.4.1 - Texture viewer only. Xbox runtime unverified.'
     'Install MSIX and x64 Microsoft.VCLibs dependency using Xbox Device Portal.'
     'Launch once. No game files required for the built-in test chart.'
     'Copy one PC texture .tga, .tpc or .erf to LocalState/KOTOR1 or LocalState/KOTOR2.'

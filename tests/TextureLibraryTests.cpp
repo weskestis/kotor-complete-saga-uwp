@@ -22,9 +22,22 @@ int main(){
     auto chart=lib.scan(root,1);
     assert(fs::is_directory(root/"KOTOR1") && fs::is_directory(root/"KOTOR2"));
     assert(chart.calibration && chart.count==0 && chart.warning.empty());
-    assert(chart.image.width==128 && chart.image.height==128);
-    auto pixel=chart.image.rgba.data()+4*(10*128+10);
-    assert(pixel[0]==255 && pixel[1]==91 && pixel[2]==83 && pixel[3]==255);
+    assert(chart.image.width==1024 && chart.image.height==1024);
+    assert(chart.image.rgba.size()==1024*1024*4);
+    auto color=[&](unsigned x,unsigned y) {
+        const auto* px=chart.image.rgba.data()+4*(y*chart.image.width+x);
+        assert(px[3]==255);
+        return (px[0]<<16)|(px[1]<<8)|px[2];
+    };
+    // RGB order and top-left placement after the TPC row inversion.
+    assert(color(96,96)==0xff5b53 && color(192,96)==0x4dfb83 && color(288,96)==0x598cff);
+    assert(color(96,927)!=color(96,96));
+    // Ring, upright arrowhead, narrower shaft and clear space beneath it.
+    assert(color(512,192)==0x49f2b4 && color(512,831)==0x49f2b4);
+    assert(color(512,300)==0xf4fffd && color(512,680)==0xf4fffd);
+    assert(color(380,440)==0xf4fffd && color(380,583)==0x081c29);
+    assert(color(512,728)==0x081c29);
+    assert(color(415,360)!=0xf4fffd && color(415,360)!=0x081c29);
     std::string red(21,0);
     red[2]=2; red[12]=red[14]=1; red[16]=24; red[20]=char(255);
     fs::create_directory(root/"KOTOR1"/"Override");

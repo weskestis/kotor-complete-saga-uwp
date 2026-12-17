@@ -2,6 +2,7 @@
 #pragma once
 #include <d2d1_1.h>
 #include "MeshPreview.hpp"
+#include "../../src/Presentation.hpp"
 #include "../../src/TextureLibrary.hpp"
 #include <d3d11_1.h>
 #include <dwrite.h>
@@ -16,7 +17,8 @@ namespace kotor::xbox {
 class GraphicsHost final {
 public:
     void initialize(IUnknown* coreWindow);
-    void resize();
+    void recheckOutput() noexcept { recheck_=true; }
+    std::string takeOutputLog() {std::string result; result.swap(outputLog_);return result;}
     void draw(const video::GraphicsMenu& menu, float fps, double elapsedSeconds);
     void trim();
     void loading(unsigned game) { loading_=true; currentGame_=game; }
@@ -30,7 +32,10 @@ public:
     uint32_t sceneWidth() const noexcept { return sceneWidth_; }
     uint32_t sceneHeight() const noexcept { return sceneHeight_; }
 private:
-    void createSizeDependentResources(bool resizeBuffers);
+    void createSizeDependentResources(video::OutputSize wanted, bool resizeBuffers);
+    video::OutputSize outputRequest_{video::fullHD};
+    bool recheck_{false};
+    std::string outputLog_;
     void ensureSceneTarget(const video::GraphicsSettings& settings);
     void drawScene(double elapsedSeconds);
     void drawPreview(double seconds);

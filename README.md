@@ -2,7 +2,7 @@
 
 A non-commercial experimental native Xbox Series X Developer Mode host for *Star Wars: Knights of the Old Republic* and *Knights of the Old Republic II*.
 
-## CP1E · Texture viewer · 0.1.4.0
+## CP1E · Texture viewer · 0.1.4.1
 
 [Install on Xbox and try the controls](docs/CP1E-XBOX.md)
 
@@ -10,7 +10,7 @@ This native x64 UWP build reads 2D textures from user-supplied PC ERF packs and 
 
 Press **LB/RB** to change folders, **A** to rescan, **D-pad** to browse, **X** to change the view and **Y** for the original CP1D graphics test. **Menu** opens graphics settings. Start at 1080p and 60 FPS.
 
-The [first CP1E package](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49859355990) passed Windows compilation, development signing and packaging. Xbox launch, performance and loading original game files await hardware testing. The viewer has no game engine or playable campaigns.
+The [first CP1E package](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49859355990) passed Windows compilation, development signing and packaging. The 0.1.4.0 Xbox test reached the moving preview but the entire screen was unreadable. Version 0.1.4.1 requests an explicit 1920×1080 output buffer on startup and validates the actual texture dimensions. The revised output, performance and original game files still need hardware testing. The viewer has no game engine or playable campaigns.
 
 ## Goals
 

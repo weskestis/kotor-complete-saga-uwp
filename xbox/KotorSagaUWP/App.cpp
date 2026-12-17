@@ -76,7 +76,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1E / 0.1.4: game host created");
+        diagnostic("CP1E / 0.1.4.1: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -99,7 +99,7 @@ public:
             auto window=CoreWindow::GetForCurrentThread();
             if(!window)throw std::runtime_error("Missing CoreWindow");
             renderer_->initialize(reinterpret_cast<IUnknown*>(window));
-            diagnostic("Direct3D 11 / Direct2D initialized");
+            diagnostic("Direct3D 11 / Direct2D initialized. "+renderer_->takeOutputLog());
             requestTexture(0,1);
         } catch(const std::exception& e) {
             diagnostic(std::string("FATAL initialize: ")+e.what());
@@ -127,6 +127,8 @@ public:
             const double elapsed=std::chrono::duration<double>(now-start).count();
             try {
                 renderer_->draw(menu_,pacer_.observedFps(),elapsed);
+                const auto outputLog=renderer_->takeOutputLog();
+                if(!outputLog.empty())diagnostic("Presentation "+outputLog);
                 const auto requested=video::internalSize(menu_.settings());
                 if(requested.width!=lastRequestedWidth_ || requested.height!=lastRequestedHeight_
                    || renderer_->sceneWidth()!=lastSceneWidth_
@@ -255,19 +257,28 @@ private:
         default: break;
         }
     }
-    void onActivated(CoreApplicationView^,IActivatedEventArgs^) {CoreWindow::GetForCurrentThread()->Activate();}
+    void onActivated(CoreApplicationView^,IActivatedEventArgs^) {
+        CoreWindow::GetForCurrentThread()->Activate();
+        if(renderer_)renderer_->recheckOutput();
+    }
     void onClosed(CoreWindow^,CoreWindowEventArgs^) {closed_=true;}
-    void onVisibility(CoreWindow^,VisibilityChangedEventArgs^ e) {visible_=e->Visible;}
-    void onSizeChanged(CoreWindow^,WindowSizeChangedEventArgs^) {
+    void onVisibility(CoreWindow^,VisibilityChangedEventArgs^ e) {
+        visible_=e->Visible;
+        if(visible_ && renderer_)renderer_->recheckOutput();
+    }
+    void onSizeChanged(CoreWindow^,WindowSizeChangedEventArgs^ e) {
         if(!renderer_)return;
-        try {renderer_->resize();diagnostic("CoreWindow resized");}
-        catch(const std::exception& e) {diagnostic(std::string("FATAL resize: ")+e.what());closed_=true;}
+        diagnostic("CoreWindow DIPs="+std::to_string(e->Size.Width)+"x"+std::to_string(e->Size.Height));
+        renderer_->recheckOutput();
     }
     void onSuspending(Platform::Object^,SuspendingEventArgs^) {
         saveSettings(menu_.settings());
         if(renderer_)renderer_->trim();
     }
-    void onResuming(Platform::Object^,Platform::Object^) {pacer_.reset();}
+    void onResuming(Platform::Object^,Platform::Object^) {
+        pacer_.reset();
+        if(renderer_)renderer_->recheckOutput();
+    }
 
     std::unique_ptr<xbox::GraphicsHost> renderer_;
     video::GraphicsMenu menu_;
