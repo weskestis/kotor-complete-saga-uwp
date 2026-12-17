@@ -54,8 +54,16 @@ try {
         $opts = @("$base\$name\$name.vcxproj") + $common +
                 @("/p:OutDir=$dir", '/p:GenerateAppxPackageOnBuild=false', "/bl:$out\$name.binlog")
         Invoke-Checked $build $opts
-        if ($name -eq 'libuwp') {
-            Copy-Item -LiteralPath "$base\x64\Release\libuwp\libuwp.dll" -Destination "$app\libuwp.dll" -Force
+        # VS can append another project directory to OutDir for UWP libraries.
+        foreach ($ext in $(if ($name -eq 'libuwp') { 'lib','dll' } else { 'lib' })) {
+            $filename = "$name.$ext"
+            $produced = @(Get-ChildItem -LiteralPath $dir -Filter $filename -File -Recurse)
+            if ($produced.Count -ne 1) { throw "Expected exactly one $filename under $dir" }
+            $dest = Join-Path $dir $filename
+            if ($ext -eq 'dll') { $dest = Join-Path $app $filename }
+            if ([IO.Path]::GetFullPath($dest) -ne $produced[0].FullName) {
+                Copy-Item -LiteralPath $produced[0].FullName -Destination $dest -Force
+            }
         }
     }
     $cert = New-SelfSignedCertificate -Subject 'CN=KotorSagaDev' -Type CodeSigningCert `
