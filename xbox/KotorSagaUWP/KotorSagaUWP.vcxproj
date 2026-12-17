@@ -48,7 +48,8 @@
       <PreprocessorDefinitions>WINAPI_FAMILY=WINAPI_FAMILY_APP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>windowsapp.lib;windowscodecs.lib;xaudio2.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Debug'">vccorlibd.lib;windowsapp.lib;windowscodecs.lib;xaudio2.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies Condition="'$(Configuration)'=='Release'">vccorlib.lib;windowsapp.lib;windowscodecs.lib;xaudio2.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -57,13 +58,14 @@
     <ClCompile><Optimization>MaxSpeed</Optimization><FunctionLevelLinking>true</FunctionLevelLinking></ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <!-- Load the C++/CX entry point before ordinary C++ translation units. -->
+    <ClCompile Include="App.cpp" />
     <ClCompile Include="StoryMovie.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
     <ClCompile Include="StoryAudio.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
     <ClCompile Include="..\..\src\Navigation.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
     <ClCompile Include="..\..\src\ActorModel.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
     <ClCompile Include="..\..\src\StoryData.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
     <ClCompile Include="..\..\src\StoryGame.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
-    <ClCompile Include="App.cpp" />
     <ClCompile Include="UsbFiles.cpp">
       <CompileAsWinRT>false</CompileAsWinRT>
       <ConformanceMode>true</ConformanceMode>
