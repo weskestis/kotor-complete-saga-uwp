@@ -222,7 +222,7 @@ void RoomRenderer::upload(ID3D11Device* device, const saga::Room& room) {
             v.color = 0xff000000u | ((rgb & 255u) << 16) | (rgb & 0xff00u) | ((rgb >> 16) & 255u);
             if (decal) v.material = 1.0f;
             if (part.actor >= 0) {
-                v.material = 10.0f;
+                if (v.material != 14.0f) v.material = 10.0f;
                 if (part.texture == "w_lsabrered01") v.material = 12.0f;
                 if (part.texture == "w_lsabreblue01") v.material = 13.0f;
             }

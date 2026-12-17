@@ -77,6 +77,7 @@ float4 main(Fragment f):SV_TARGET {
     if(dot(v,n)<0)n=-n;
     float t=eyeTime.w;
     if(flags.y<.5) {
+        if(f.kind==14)return float4(f.color,1);
         float4 surface=flags.x>.5?diffuseMap.Sample(filtered,f.uv):float4(f.color,1);
         float3 albedo=surface.rgb;
         float key=saturate(dot(n,normalize(float3(.34,.49,.84))));

@@ -79,6 +79,40 @@ const std::vector<Beat> beats={
     {"cd1","Check the apartment exit to the Upper City"}
 };
 constexpr int breach=20,squad=21,evac=24,hideout=25,last=26;
+// Blaster tracers use small crossed strips in the room's depth pass.
+// One transform per shot keeps the target fixed if the camera turns.
+struct Shot {
+    Vec3 from{},to{};
+    float time{},flight{};
+    void fire(Vec3 a, Vec3 b) {
+        from=a;to=b;time=0;
+        flight=std::clamp(dist(a,b)/47.f,.095f,.29f);
+    }
+    ActorState sample() const {
+        ActorState state;
+        state.visible=time<flight;
+        if(!state.visible)return state;
+        const float t=(time/flight)*.94f+.03f;
+        state.turn=yawTo(from,to);
+        state.offset={from.x+(to.x-from.x)*t,from.y+(to.y-from.y)*t,from.z+(to.z-from.z)*t};
+        return state;
+    }
+};
+RoomPart tracer(int id,unsigned color){
+    RoomPart part;part.actor=id;
+    for(int side=0;side<2;++side){
+        for(int end=0;end<2;++end)for(int edge=-1;edge<=1;++edge) {
+            const float size=.034f*static_cast<float>(edge);
+            const Vec3 p{side?size:0.f,end?.27f:-.27f,side?0.f:size};
+            part.vertices.push_back({p,{0,0,1},0,0,edge?color:0xffffffu,14.f});
+        }
+        for(unsigned offset=0;offset<2;++offset){
+            auto a=static_cast<unsigned>(side*6)+offset;
+            part.indices.insert(part.indices.end(),{a,a+1,a+3,a+1,a+4,a+3});
+        }
+    }
+    return part;
+}
 struct Record {
     int step{},role{},hp{},maxHp{},xp{},level=1,bonus{},kills{};
     string weapon="-";
@@ -157,6 +191,7 @@ struct StoryGame::Impl {
     std::map<string,Vec3> position;
     std::map<string,int> enemyHp;
     std::vector<ActorState> states;
+    std::array<Shot,3> tracers{};
     const Beat& beat() const{return beats[static_cast<std::size_t>(s.step)];}
     const StoryObject& obj(const string& id) const{return data.objects.at(id);}
     string itemName(const string& id) const {
@@ -195,9 +230,9 @@ struct StoryGame::Impl {
     }
     void beginBeat(RoomWalker& w,bool persist=true) {
         show(Mode::Playing);
-        line={};conversation.clear();route.clear();goal.clear();refresh=0;
+        line={};tracers={};conversation.clear();route.clear();goal.clear();refresh=0;
         selectedEnemy.clear();enemyHp.clear();attacking=false;attackMode=0;recovery=0;
-        enemyTimer=2.1f;moving=0;hitTime=0;patrol=shields=hacking=false;
+        enemyTimer=2.1f;moving=0;hitTime=0;patrol=hacking=false;shields=s.opened.count("shields")!=0;
         for(auto& id:beat().enemies){
             enemyHp[id]=std::clamp(obj(id).hp,1,100);
             position[id]=obj(id).pos;
@@ -210,7 +245,7 @@ struct StoryGame::Impl {
         line=data.line(name,idx,lower(classes[s.role]),have(parts),have(spikes),shields,patrol);
         show(Mode::Talk);
         if(line.script=="k_pend_droid12" && !patrol && have(parts)>=2){patrol=true;s.items[parts]-=2;effect="droid";}
-        if(line.script=="k_pend_droid13" && !shields && have(parts)>=2){shields=true;s.items[parts]-=2;effect="droid";}
+        if(line.script=="k_pend_droid13" && !shields && have(parts)>=2){shields=true;s.opened.insert("shields");s.items[parts]-=2;effect="droid";}
         if(line.script=="k_act_com32" && !hacking && have(spikes)>=2){hacking=true;s.items[spikes]-=2;effect="hack";}
         if(name==droid)line=data.line(name,idx,lower(classes[s.role]),have(parts),have(spikes),shields,patrol);
     }
@@ -238,7 +273,7 @@ struct StoryGame::Impl {
         }
         if(conversation==droid || conversation==panel){
             if(patrol || hacking){
-                if(patrol){hasDroid=true;s.opened.insert("patrol");if(shields)s.opened.insert("shields");
+                if(patrol){hasDroid=true;s.opened.insert("patrol");
                     companion=obj("bc6").pos;trail={feet(w)};}
                 if(hacking){
                     message("Conduit overloaded. Transport bay cleared.","grenade");
@@ -299,6 +334,7 @@ struct StoryGame::Impl {
         return false;
     }
     void actors(Vec3 player){
+        for(std::size_t j=0;j<tracers.size();++j)states[ids.size()+j]=tracers[j].sample();
         for(std::size_t i=0;i<ids.size();++i) {
             auto& state=states[i];state={};
             const auto& id=ids[i];const auto& a=obj(id);
@@ -493,6 +529,12 @@ struct StoryGame::Impl {
                     if(roll==20 || (s.role==2 && roll>=17))damage*=2;
                 }
                 const int assist=withTrask()?die(4):hasDroid && s.step==squad?8:0;
+                const auto target=add(aim,{damage?0.f:.64f,0,1.23f});
+                if(!melee()){
+                    const float sn=std::sin(w.yaw()),cs=std::cos(w.yaw());
+                    tracers[0].fire(add(p,{.29f*cs+.67f*sn,-.29f*sn+.67f*cs,1.37f}),target);
+                }
+                if(assist)tracers[1].fire(add(companion,{0,0,1.36f}),target);
                 enemyHp[selectedEnemy]-=damage+assist;
                 message("Roll "+to_string(roll)+"   /   "+(damage?to_string(damage)+" damage":"Miss")+
                         (assist?"   +   "+to_string(assist)+" support":""),melee()?"melee":"attack");
@@ -506,7 +548,7 @@ struct StoryGame::Impl {
                 it=enemyHp.erase(it);
             }
             if(!battle()){
-                attacking=false;selectedEnemy.clear();
+                attacking=false;selectedEnemy.clear();tracers={};
                 message("Area clear   /   "+to_string(s.xp)+" XP","quest");
                 finish(w);return;
             }
@@ -517,7 +559,12 @@ struct StoryGame::Impl {
             enemyTimer=2.75f;
             const int defense=9+(have(armor)?3:0)+(s.bonus==2?2:0)+(s.role==2?1:0);
             const int roll=die(20);
-            if(roll+4>=defense){
+            const bool hit=roll+4>=defense;
+            const float side=hit?.09f:.7f;
+            tracers[2].fire(add(position.at(selectedEnemy),{0,0,1.32f}),
+                add(p,{side*std::cos(w.yaw()),-side*std::sin(w.yaw()),1.52f}));
+            effect="enemy";
+            if(hit){
                 int damage=die(4)+1+(enemyHp.size()>3?1:0);
                 if(hasDroid && s.step==squad)damage=(std::max)(0,damage-(s.opened.count("shields")?4:2));
                 s.hp=(std::max)(0,s.hp-damage);
@@ -688,6 +735,7 @@ struct StoryGame::Impl {
     void tick(RoomWalker& w,float dt,StoryInput in){
         dt=std::isfinite(dt)?std::clamp(dt,0.f,.1f):0.f;
         if(mode==Mode::Playing) {
+            for(auto& shot:tracers)shot.time+=dt;
             refresh-=dt;fade-=dt;hitTime-=dt;moving-=dt;
             if(in.menu || (in.back && !battle()))show(Mode::Pause);
             else{
@@ -753,8 +801,12 @@ std::shared_ptr<StoryGame> StoryGame::prepare(const GameFiles& files,RoomLoad& s
         p.ids.push_back(pair.first);
         poses.push_back({a.model,a.pos,a.yaw});
     }
-    p.states.resize(p.ids.size());
+    p.states.resize(p.ids.size()+p.tracers.size());
     appendActors(room,files,poses);
+    for(unsigned color:{0x22aaffu,0x25e1ffu,0xff2700u}){
+        room.parts.push_back(tracer(static_cast<int>(poses.size()),color));
+        poses.emplace_back();
+    }
     p.nav.build(room.walk);
     return game;
 }
