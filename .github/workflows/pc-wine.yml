@@ -14,24 +14,27 @@ jobs:
         run: |
           set -e
           mkdir profiles
-          for name in 2/TinyCore15Wine6.0 5/TinyCore15Wine9.0 5/TinyCore15Wine10.0 2/TinyCore15Wine5.0 2/TinyCore15Wine4.1; do
-            for domain in boxedwine.org www.boxedwine.org; do
-              url="https://$domain/v2/$name.zip"
-              echo "Inspecting $url"
-              if curl -fsSL --max-time 100 --proto '=https' "$url" -o current.zip && unzip -tq current.zip >/dev/null; then
-                unzip -Z1 current.zip |grep -iE '/(dinput8|glu32|opengl32|dsound)\.dll(\.so)?$' |head -30
-                sha256sum current.zip
-                mv current.zip "profiles/${name#*/}.zip"
-                break
-              fi
-            done
+          curl -fsSL --max-time 20 https://boxedwine.org/v2/27R1/filesV2.xml -o manifest.xml && head -c 2300 manifest.xml || true
+          for name in 37/TinyCore15Wine6.0 37/TinyCore15Wine9.0 37/TinyCore15Wine10.0; do
+            url="https://boxedwine.org/v2/$name.zip"
+            echo "Checking $url"
+            if curl -fsSL --max-time 100 --proto '=https' "$url" -o current.zip && unzip -tq current.zip >/dev/null; then
+              sha256sum current.zip
+              mv current.zip "profiles/${name#*/}.zip"
+              break
+            fi
           done
-          if [ ! -e profiles/TinyCore15Wine6.0.zip ]; then
-            curl -fsSL --max-time 30 --proto '=https' https://www.boxedwine.org/v2/26R1/filesV2.xml |head -c 2800 || true
-          fi
+          sudo dpkg --add-architecture i386
+          sudo apt-get -qq update
+          apt-get download libwine:i386
+          dpkg-deb -x libwine*.deb wine
+          find wine -iname 'glu32*' -o -iname 'dinput8*'
+          find wine -iname 'glu32.dll' -o -iname 'dinput8.dll' |while read file; do cp "$file" profiles/; done
+          sha256sum profiles/*
+          curl --proto '=https' -fsSL --max-time 50 https://archive.ubuntu.com/ubuntu/pool/universe/w/wine/ |grep -E 'libwine_6.*i386.deb' | head -4 || true
       - uses: actions/upload-artifact@v4
         with:
           name: profiles
-          path: profiles/*.zip
+          path: profiles/
           retention-days: 2
           if-no-files-found: error
