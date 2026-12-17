@@ -8,6 +8,8 @@
 - [x] CP1E reader and viewer. Index ERF, decode TPC/TGA, display a rotating mesh and flat preview.
 - [ ] CP1E hardware check. Load an owned PC texture on Xbox using the [test guide](CP1E-XBOX.md).
 - [x] CP1F 0.1.5.0. [Explore Meridian](CP1F-XBOX.md) with first-person movement, floor and wall collision, a sliding hatch, and frame rate logging. Load static room models and walkmeshes. Windows rendering and synthetic file tests passed.
+- [x] CP1F 0.1.5.1. Separate internal and read-only USB source options per game for rooms and textures.
+- [ ] Optional CP1F physical USB test when hardware is available.
 - [ ] CP1F Xbox check. Verify both sections of Meridian and inspect the frame rate log. Import one owned retail room from each game and check texture coverage, spawn and collision.
 - [ ] CP2: Reone game/scene mechanics, KOTOR 1 dialogs/combat/saves, first campaign testing.
 - [ ] CP3: KOTOR 2 content and rules, campaign select and separate save slots.

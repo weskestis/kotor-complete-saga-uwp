@@ -2,17 +2,19 @@
 
 A non-commercial experimental native Xbox Series X Developer Mode host for *Star Wars: Knights of the Old Republic* and *Knights of the Old Republic II*.
 
-## CP1F · First-person room explorer · 0.1.5.0
+## CP1F · First-person room explorer · 0.1.5.1
 
 [Install on Xbox, try the controls and import a room](docs/CP1F-XBOX.md)
 
 The app opens on Meridian, an original observation deck. Walk around the holographic navigation table, look out the front window, then turn around and approach the sliding hatch to reach the engine gallery. The deck runs without game files.
 
-**Left stick** moves, **right stick** looks, **RT** sprints, **Y** shows help and **X** resets your position. Press **Menu** for graphics settings or **View** for the [CP1E texture viewer](docs/CP1E-XBOX.md). The explicit 1080p startup buffer from 0.1.4.1 is retained.
+**Left stick** moves, **right stick** looks, **RT** sprints, **Y** shows help and **X** resets your position. Press **Menu** for graphics and storage settings or **View** for the [CP1E texture viewer](docs/CP1E-XBOX.md). The explicit 1080p startup buffer from 0.1.4.1 is retained.
 
-For a room from your PC copy, put matching binary MDL, MDX and WOK files into **LocalState/KOTOR1/Rooms** or **LocalState/KOTOR2/Rooms**. Press **LB** for the first game or **RB** for the second. The importer also reads KEY/BIF archives. This checkpoint handles static geometry and walkable surfaces. Campaigns and game data are outside the package.
+**Storage** defaults to **Internal** for both games. Device Portal uploads work without connecting or scanning a drive. To read directly from a USB drive, place a **KOTOR1** or **KOTOR2** folder at its root and choose **USB** for that game. The room and texture viewers share these settings. The importer expects extracted files. It cannot read an installer or disc image.
 
-The [Windows x64 build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49955361998) compiled and signed the MSIX and rendered the deck with Direct3D 11 WARP. The [portable tests](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49955361952) exercise movement, collision and synthetic resource files for both games. Xbox hardware and retail room imports still need testing.
+For a room from your PC copy on internal storage, put matching binary MDL, MDX and WOK files into **LocalState/KOTOR1/Rooms** or **LocalState/KOTOR2/Rooms**. Press **LB** for the first game or **RB** for the second. The importer also reads KEY/BIF archives. This checkpoint handles static geometry and walkable surfaces. Campaigns and game data are outside the package.
+
+The [Windows x64 build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49957925058) compiled and signed the MSIX and rendered the deck with Direct3D 11 WARP. A Windows storage test exercised the WinRT reader against simulated drives, including disconnects and rescans. The [portable tests](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49957925050) exercise movement, collision and synthetic resource files for both games. Physical USB access, Xbox hardware and retail room imports still need testing.
 
 ## Goals
 
