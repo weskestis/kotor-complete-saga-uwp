@@ -9,6 +9,7 @@
 #include "TextureLibrary.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -19,6 +20,7 @@
 namespace {
 namespace fs = std::filesystem;
 using kotor::xbox::usbFixture;
+using kotor::xbox::internalPrologueFixture;
 
 void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -109,9 +111,53 @@ void checkStream(const saga::GameFile& file, const std::string& expected) {
     read(1024 * 1024 + 12, 11);
 }
 
+// One uncompressed synthetic file with the standard CRC32 test vector.
+std::string syntheticPack() {
+    const std::string name="KOTOR1/Data/campaign.k1s";
+    const auto size=static_cast<std::uint32_t>(name.size());
+    std::string local(30,0),central(46,0),end(22,0);
+    auto put=[](std::string& buffer,std::size_t at,std::uint32_t value,unsigned count=4) {
+        for(unsigned i=0;i<count;++i)buffer.at(at+i)=static_cast<char>(value>>(8*i));
+    };
+    put(local,0,0x04034b50);put(local,4,20,2);
+    put(local,14,0xcbf43926u);put(local,18,9);put(local,22,9);put(local,26,size,2);
+    put(central,0,0x02014b50);put(central,4,20,2);
+    central.replace(6,22,local,4,22);
+    put(central,28,size,2);
+    put(end,0,0x06054b50);put(end,8,1,2);put(end,10,1,2);
+    put(end,12,46+size);put(end,16,39+size);
+    return local+name+"123456789"+central+name+end;
+}
+
+void checkInternal(const fs::path& state) {
+    const auto game=state/"KOTOR1";
+    const auto zip=game/"KOTOR1_Prologue.zip";
+    const auto copy=game/"KOTOR1_Prologue (1).ZIP.bin";
+    const auto bytes=syntheticPack();
+    write(state/"KOTOR2"/zip.filename(),bytes);
+    require(internalPrologueFixture(state).files.empty(),"Internal source crossed game folders");
+    auto check=[&] {
+        const auto files=internalPrologueFixture(state);
+        auto stream=find(files,"data/campaign.k1s").open();
+        std::string text;
+        require(stream && std::getline(*stream,text) && text=="123456789","Bad internal ZIP view");
+    };
+    write(zip,bytes);
+    check();
+    write(zip,"unfinished");
+    expectFailure([&] {internalPrologueFixture(state);},"Short internal ZIP was accepted");
+    write(copy,bytes);
+    check();
+    fs::remove(zip);
+    fs::rename(copy,state/zip.filename());
+    check();
+    std::cout << "Internal ZIP direct lookup, partial upload, duplicate and root fallback passed\n";
+}
+
 void run() {
     kotor::xbox::UsbApartment apartment;
     TestFolder scratch;
+    checkInternal(scratch.path/"LocalState");
     const auto empty = scratch.path / "empty";
     const auto drive = scratch.path / "second drive";
     const auto game = drive / "KOTOR1";

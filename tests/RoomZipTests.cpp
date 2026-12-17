@@ -221,6 +221,37 @@ int main() {
     auto mounted=localGameFiles(folder);
     assert(mounted.files.size()==2 && mounted.files.back().path.generic_string()=="Rooms/first.mdl");
     assert(mounted.files.back().open()->get()=='1');
+    const auto state=folder.parent_path();
+    std::string log;
+    assert(portalGameFiles(state,1,&log).files.size()==2 && log.find("Uploaded (1)")!=std::string::npos);
+    assert(portalGameFiles(state,2).files.empty());
+    const auto target=folder/"KOTOR1_Prologue.zip";
+    fs::rename(archive,target);
+    assert(portalGameFiles(state,1).files.back().open()->get()=='1');
+    for(const auto& location:{state/"KOTOR1_Prologue (1).zip",folder/"Rooms"/"copy.zip",
+        folder/"Downloads"/"phone.zip.bin",folder/"KOTOR1"/"Data"/"duplicate.zip",
+        folder/"download",folder/"KOTOR1_Prologue.bin"}) {
+        fs::create_directories(location.parent_path());
+        fs::rename(target,location);
+        const auto files=portalGameFiles(state,1);
+        assert(files.files.size()==2 && files.files.back().open()->get()=='1');
+        assert(files.files.back().path.generic_string()=="Rooms/first.mdl");
+        assert(portalGameFiles(state,2).files.empty());
+        fs::rename(location,target);
+    }
+    fs::rename(target,archive);
+    {std::ofstream f(target,std::ios::binary);f<<"truncated";}
+    assert(portalGameFiles(state,1).files.back().open()->get()=='1');
+    fs::remove(archive);
+    fails([&]{portalGameFiles(state,1);},"9 bytes");
+    fs::rename(target,folder/"upload.part");
+    assert(portalGameFiles(state,1).roomHint.find("unfinished")!=std::string::npos);
+    fs::remove(folder/"upload.part");
+    assert(portalGameFiles(state,1).roomHint.find("No ZIP")!=std::string::npos);
+    fs::create_directories(folder/"KOTOR1"/"Rooms");
+    {std::ofstream f(folder/"KOTOR1"/"Rooms"/"first.mdl");f<<"test";}
+    assert(portalGameFiles(state,1).files.at(0).path.generic_string()=="Rooms/first.mdl");
+    fails([&]{portalGameFiles(state,0);});
     fs::remove_all(folder.parent_path());
     fails([&]{mounted.files.back().open();});
     paths();

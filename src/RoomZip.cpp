@@ -296,6 +296,9 @@ void appendRoomZips(GameFiles& catalog,unsigned game) {
             if(error.empty())error=e.what();
         }
     }
-    if(present.empty() && !error.empty())throw std::runtime_error(error);
+    if(!error.empty()) {
+        if(present.empty())throw std::runtime_error(error);
+        catalog.roomHint=error;
+    }
 }
 }

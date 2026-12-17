@@ -289,7 +289,7 @@ void loadMaterials(Room& room,const Files& files,std::string& warning) {
 
 RoomLoad loadRoom(const fs::path& localState,unsigned game,int index,int direction) {
     if(game!=1 && game!=2)throw std::runtime_error("Choose KOTOR1 or KOTOR2.");
-    return loadRoom(localGameFiles(localState/(game==1?"KOTOR1":"KOTOR2")),game,index,direction);
+    return loadRoom(portalGameFiles(localState,game),game,index,direction);
 }
 
 RoomLoad loadRoom(const GameFiles& gameFiles,unsigned game,int index,int direction) {
@@ -306,9 +306,16 @@ RoomLoad loadRoom(const GameFiles& gameFiles,unsigned game,int index,int directi
         rooms.push_back({pair.first,&pair.second,nullptr});
     for(const auto& entry:archive)
         rooms.push_back({lower(entry.name),nullptr,&entry});
-    if(rooms.empty())throw std::runtime_error("Add a room pack or complete PC room files, then press A.");
+    if(rooms.empty())throw std::runtime_error(gameFiles.roomHint.empty()?
+        "No complete rooms. Check the selected game folder.":gameFiles.roomHint);
     const auto count=static_cast<long long>(rooms.size());
     std::size_t pos=static_cast<std::size_t>((index%count+count)%count);
+    if(game==1 && !direction && std::any_of(gameFiles.files.begin(),gameFiles.files.end(),
+       [](const GameFile& f){return lower(f.path.generic_u8string())=="data/campaign.k1s";})) {
+        const auto start=std::find_if(rooms.begin(),rooms.end(),
+            [](const Candidate& r){return r.name=="m01aa_01a";});
+        if(start!=rooms.end())pos=static_cast<std::size_t>(start-rooms.begin());
+    }
     std::string error;
     for(std::size_t i=0;i<rooms.size() && i<8;++i) {
         const auto& source=rooms[pos];

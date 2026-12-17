@@ -15,7 +15,7 @@ assert P.find('.//m:CompileAsWinRT',ns).text=='true'
 assert {el.attrib['Include'] for el in P.findall('.//m:ClCompile',ns) if 'Include' in el.attrib} >= {
     'App.cpp','GraphicsHost.cpp',r'..\..\src\GraphicsMenu.cpp',r'..\..\src\FramePacer.cpp'}
 assert M.find('.//a:TargetDeviceFamily',ns).attrib['Name']=='Windows.Universal'
-assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.6.0'
+assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.6.1'
 for img in P.findall('.//m:Image',ns):
     assert (proj.parent/img.attrib['Include'].replace('\\','/')).is_file(), img.attrib
 for f in ['App.cpp','GraphicsHost.cpp','GraphicsHost.hpp','Package.appxmanifest']:

@@ -20,12 +20,15 @@ int main(int argc,char** argv) {
     check(rejected);
     // The optional integration run uses only a local player's own data.
     if(argc==1)return 0;
-    auto files=localGameFiles(argv[1]);
-    auto scene=loadRoom(files,1,0);
+    const auto root=std::filesystem::path(argv[1]).lexically_normal();
+    std::string report;
+    auto files=portalGameFiles((root.filename().empty()?root.parent_path():root).parent_path(),1,&report);
+    std::cout<<report<<"\n";
+    auto scene=loadRoom(files,1,0,0);
     auto game=StoryGame::prepare(files,scene,{});
     check(game && scene.warning.empty());
     for(int role=0;role<3;++role) {
-        auto run=role?StoryGame::prepare(files,scene=loadRoom(files,1,0),{}):game;
+        auto run=role?StoryGame::prepare(files,scene=loadRoom(files,1,0,0),{}):game;
         RoomWalker w;w.reset(scene.room.walk,scene.room.startingFaces);
         run->enter(w);
         const auto& view=run->hud();

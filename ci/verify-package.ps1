@@ -35,7 +35,7 @@ foreach ($package in $packages) {
         if (-not $identity) { throw 'Package identity missing from packed manifest.' }
         if ($identity.GetAttribute('Name') -ne 'KotorSaga.CP1D.PlatformProbe') { throw "Unexpected identity $($identity.GetAttribute('Name'))" }
         if ($identity.GetAttribute('Publisher') -ne $expectedPublisher) { throw 'Packaged publisher mismatch.' }
-        if ($identity.GetAttribute('Version') -ne '0.1.6.0') { throw 'Incorrect package version.' }
+        if ($identity.GetAttribute('Version') -ne '0.1.6.1') { throw 'Incorrect package version.' }
         $cpu = $identity.GetAttribute('ProcessorArchitecture')
         if ($cpu -and $cpu -ne 'x64') { throw "Unexpected package architecture $cpu" }
         if ($Signed -and -not ($archive.Entries | Where-Object { $_.FullName -eq 'AppxSignature.p7x' })) { throw 'Signed package has no signature entry.' }
@@ -48,7 +48,7 @@ foreach ($package in $packages) {
     } finally { $archive.Dispose() }
 }
 @(
-    'CP1G 0.1.6.0 - KOTOR I opening chapter for Xbox Developer Mode.'
+    'CP1G 0.1.6.1 - KOTOR I opening chapter for Xbox Developer Mode.'
     'Install the MSIX and the matching Microsoft.VCLibs x64 APPX if needed.'
     'The built-in Meridian observation deck is original. Turn around and enter the engine gallery.'
     'Left stick moves. Right stick looks. RT sprints. Y shows controls. X resets. Menu opens graphics.'

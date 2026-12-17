@@ -94,6 +94,41 @@ namespace {
         }
         return result;
     }
+    LoadedArea openInternal(const std::filesystem::path& state,unsigned game,int index,int amount) {
+        std::string report="Portal scan KOTOR"+std::to_string(game);
+        std::string failure;
+        LoadedArea explorer;
+        bool haveExplorer=false;
+        try {
+            auto files=saga::portalGameFiles(state,game,&report);
+            diagnostic(report+" indexed="+std::to_string(files.files.size()));
+            auto area=openArea(files,game,index,amount,state);
+            if(area.story || game!=1 || amount)return area;
+            // An older room-only pack may still work while the new ZIP
+            // is missing from the directory listing. Keep the explorer
+            // available if the direct prologue lookup finds nothing.
+            explorer=std::move(area);
+            haveExplorer=true;
+        } catch(const std::runtime_error& e) {
+            if(game!=1 || amount)throw;
+            failure=e.what();
+            diagnostic(report+" native read: "+failure);
+        }
+        try {
+            xbox::UsbApartment apartment;
+            const auto direct=xbox::internalPrologueFiles();
+            diagnostic("Direct internal lookup indexed="+std::to_string(direct.files.size()));
+            if(!direct.files.empty()) {
+                auto area=openArea(direct,1,0,0,state);
+                if(area.story || !haveExplorer)return area;
+            }
+        } catch(const std::runtime_error& e) {
+            diagnostic(std::string("Direct internal lookup: ")+e.what());
+            if(!haveExplorer && failure.find(" bytes")==std::string::npos)throw;
+        }
+        if(haveExplorer)return explorer;
+        throw std::runtime_error(failure);
+    }
     enum class ViewerAction { Probe, Mesh, SwitchGame };
     float stick(double value) {
         const float v=static_cast<float>(value);
@@ -107,7 +142,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1G / 0.1.6.0: game host created");
+        diagnostic("CP1G / 0.1.6.1: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -227,7 +262,7 @@ private:
             renderer_->note("Reading "+source+" ...",90);
             diagnostic("Room source "+source);
             roomJob_=std::async(std::launch::async,[root,game,index,amount,usb] {
-                if(!usb)return openArea(saga::localGameFiles(root/(game==1?"KOTOR1":"KOTOR2")),game,index,amount,root);
+                if(!usb)return openInternal(root,game,index,amount);
                 xbox::UsbApartment apartment;
                 return openArea(xbox::usbGameFiles(game),game,index,amount,root);
             });
@@ -269,7 +304,9 @@ private:
         } catch(const std::exception& e) {
             diagnostic(folder+" load failed: "+e.what());
             if(!renderer_->walking())returnToDeck();
-            renderer_->note(folder+"    /    "+e.what(),9);
+            if(!roomJobUsb_ && roomGame_==1)
+                renderer_->note(std::string("K1  0.1.6.1   /   ")+e.what(),22);
+            else renderer_->note(folder+"    /    "+e.what(),12);
         } catch(...) {
             if(!renderer_->walking())returnToDeck();
             diagnostic("Room load failed");

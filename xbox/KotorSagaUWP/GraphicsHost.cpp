@@ -625,7 +625,7 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
             L"D-pad   /   Starting room   /   Up or down 25",
             L"B   /   Return to observation deck",
             L"View   /   Texture viewer       Menu   /   Settings",
-            L"Y   /   Close controls"
+            L"Internal   /   LocalState/KOTOR1/KOTOR1_Prologue.zip"
         };
         float y=295;
         for(const auto& line:lines){label(line,130,y,893,whiteBrush_.Get(),cap);y+=62;}
@@ -654,7 +654,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
         };
         d2dContext_->Clear(D2D1::ColorF(0.025f,0.055f,0.076f));
         label(L"Settings",98,78,755,whiteBrush_.Get(),heading_.Get());
-        label(L"KOTOR    /    COMPLETE SAGA      +      CP1G  0.1.6.0",1120,106,1820,grayBrush_.Get(),cap);
+        label(L"KOTOR    /    COMPLETE SAGA      +      CP1G  0.1.6.1",1120,106,1820,grayBrush_.Get(),cap);
         panel(98,1000);
         panel(1034,1822);
         label(L"GRAPHICS",144,255,966,greenBrush_.Get(),cap);
@@ -679,7 +679,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
         return;
     }
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / CP1G 0.1.6.0    -    GRAPHICS TEST",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1G 0.1.6.1    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);

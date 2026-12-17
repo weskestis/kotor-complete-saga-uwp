@@ -13,7 +13,10 @@ public:
     UsbApartment& operator=(const UsbApartment&)=delete;
 };
 saga::GameFiles usbGameFiles(unsigned game);
+// Use on an MTA worker. An absent internal upload returns an empty catalog.
+saga::GameFiles internalPrologueFiles();
 #ifdef SAGA_USB_SMOKE
 saga::GameFiles usbFixture(const std::vector<std::filesystem::path>& drives,unsigned game);
+saga::GameFiles internalPrologueFixture(const std::filesystem::path& localState);
 #endif
 }
