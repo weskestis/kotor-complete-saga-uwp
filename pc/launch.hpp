@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -40,6 +41,27 @@ inline fs::path locate(const fs::path& state) {
                     break;
                 }
             }
+            // Catch missing uploads and truncated large files before Wine starts.
+            // All eight checks refer to the same GOG 1.03 installation.
+            struct Part { const char* number; const char* path; std::uintmax_t size; };
+            for (auto part : {
+                Part{"01","data/sounds.bif",194679056},
+                Part{"02","data/models.bif",954052730},
+                Part{"03","TexturePacks/swpc_tex_tpa.erf",399642722},
+                Part{"04","TexturePacks/swpc_tex_gui.erf",111598685},
+                Part{"05","streammusic/al_en_rmmtarlrg.wav",9781224},
+                Part{"06","streammusic/57.wav",7516116},
+                Part{"07","movies/hspace.bik",43366768},
+                Part{"08","movies/01a.bik",42101388}
+            }) {
+                std::error_code ec;
+                if(!plain(p/part.path) || fs::file_size(p/part.path,ec)!=part.size || ec) {
+                    if(missing.empty() || missing==part.path)
+                        missing=std::string("or incomplete ")+part.path+" (KOTOR1_PC_"+part.number+".zip)";
+                    ok=false;
+                    break;
+                }
+            }
             if(ok)return p;
         }
         if(depth>=3)continue;
@@ -48,7 +70,7 @@ inline fs::path locate(const fs::path& state) {
             if(isFolder(p/child))candidates.emplace_back(p/child,depth+1);
     }
     if(!missing.empty())throw std::runtime_error("The PC copy is incomplete. Missing "+missing+".");
-    throw std::runtime_error("Place the full PC installation including swkotor.exe in LocalState/KOTOR1. The CP1G prologue cannot run the PC game.");
+    throw std::runtime_error("Upload all eight KOTOR1_PC ZIPs to LocalState. The full PC game including swkotor.exe is required.");
 }
 inline void installSettings(const fs::path& game) {
     const auto file=game/"swkotor.ini";

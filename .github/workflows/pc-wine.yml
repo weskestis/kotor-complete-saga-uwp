@@ -20,6 +20,12 @@ jobs:
           path: runtime
           persist-credentials: false
           sparse-checkout: tools/opengl
+      - name: Check controller and launcher with synthetic data
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Werror pc/controls_test.cpp -o testpad
+          ./testpad
+          g++ -std=c++20 -Wall -Wextra -Werror pc/launch_test.cpp -o testlaunch
+          ./testlaunch "$RUNNER_TEMP/k1_fixture"
       - name: Compile 32-bit guest OpenGL and assemble the Wine profile
         run: |
           set -e

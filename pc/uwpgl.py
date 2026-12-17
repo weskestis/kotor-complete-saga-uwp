@@ -95,6 +95,18 @@ std::mutex k1WindowLock;''')
                 wnd->pendingUpload = false;""")
     cpp = once(cpp, "        SDL_Rect dstrect;", """        if (!wnd->sdlTexture) return;
         SDL_Rect dstrect;""")
+    # Bink switches to a 640x480 DirectDraw surface while Wine still reports
+    # the game's 1024x768 desktop. The wider movies include their own bars.
+    copy = "        SDL_RenderCopy(renderer, wnd->sdlTexture, nullptr, &dstrect);"
+    cpp = once(cpp, copy, """        if (!dstX && !dstY && width == 640 && height == 480) {
+            const int sw = screenWidth(), sh = screenHeight();
+            const int w = sw * 3 <= sh * 4 ? sw : sh * 4 / 3;
+            const int h = sw * 3 <= sh * 4 ? sw * 3 / 4 : sh;
+            SDL_Rect movie = {(sw - w) / 2, (sh - h) / 2, w, h};
+            SDL_RenderCopy(renderer, wnd->sdlTexture, nullptr, &movie);
+            return;
+        }
+""" + copy)
     cpp = once(cpp, """void KNativeScreenSDL::present() {
     if (KSystem::videoOption != VIDEO_NO_WINDOW) {""",
                """void KNativeScreenSDL::present() {
@@ -124,7 +136,7 @@ void KNativeScreenSDL::recreateMainWindow() {
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
     SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scaleQuality.c_str());
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
     input->scaleX = input->scaleY = 100;
     input->scaleXOffset = input->scaleYOffset = 0;
     window = SDL_CreateWindow("KOTOR I PC", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
