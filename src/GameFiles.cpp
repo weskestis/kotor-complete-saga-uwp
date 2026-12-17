@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "GameFiles.hpp"
+#include "RoomZip.hpp"
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,9 @@ bool supportedFile(const fs::path& name) {
 GameFiles localGameFiles(const fs::path& root) {
     if(!directory(root))throw std::runtime_error("Game folder unavailable. Check LocalState.");
     GameFiles result;
+    const auto nameOfRoot=folded(root.filename().empty()?root.parent_path().filename():root.filename());
+    const unsigned zipGame=nameOfRoot=="kotor1"?1u:nameOfRoot=="kotor2"?2u:0u;
+    bool foundZip=false;
     std::vector<fs::path> children;
     std::size_t visited=0;
     auto scan=[&](const fs::path& sub) {
@@ -44,7 +48,10 @@ GameFiles localGameFiles(const fs::path& root) {
             const auto name=it->path().filename();
             if(sub.empty() && fs::is_directory(status) && gameSubfolder(name))
                 children.push_back(name);
-            if(!fs::is_regular_file(status) || !supportedFile(name))continue;
+            if(!fs::is_regular_file(status))continue;
+            if(zipGame && (sub.empty() || folded(sub)=="rooms") && folded(name.extension())==".zip")
+                foundZip=true;
+            else if(!supportedFile(name))continue;
             const auto rel=sub/name;
             result.files.push_back({rel,[root,rel]() -> std::unique_ptr<std::istream> {
                 const auto path=root/rel;
@@ -61,6 +68,7 @@ GameFiles localGameFiles(const fs::path& root) {
     };
     scan({});
     for(const auto& child:children)scan(child);
+    if(foundZip)appendRoomZips(result,zipGame);
     return result;
 }
 }

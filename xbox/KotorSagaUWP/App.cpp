@@ -84,7 +84,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1F / 0.1.5.1: game host created");
+        diagnostic("CP1F / 0.1.5.2: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -218,11 +218,14 @@ private:
             roomIndex_=static_cast<int>(data.index);
             auto title=folder+"    /    "+data.room.name+"    /    "+std::to_string(data.index+1)+
                        " of "+std::to_string(data.count);
+            if(data.areaRooms>1)title+="    /    "+std::to_string(data.areaRooms)+" rooms";
             diagnostic("Opening "+title+" parts="+std::to_string(data.room.parts.size())+
                        " surfaces="+std::to_string(data.room.walk.size())+" textures="+
                        std::to_string(data.room.textures.size())+" "+data.warning);
             renderer_->setRoom(data.room,title);
-            renderer_->note(data.warning);
+            if(data.warning.empty() && data.areaRooms>1)
+                renderer_->note("Walk through open hatches. D-pad changes start. X resets. B returns to Meridian.",8);
+            else renderer_->note(data.warning);
             diagnostic("Room active: "+title);
             pacer_.reset();
         } catch(const std::exception& e) {

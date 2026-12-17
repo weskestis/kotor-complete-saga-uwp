@@ -13,7 +13,7 @@ class RoomWalker {
 public:
     // Build the collision index once when loading the room. Instances can
     // share its immutable data, while each gets independent camera state.
-    void reset(const std::vector<WalkTriangle>& walk);
+    void reset(const std::vector<WalkTriangle>& walk,std::size_t startingFaces=0);
     void restart() noexcept;
     void step(float seconds, float strafe, float forward, float lookX, float lookY, bool sprint);
     Vec3 eye() const noexcept {return {feet_.x,feet_.y,feet_.z+1.62f};}

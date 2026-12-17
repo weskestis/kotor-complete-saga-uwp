@@ -10,6 +10,7 @@ struct RoomLoad {
     Room room;
     std::size_t index{}, count{};
     std::string warning;
+    std::size_t areaRooms{1};
 };
 
 // game is 1 or 2. Indices wrap within that game's sorted list of complete

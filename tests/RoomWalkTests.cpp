@@ -117,5 +117,15 @@ int main() {
     walk.clear();rect(walk,-8,4,-4,8);rect(walk,-1,1,1,2,4,4);
     w.reset(walk);go(w,0,1,60);
     assert(close(w.eye().y,3) && close(w.eye().z,1.62f));
+    // Two adjoining sections. The selected room has two triangles and
+    // a single exit on its right, which should be in front of the camera.
+    walk.clear();rect(walk,-4,2,-2,4);rect(walk,2,10,-2,4);
+    w.reset(walk,2);
+    const auto towardsExit=w.yaw();
+    assert(towardsExit>1.1f && towardsExit<1.11f);
+    go(w,0,1,60);
+    assert(w.eye().x>2.5f && w.eye().y>1);
+    w.restart();
+    assert(close(w.yaw(),towardsExit) && close(w.eye().x,0));
     std::cout<<"WOK data, grounding, movement, wall slide, ramps, steps and drop checks passed\n";
 }

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <istream>
+#include <iterator>
 #include <memory>
 #include <map>
 #include <set>
@@ -94,7 +95,8 @@ RoomBytes readLoose(const Triple& files) {
 
 // A .lyt is an ASCII area layout. Each line in the roomcount section
 // contains a room identifier followed by its world-space XYZ translation.
-bool layoutOffset(const Files& files,const std::string& name,Vec3& offset) {
+using Layout=std::map<std::string,Vec3>;
+bool layoutOffset(const Files& files,const std::string& name,Vec3& offset,Layout& layout) {
     std::size_t budget=8*MiB,attempts=0;
     for(const auto* file:files.layouts) {
         if(!budget || ++attempts>512)break;
@@ -103,6 +105,7 @@ bool layoutOffset(const Files& files,const std::string& name,Vec3& offset) {
             budget-=raw.size();
             std::istringstream lines(std::string(raw.begin(),raw.end()));
             std::string line,id;
+            Layout parsed;
             unsigned remaining=0;
             while(std::getline(lines,line)) {
                 std::istringstream row(line);
@@ -111,14 +114,18 @@ bool layoutOffset(const Files& files,const std::string& name,Vec3& offset) {
                     if(!(row>>remaining) || remaining>4096)break;
                 } else if(remaining) {
                     --remaining;
-                    if(lower(id)!=name)continue;
+                    if(id.size()>64 || id=="****")continue;
                     Vec3 pos{};
-                    if(row>>pos.x>>pos.y>>pos.z && std::abs(pos.x)<1e6f &&
-                       std::abs(pos.y)<1e6f && std::abs(pos.z)<1e6f) {
-                        offset=pos;
-                        return true;
-                    }
+                    if(row>>pos.x>>pos.y>>pos.z && std::abs(pos.x)<100000 &&
+                       std::abs(pos.y)<100000 && std::abs(pos.z)<100000)
+                        parsed.emplace(lower(id),pos);
                 }
+            }
+            const auto primary=parsed.find(name);
+            if(primary!=parsed.end()) {
+                offset=primary->second;
+                layout=std::move(parsed);
+                return true;
             }
         } catch(const std::runtime_error&) {} // Optional files may still be uploading.
     }
@@ -161,6 +168,71 @@ bool inferOffset(const Room& room,ModelWalkBounds model,Vec3 low,Vec3 high,Vec3&
         offset.z=low.z-model.low.z;
     }
     return false;
+}
+
+void translate(Room& room,Vec3 offset) {
+    for(auto& part:room.parts)for(auto& v:part.vertices) {
+        v.position.x+=offset.x;v.position.y+=offset.y;v.position.z+=offset.z;
+    }
+}
+
+// Loose rooms from the same layout share world-space collision vertices.
+// Keep the selected room first for spawn. Do not join two unrelated layouts
+// just because their files happen to occupy the same directory.
+void joinLayout(RoomLoad& result,const Files& files,const Layout& layout,bool sequel) {
+    auto& target=result.room;
+    target.startingFaces=target.walk.size();
+    std::size_t bytesLeft=128*MiB, vertices=0, indices=0, attempts=0;
+    for(const auto& part:target.parts) {
+        vertices+=part.vertices.size();
+        indices+=part.indices.size();
+    }
+    for(const auto& pair:layout) {
+        if(pair.first==target.name)continue;
+        const auto found=files.loose.find(pair.first);
+        if(found==files.loose.end())continue;
+        const auto& f=found->second;
+        if(!f.mdl || !f.mdx)continue;
+        if(++attempts>48 || !bytesLeft) {
+            result.warning+="Area size limit reached. ";
+            break;
+        }
+        try {
+            auto read=[&](const GameFile& file,std::size_t limit) {
+                auto b=bytes(file,(std::min)(limit,bytesLeft));
+                bytesLeft-=b.size();
+                return b;
+            };
+            Room next;
+            // A model without a WOK may be scenery outside the walkable area.
+            if(f.wok)next.walk=decodeWalkmesh(read(*f.wok,16*MiB));
+            const auto mdl=read(*f.mdl,32*MiB);
+            const auto mdx=read(*f.mdx,64*MiB);
+            decodeRoomModel(next,mdl,mdx,sequel);
+            std::size_t v=0,i=0;
+            for(const auto& part:next.parts) {
+                v+=part.vertices.size();
+                i+=part.indices.size();
+            }
+            if(v+vertices>2000000 || i+indices>8000000 ||
+               next.parts.size()+target.parts.size()>8192 ||
+               next.walk.size()+target.walk.size()>131072) {
+                result.warning+="Area geometry limit reached. ";
+                break;
+            }
+            translate(next,pair.second);
+            target.parts.insert(target.parts.end(),std::make_move_iterator(next.parts.begin()),
+                                std::make_move_iterator(next.parts.end()));
+            if(!next.walk.empty()) {
+                target.walk.insert(target.walk.end(),next.walk.begin(),next.walk.end());
+                ++result.areaRooms;
+            }
+            vertices+=v;indices+=i;
+        } catch(const std::runtime_error&) {
+            if(result.warning.find("Some neighbors")==std::string::npos)
+                result.warning+="Some neighbors unavailable. ";
+        }
+    }
 }
 
 void loadMaterials(Room& room,const Files& files,std::string& warning) {
@@ -234,7 +306,7 @@ RoomLoad loadRoom(const GameFiles& gameFiles,unsigned game,int index,int directi
         rooms.push_back({pair.first,&pair.second,nullptr});
     for(const auto& entry:archive)
         rooms.push_back({lower(entry.name),nullptr,&entry});
-    if(rooms.empty())throw std::runtime_error("Add matching MDL, MDX and WOK files or chitin.key and models.bif.");
+    if(rooms.empty())throw std::runtime_error("Add a room pack or complete PC room files, then press A.");
     const auto count=static_cast<long long>(rooms.size());
     std::size_t pos=static_cast<std::size_t>((index%count+count)%count);
     std::string error;
@@ -255,15 +327,15 @@ RoomLoad loadRoom(const GameFiles& gameFiles,unsigned game,int index,int directi
             if(room.parts.empty())throw std::runtime_error("No visible room geometry.");
             room.name=source.name;
             if(i)result.warning="Skipped "+std::to_string(i)+" room(s). ";
-            if(!layoutOffset(files,source.name,offset)) {
+            Layout layout;
+            if(!layoutOffset(files,source.name,offset,layout)) {
                 if(source.packed && source.packed->hasLayout)
                     offset={source.packed->x,source.packed->y,source.packed->z};
                 else if(!inferOffset(room,model,low,high,offset))
                     result.warning+="No layout. Alignment estimated. ";
             }
-            for(auto& part:room.parts)for(auto& v:part.vertices) {
-                v.position.x+=offset.x;v.position.y+=offset.y;v.position.z+=offset.z;
-            }
+            translate(room,offset);
+            if(source.loose && layout.size()>1)joinLayout(result,files,layout,game==2);
             loadMaterials(room,files,result.warning);
             return result;
         }catch(const std::runtime_error& e) {

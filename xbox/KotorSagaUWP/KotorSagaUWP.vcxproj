@@ -63,6 +63,7 @@
       <ConformanceMode>true</ConformanceMode>
     </ClCompile>
     <ClCompile Include="..\..\src\GameFiles.cpp" />
+    <ClCompile Include="..\..\src\RoomZip.cpp" />
     <ClCompile Include="GraphicsHost.cpp" />
     <ClCompile Include="RoomRenderer.cpp" />
     <ClCompile Include="..\..\src\Deck.cpp" />
@@ -82,6 +83,7 @@
     <ClInclude Include="GraphicsHost.hpp" />
     <ClInclude Include="UsbFiles.hpp" />
     <ClInclude Include="..\..\src\GameFiles.hpp" />
+    <ClInclude Include="..\..\src\RoomZip.hpp" />
     <ClInclude Include="RoomRenderer.hpp" />
     <ClInclude Include="..\..\src\Deck.hpp" />
     <ClInclude Include="..\..\src\RoomModel.hpp" />

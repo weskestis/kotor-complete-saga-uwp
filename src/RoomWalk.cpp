@@ -102,6 +102,7 @@ struct Edge {Vec3 a,b;};
 struct Face {
     WalkTriangle t;
     std::size_t firstWall{}, endWall{};
+    bool starting{};
 };
 struct Bounds {
     float x0,y0,x1,y1;
@@ -128,6 +129,7 @@ struct RoomWalker::Mesh {
     std::vector<Edge> walls;
     std::vector<Node> nodes;
     Vec3 spawn{};
+    float spawnYaw{};
     static constexpr std::size_t leafLimit=8;
 
     // Median-split XY bounds. "next" skips an entire subtree, so movement
@@ -165,11 +167,11 @@ struct RoomWalker::Mesh {
     // Remove portions shared by an oppositely directed walkable edge.
     // Matching intervals also handles steps and one long edge meeting
     // several shorter neighbours, without creating invisible barriers.
-    void addBoundary(Vec3 a,Vec3 b,std::size_t& budget) {
+    void addBoundary(Vec3 a,Vec3 b,std::size_t& budget,bool starting,std::vector<Vec3>& openings) {
         const auto ab=delta(b,a);
         const double length2=dot(ab,ab),tol=std::sqrt(length2)*seam;
         std::vector<std::pair<double,double>> shared;
-        auto adjacent=[&](Vec3 u,Vec3 v) {
+        auto adjacent=[&](Vec3 u,Vec3 v,bool otherRoom) {
             const auto au=delta(u,a),av=delta(v,a);
             if(std::abs(cross(ab,au))>tol || std::abs(cross(ab,av))>tol)return;
             const double from=dot(ab,av)/length2,to=dot(ab,au)/length2;
@@ -178,13 +180,16 @@ struct RoomWalker::Mesh {
             for(double t:{lo,hi})
                 if(std::abs(mix(a,b,t).z-mix(v,u,(t-from)/(to-from)).z)>stepHeight)return;
             shared.emplace_back(lo,hi);
+            if(otherRoom && openings.size()<1024 && (hi-lo)*(hi-lo)*length2>4*radius*radius)
+                openings.push_back(mix(a,b,(lo+hi)*.5));
         };
         auto box=around(a,0.001f);box.include(b);
         box.x0-=0.001f;box.y0-=0.001f;box.x1+=0.001f;box.y1+=0.001f;
         query(box,[&](const Face& f) {
             if(!budget--)throw std::runtime_error("Walkmesh has too many overlapping faces");
             const auto& t=f.t;
-            adjacent(t.a,t.b);adjacent(t.b,t.c);adjacent(t.c,t.a);
+            const bool join=starting && !f.starting;
+            adjacent(t.a,t.b,join);adjacent(t.b,t.c,join);adjacent(t.c,t.a,join);
         });
         std::sort(shared.begin(),shared.end());
         double start=0;
@@ -250,33 +255,50 @@ struct RoomWalker::Mesh {
         }
     }
 
-    explicit Mesh(const std::vector<WalkTriangle>& walk) {
+    explicit Mesh(const std::vector<WalkTriangle>& walk,std::size_t startingFaces) {
         if(walk.size()>maxFaces)throw std::runtime_error("Too many floor triangles");
+        std::size_t index=0;
         for(auto t:walk) {
+            const bool starting=index++<startingFaces;
             if(!valid(t.a)||!valid(t.b)||!valid(t.c))throw std::runtime_error("Invalid floor vertex");
             if(!floorSlope(t))continue;
             if(area(t)<0)std::swap(t.b,t.c);
-            faces.push_back({t,0,0});
+            faces.push_back({t,0,0,starting});
         }
         if(faces.empty())throw std::runtime_error("Room has no usable floor");
         const auto preferred=faces.front().t;
         partition(0,faces.size());
         std::size_t budget=32000000;
+        std::vector<Vec3> openings;
         for(auto& f:faces) {
             f.firstWall=walls.size();
             const auto& t=f.t;
-            addBoundary(t.a,t.b,budget);addBoundary(t.b,t.c,budget);addBoundary(t.c,t.a,budget);
+            addBoundary(t.a,t.b,budget,f.starting,openings);
+            addBoundary(t.b,t.c,budget,f.starting,openings);
+            addBoundary(t.c,t.a,budget,f.starting,openings);
             f.endWall=walls.size();
         }
         auto place=[&](Vec3 p) {
             if(!ground(p) || contact(p))return false;
-            spawn=p;return true;
+            spawn=p;
+            // Aim at the closest walkable exit in a multi-room layout.
+            double best=1e20;
+            for(const auto& opening:openings) {
+                const auto d=delta(opening,p);
+                const auto distance=dot(d,d);
+                if(distance>.01 && distance<best) {
+                    best=distance;
+                    spawnYaw=std::atan2(d.x,d.y);
+                }
+            }
+            return true;
         };
         if(area(preferred)>0.3 && place(centre(preferred)))return;
         std::vector<std::size_t> rank(faces.size());
         std::iota(rank.begin(),rank.end(),std::size_t{0});
         const auto n=std::min<std::size_t>(rank.size(),256);
         std::partial_sort(rank.begin(),rank.begin()+n,rank.end(),[&](auto a,auto b){
+            if(faces[a].starting!=faces[b].starting)return faces[a].starting;
             return area(faces[a].t)>area(faces[b].t);
         });
         for(std::size_t i=0;i<n;++i) {
@@ -289,13 +311,14 @@ struct RoomWalker::Mesh {
     }
 };
 
-void RoomWalker::reset(const std::vector<WalkTriangle>& walk) {
-    mesh_=std::make_shared<Mesh>(walk);
+void RoomWalker::reset(const std::vector<WalkTriangle>& walk,std::size_t startingFaces) {
+    mesh_=std::make_shared<Mesh>(walk,startingFaces);
     restart();
 }
 void RoomWalker::restart() noexcept {
     feet_=mesh_?mesh_->spawn:Vec3{};
-    yaw_=pitch_=0;
+    yaw_=mesh_?mesh_->spawnYaw:0.f;
+    pitch_=0;
 }
 void RoomWalker::step(float seconds,float strafe,float forward,float lookX,float lookY,bool sprint) {
     if(!mesh_ || !(seconds>0) || !std::isfinite(seconds))return;

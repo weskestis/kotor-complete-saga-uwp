@@ -190,6 +190,26 @@ int main() {
     for(unsigned i=0;i<180;++i)walker.step(1.f/60,0,1,0,0,false);
     auto end=walker.eye();
     assert(end.y>start.y && (end.x-100)+(end.y+5)<8);
+    // A layout links matching models, adds a visible backdrop without
+    // collision and leaves models in unrelated layouts out of the scene.
+    auto annex=buildRoom(false);
+    for(unsigned j=0;j<3;++j) {
+        number(annex.wok,136+12*j,j==1?100.f:108.f);
+        number(annex.wok,140+12*j,j==2?-5.f:3.f);
+        number(annex.mdx,20*j,j==1?0.f:8.f);
+        number(annex.mdx,20*j+4,j==2?0.f:8.f);
+    }
+    save(game/"Annex.mdl",annex.mdl);save(game/"Annex.mdx",annex.mdx);
+    save(game/"Annex.wok",annex.wok);
+    save(game/"Distant.mdl",annex.mdl);save(game/"Distant.mdx",annex.mdx);
+    save(game/"area.LyT","roomcount 3\nannex 100 -5 3\nnorth 100 -5 3\ndistant 250 30 0\n");
+    auto joined=saga::loadRoom(root,1,-1);
+    assert(joined.room.name=="north" && joined.areaRooms==2);
+    assert(joined.room.parts.size()==3 && joined.room.walk.size()==2);
+    assert(joined.room.startingFaces==1 && joined.room.textures.size()==1);
+    walker.reset(joined.room.walk,joined.room.startingFaces);
+    for(unsigned j=0;j<90;++j)walker.step(1.f/60,0,1,0,0,false);
+    assert((walker.eye().x-100)+(walker.eye().y+5)>8.5f);
     fs::remove_all(root);
     std::cout<<"Brokered streams, disconnects, room discovery, K1/K2 isolation, layouts and textures passed\n";
 }

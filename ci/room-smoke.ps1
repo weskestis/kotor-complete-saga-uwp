@@ -37,9 +37,13 @@ cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /DNOMINMAX /DSAGA_ROOM_SMOKE /I"$src" /I
 if errorlevel 1 exit /b 1
 RoomSmoke.exe
 if errorlevel 1 exit /b 1
-cl.exe /nologo /std:c++17 /permissive- /EHsc /O2 /W4 /DNOMINMAX /DSAGA_USB_SMOKE /I"$src" /I"$xbox" "$root\tests\StorageSmoke.cpp" "$xbox\UsbFiles.cpp" "$src\GameFiles.cpp" "$src\TextureLibrary.cpp" "$src\TexturePack.cpp" "$src\TextureDecoder.cpp" /FeStorageSmoke.exe /link windowsapp.lib
+cl.exe /nologo /std:c++17 /permissive- /EHsc /O2 /W4 /DNOMINMAX /DSAGA_USB_SMOKE /I"$src" /I"$xbox" "$root\tests\StorageSmoke.cpp" "$xbox\UsbFiles.cpp" "$src\GameFiles.cpp" "$src\RoomZip.cpp" "$src\TextureLibrary.cpp" "$src\TexturePack.cpp" "$src\TextureDecoder.cpp" /FeStorageSmoke.exe /link windowsapp.lib
 if errorlevel 1 exit /b 1
 StorageSmoke.exe
+if errorlevel 1 exit /b 1
+cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /DNOMINMAX /I"$src" "$root\tests\RoomZipTests.cpp" "$src\RoomZip.cpp" "$src\GameFiles.cpp" /FeRoomZipTests.exe
+if errorlevel 1 exit /b 1
+RoomZipTests.exe
 exit /b %errorlevel%
 "@
     $script | Set-Content -LiteralPath (Join-Path $work 'run.cmd') -Encoding ascii

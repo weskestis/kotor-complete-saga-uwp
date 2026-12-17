@@ -258,7 +258,7 @@ void GraphicsHost::drawLabels(const video::GraphicsSettings& settings,float fps)
         const bool usb=settings.usb(currentGame_);
         label(usb?L"USB DRIVE    /    READ FROM":L"DEVICE PORTAL    /    UPLOAD TO",100,649,732,muted,cap);
         label((usb?L"USB / ":L"LocalState / ")+folder,99,687,732,white,typeface_.Get());
-        label(L"PC files     .erf     .tpc     .tga",100,746,732,muted,cap);
+        label(usb?L"PC files     .erf     .tpc     .tga":L"PC files or stored ZIP packs",100,746,732,muted,cap);
         if(!p.warning.empty()) {
             label(wide(p.warning.substr(0,42)),100,795,735,amberBrush_.Get(),cap);
             if(p.warning.size()>42)label(wide(p.warning.substr(42,42)),100,832,735,amberBrush_.Get(),cap);
@@ -340,7 +340,7 @@ void GraphicsHost::note(const std::string& message,int seconds) {
 }
 void GraphicsHost::setRoom(const saga::Room& room,const std::string& title) {
     saga::RoomWalker next;
-    next.reset(room.walk);
+    next.reset(room.walk,room.startingFaces);
     roomReady_=false;
     roomView_=false;
     roomRenderer_.upload(device_.Get(),room);
@@ -384,7 +384,7 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
             L"RT   /   Sprint       X   /   Reset position",
             L"LB   /   Load KOTOR I       RB   /   Load KOTOR II",
             L"A   /   Rescan selected game folder",
-            L"D-pad   /   Previous or next room   /   Up or down 25",
+            L"D-pad   /   Starting room   /   Up or down 25",
             L"B   /   Return to observation deck",
             L"View   /   Texture viewer       Menu   /   Settings",
             L"Y   /   Close controls"
@@ -411,7 +411,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
         };
         d2dContext_->Clear(D2D1::ColorF(0.025f,0.055f,0.076f));
         label(L"Settings",98,78,755,whiteBrush_.Get(),heading_.Get());
-        label(L"KOTOR    /    COMPLETE SAGA      +      CP1F  0.1.5.1",1120,106,1820,grayBrush_.Get(),cap);
+        label(L"KOTOR    /    COMPLETE SAGA      +      CP1F  0.1.5.2",1120,106,1820,grayBrush_.Get(),cap);
         panel(98,1000);
         panel(1034,1822);
         label(L"GRAPHICS",144,255,966,greenBrush_.Get(),cap);
@@ -427,7 +427,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
             label(wide(lines[i]),x,y,right,selected?darkBrush_.Get():whiteBrush_.Get(),typeface_.Get());
         }
         label(L"Internal",1080,523,1780,whiteBrush_.Get(),typeface_.Get());
-        label(L"Upload to LocalState / KOTOR1 or KOTOR2",1080,576,1780,grayBrush_.Get(),cap);
+        label(L"LocalState / KOTOR1 or KOTOR2   +   stored ZIP",1080,576,1780,grayBrush_.Get(),cap);
         label(L"USB",1080,655,1780,whiteBrush_.Get(),typeface_.Get());
         label(L"Place KOTOR1 or KOTOR2 at the drive root.",1080,708,1780,grayBrush_.Get(),cap);
         label(L"Close settings, then press LB or RB to load.",1080,813,1780,greenBrush_.Get(),cap);
@@ -436,7 +436,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
         return;
     }
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / CP1F 0.1.5.1    -    GRAPHICS TEST",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1F 0.1.5.2    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);

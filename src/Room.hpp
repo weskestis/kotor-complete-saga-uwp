@@ -2,6 +2,7 @@
 #pragma once
 #include "TextureDecoder.hpp"
 #include <cstdint>
+#include <cstddef>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,5 +28,6 @@ struct Room {
     std::vector<WalkTriangle> walk;
     std::unordered_map<std::string,TextureImage> textures;
     bool builtin{false};
+    std::size_t startingFaces{}; // Leading floor triangles for the selected room
 };
 }
