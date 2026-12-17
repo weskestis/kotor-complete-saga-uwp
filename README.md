@@ -2,11 +2,21 @@
 
 A non-commercial experimental native Xbox Series X Developer Mode host for *Star Wars: Knights of the Old Republic* and *Knights of the Old Republic II*.
 
-## CP1F · First-person room explorer · 0.1.5.2
+## CP1G · KOTOR I prologue · 0.1.6.0
+
+[Install, play and prepare a private pack](docs/CP1G-XBOX.md) · [Development MSIX](https://github.com/weskestis/kotor-complete-saga-uwp/raw/e374feb34560e95976b3845a5ffe2de97f6e0cc1/downloads/KotorSagaUWP_0.1.6.0_x64.msix) · [x64 VC framework](https://github.com/weskestis/kotor-complete-saga-uwp/raw/e374feb34560e95976b3845a5ffe2de97f6e0cc1/downloads/Microsoft.VCLibs.x64.14.00.appx)
+
+This first-person adaptation uses a private ZIP prepared from an English PC installation. Choose a class and play through the Endar Spire, take the escape pod, then speak with Carth in the Taris hideout. The playable section ends at the apartment exit. Its own quest logic, combat, progression and checkpoints run locally. Full NWScript support, the rest of the campaign and KOTOR II gameplay are still in development.
+
+With the ZIP under LocalState/KOTOR1, press LB from Meridian. The standard pack name also starts the prologue menu on launch. Hold LT to follow an objective. Use A to interact, Y for the pause menu, X for a medpac, RB for a grenade and LB to change combat targets. The Menu button still opens graphics settings.
+
+The [Windows build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49967140882) produced a signed x64 package and ran synthetic Direct3D, movie, storage and archive tests. The [portable tests](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49967140866) run without game data. Private controller replays separately reached the apartment exit with all three classes. Physical Xbox performance, sound and USB access remain unverified.
+
+## CP1F · Earlier room explorer · 0.1.5.2
 
 [Install on Xbox, try the controls and import a room](docs/CP1F-XBOX.md)
 
-The app opens on Meridian, an original observation deck. Walk around the holographic navigation table, look out the front window, then turn around and approach the sliding hatch to reach the engine gallery. The deck runs without game files.
+Without a prologue pack the app opens on Meridian, an original observation deck. Walk around the holographic navigation table, look out the front window, then turn around and approach the sliding hatch to reach the engine gallery. The deck runs without game files.
 
 **Left stick** moves, **right stick** looks, **RT** sprints, **Y** shows help and **X** resets your position. Press **Menu** for graphics and storage settings or **View** for the [CP1E texture viewer](docs/CP1E-XBOX.md). The explicit 1080p startup buffer from 0.1.4.1 is retained.
 
