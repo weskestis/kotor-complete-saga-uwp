@@ -1,0 +1,64 @@
+name: PC runtime reference tests
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/pc-reference.yml"]
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: worleydl/Boxedwine-uwp
+          ref: e08c29a79375cf8695e794131bf0acd23451319d
+          persist-credentials: false
+      - name: Prepare an isolated display for reference tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xdotool zlib1g-dev libminizip-dev libsdl2-dev libssl-dev libcurl4-openssl-dev libgl-dev
+          mkdir -p out
+          cp /usr/bin/{Xvfb,xdotool} out/
+          cp -L /usr/lib/x86_64-linux-gnu/libxdo.so.3 out/
+          cp project/android/BoxedWine/app/src/main/assets/wine17.zip out/
+          tar czf out/reference.tar.gz source include platform lib/{glew,imgui,pugixml,simde,tiny-process} project/linux /usr/include/{SDL2,minizip,GL,KHR}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-deps
+          path: out/
+          retention-days: 2
+      - name: Build upstream Linux runtime from the UWP fork point
+        run: |
+          make -C project/linux -j4 BUILD_DIR=Build/MultiThreaded EXTRA_CPP_FLAGS='-DBOXEDWINE_64 -DBOXEDWINE_BINARY_TRANSLATOR -DBOXEDWINE_X64 -DBOXEDWINE_MULTI_THREADED' CXXFLAGS=-O1
+          cp project/linux/Build/MultiThreaded/boxedwine out/
+          ldd out/boxedwine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reference-runtime
+          path: out/boxedwine
+          retention-days: 2
+  wine:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inspect upstream Wine image versions for this build
+        run: |
+          set -e
+          mkdir -p Wine
+          curl -fLsS --retry 1 --max-time 30 https://www.boxedwine.org/v2/25R1/filesV2.xml -o manifest.xml && head -c 3500 manifest.xml || true
+          curl -fLsS --retry 2 --max-time 120 https://github.com/danoon2/Boxedwine/releases/download/25R1.0/Boxedwine25R1Mac.zip -o dist.zip
+          echo 'c1d259507b4bc91615dcddb62e9da14d913b03f218195e1c140695d24f27d0ad  dist.zip' | sha256sum -c -
+          unzip -Z1 dist.zip | grep -iE '\.zip$|\.xml$|\.dmg$' | head -30 || true
+          unzip -jo dist.zip '*.zip' -d Wine || true
+          if [ ! -f "$(find Wine -name '*.zip' |head -1)" ]; then
+            curl -fLsS --retry 2 https://github.com/danoon2/Boxedwine/releases/download/25R1.0/Boxedwine25R1Web.zip -o web.zip
+            echo 'b10e46bbe8b236d9b8088b3cf8a63d285154763c07d2fc4acb26999e10ad8f7d  web.zip' | sha256sum -c -
+            unzip -jo web.zip '*.zip' -d Wine
+          fi
+          sha256sum Wine/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wine-runtime
+          path: Wine/*.zip
+          retention-days: 2
