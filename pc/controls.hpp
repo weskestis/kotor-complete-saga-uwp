@@ -13,7 +13,7 @@ enum Axis { LX, LY, RX, RY, LTrigger, RTrigger };
 enum Action {
     Empty=0, KeyA=4, KeyD=7, KeyE=8, KeyF=9, KeyG=10, KeyI=12, KeyL=15, KeyM=16,
     KeyQ=20, KeyR=21, KeyS=22, KeyU=24, KeyV=25, KeyW=26, One=30, Two=31, Three=32,
-    Five=34, Enter=40, Escape=41, Backspace=42, Tab=43, Space=44, F4=61, PauseKey=72,
+    Five=34, Enter=40, Escape=41, Backspace=42, Tab=43, Space=44, F4=61, F5=62,
     Primary=256, Secondary, WheelUp, WheelDown
 };
 
@@ -60,7 +60,7 @@ struct Pad {
             Two, Five, One, Three, Secondary, Primary, KeyW, KeyS, KeyA, KeyD
         };
         static const Action layer[Count] = {
-            Enter, Backspace, KeyF, KeyV, F4, Empty, PauseKey, Empty, KeyG, WheelUp, WheelDown,
+            Enter, Backspace, KeyF, KeyV, F4, Empty, F5, Empty, KeyG, WheelUp, WheelDown,
             KeyI, KeyU, KeyL, KeyM, Secondary, Primary, KeyW, KeyS, KeyA, KeyD
         };
         return alternate ? layer[button] : regular[button];

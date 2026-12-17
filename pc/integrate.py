@@ -60,7 +60,7 @@ int main(int argc, char** argv) {""")
     audio=src/'platform/sdl/kdspaudio.cpp'
     for which in ('want','got'):
         edit(audio,f'this->{which}.samples = 5512;',f'this->{which}.samples = 1024;')
-    for tool in ('controls.py','vertex.py','uwpgl.py'):
+    for tool in ('controls.py','vertex.py','multitex.py','saves.py','uwpgl.py'):
         subprocess.run([sys.executable,str(Path(__file__).with_name(tool)),str(src)],check=True)
 
 if __name__=='__main__':

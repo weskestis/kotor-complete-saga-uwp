@@ -26,6 +26,11 @@ int main() {
     p.change(LS,true,emit); p.change(Up,true,emit);
     p.change(LS,false,emit); p.change(Up,false,emit);
     expect(KeyI,true); expect(KeyI,false);
+    p.change(LS,true,emit);
+    p.change(View,true,emit); p.change(View,false,emit);
+    p.change(Menu,true,emit); p.change(Menu,false,emit);
+    p.change(LS,false,emit);
+    expect(F4,true); expect(F4,false); expect(F5,true); expect(F5,false);
     p.axis(LTrigger,28000,emit); p.axis(LX,31000,emit);
     expect(Secondary,true); expect(KeyD,true);
     p.reset(emit);

@@ -18,6 +18,9 @@ def section(text, start, after, replacement):
 
 
 def desktop(header, cpp):
+    cpp = once(cpp, '#include "knativescreenSDL.h"', '''#include "knativescreenSDL.h"
+#include <mutex>
+std::mutex k1WindowLock;''')
     header = once(header, "    U32 bitsSize;", """    U32 bitsSize = 0;
     bool pendingUpload = true;""")
     header = once(header, "    void hideMainWindow();", """    void hideMainWindow();
@@ -66,7 +69,11 @@ def desktop(header, cpp):
     }
     if (!desktopFrame || !renderer) return;
     if (!desktopReady) {
+        // A desktop frame starts only on the first mapped X11 client.
+        // XServer calls present() after all such clients have drawn.
+        k1WindowLock.lock();
         if (desktopContext && SDL_GL_MakeCurrent(window, desktopContext) != 0) {
+            k1WindowLock.unlock();
             desktopFrame = false;
             return;
         }
@@ -98,6 +105,7 @@ def desktop(header, cpp):
         presented = true;
     }
     if (desktopReady && desktopContext) SDL_GL_MakeCurrent(nullptr, nullptr);
+    if (desktopReady) k1WindowLock.unlock();
     desktopReady = false;""")
     cpp = once(cpp, "    return presented;", "    return result;")
     cpp = section(cpp, "void KNativeScreenSDL::hideMainWindow()",
@@ -150,7 +158,81 @@ void KNativeScreenSDL::recreateMainWindow() {
     return header, cpp
 
 
+# Each context owns its scratch surface. Blitting a framebuffer onto itself
+# with overlapping source and destination rectangles has undefined results.
+SCALE = """struct K1Scale {
+    GLuint fbo = 0;
+    GLuint color = 0;
+    int width = 0, height = 0;
+
+    void present(SDL_Window* host, int w, int h) {
+        int dw = 0, dh = 0;
+        SDL_GL_GetDrawableSize(host, &dw, &dh);
+        if (w <= 0 || h <= 0 || dw < w || dh < h || (dw == w && dh == h)) return;
+        if (!ext_glBindFramebuffer || !ext_glBlitFramebuffer || !ext_glGenFramebuffers ||
+            !ext_glGenRenderbuffers || !ext_glBindRenderbuffer || !ext_glRenderbufferStorage ||
+            !ext_glFramebufferRenderbuffer || !ext_glCheckFramebufferStatus) return;
+        GLint oldDraw = 0, oldRead = 0, oldRB = 0;
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldRead);
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &oldRB);
+        if (!fbo) ext_glGenFramebuffers(1, &fbo);
+        if (!color) ext_glGenRenderbuffers(1, &color);
+        if (!fbo || !color) return;
+        ext_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        if (w != width || h != height) {
+            ext_glBindRenderbuffer(GL_RENDERBUFFER, color);
+            ext_glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
+            ext_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+            ext_glBindRenderbuffer(GL_RENDERBUFFER, oldRB);
+            if (ext_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+                ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
+                ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, oldRead);
+                return;
+            }
+            width = w;
+            height = h;
+        }
+        GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLboolean mask[4];
+        GLfloat clear[4];
+        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        GLint read = 0, draw = 0;
+        glGetIntegerv(GL_READ_BUFFER, &read);
+        glReadBuffer(GL_BACK);
+        ext_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glReadBuffer(read);
+        ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glGetIntegerv(GL_DRAW_BUFFER, &draw);
+        glDrawBuffer(GL_BACK);
+        ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const int outW = dw * h <= dh * w ? dw : dh * w / h;
+        const int outH = dw * h <= dh * w ? dw * h / w : dh;
+        const int x = (dw - outW) / 2;
+        const int y = (dh - outH) / 2;
+        ext_glBlitFramebuffer(0, 0, w, h, x, y, x + outW, y + outH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+        glDrawBuffer(draw);
+        glClearColor(clear[0], clear[1], clear[2], clear[3]);
+        glColorMask(mask[0], mask[1], mask[2], mask[3]);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
+        ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, oldRead);
+    }
+};
+
+"""
+
+
 def opengl(gl):
+    gl = once(gl, '#include "sdlgl.h"', '''#include "sdlgl.h"
+#include <mutex>
+extern std::mutex k1WindowLock;''')
     gl = section(gl, "static std::atomic_int shownGlWindows;", "class SDLGlWindow :", "")
     # All guest GL drawables borrow the SDL window. Never close or hide it on
     # context changes, temporary pbuffer destruction, or a change of GL format.
@@ -165,6 +247,9 @@ SDLGlWindowPtr SDLGlWindow::createWindow(const std::shared_ptr<GLPixelFormat>& p
 }
 
 """)
+    gl = once(gl, "class SDLGlContext {\npublic:", SCALE + """class SDLGlContext {
+public:
+    K1Scale scale;""")
     gl = once(gl, """    std::weak_ptr<SDLGlWindow> currentWindow;
     U32 lastUpdateTime = 0;""", """    std::atomic<U32> lastUpdateTime{0};""")
     gl = section(gl, "    shownGlWindows = 0;", "U32 KOpenGLSdl::glCreateContext(", """}
@@ -182,6 +267,7 @@ void SDLGlWindow::showWindow(bool show) {
     // with the requested guest context only, then restore the previous binding.
     // The UI thread keeps its own SDL renderer context for desktop/movie draws.
     BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(contextMutex);
+    std::lock_guard<std::mutex> guard(k1WindowLock);
     SDL_GLContext previous = SDL_GL_GetCurrentContext();
     if (sharedContextId) {
         auto shared = contextsById.get(sharedContextId);
@@ -199,6 +285,13 @@ void SDLGlWindow::showWindow(bool show) {
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, sharedContextId ? 1 : 0);
     SDL_GLContext context = SDL_GL_CreateContext(window->window);
     if (!context) kwarn("Cannot create guest GL context: %s", SDL_GetError());
+    if (context) {
+        // The default GL viewport is the entire CoreWindow. KOTOR relies
+        // on the initial viewport matching the emulated display mode.
+        auto screen = KNativeSystem::getScreen();
+        glViewport(0, 0, screen->screenWidth(), screen->screenHeight());
+        glScissor(0, 0, screen->screenWidth(), screen->screenHeight());
+    }
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     if (SDL_GL_MakeCurrent(window->window, previous) != 0) {
         kwarn("Cannot restore previous GL context: %s", SDL_GetError());
@@ -223,6 +316,13 @@ void KOpenGLSdl::glSwapBuffers(KThread* thread, const std::shared_ptr<XDrawable>
     if (!screen) return;
     lastUpdateTime.store(KSystem::getMilliesSinceStart());
     screen->noteGlSwap();
+    SDLGlContextPtr current;
+    {
+        BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(contextMutex);
+        current = contextsById.get(thread->currentContext);
+    }
+    if (current && current->context == SDL_GL_GetCurrentContext())
+        current->scale.present(window->window, screen->screenWidth(), screen->screenHeight());
     SDL_GL_SwapWindow(window->window);
 }
 
@@ -258,6 +358,11 @@ void KOpenGLSdl::hideCurrentWindow() {
     gl = once(gl, "        SDLGlWindowPtr window;\n\n        {",
               "        if (!d) return false;\n        SDLGlWindowPtr window;\n\n        {")
     gl = once(gl, "                SDL_DestroyWindow(window->window);\n", "")
+    gl = once(gl, "            result = SDL_GL_MakeCurrent(window->window, context->context) == 0;",
+              """        {
+            std::lock_guard<std::mutex> guard(k1WindowLock);
+            result = SDL_GL_MakeCurrent(window->window, context->context) == 0;
+        }""")
     gl = section(gl, "                KNativeSystem::getCurrentInput()->runOnUiThread([&]() {",
                  "                window->drawable = d;", """                window = SDLGlWindow::createWindow(context->pixelFormat, context->major, context->minor,
                                                    context->profile, context->flags, d->width(), d->height());
@@ -266,13 +371,37 @@ void KOpenGLSdl::hideCurrentWindow() {
     return gl
 
 
+def dispatch(cpp):
+    cpp = once(cpp, '#include "knativeinputSDL.h"', '''#include "knativeinputSDL.h"
+#include <mutex>
+extern std::mutex k1WindowLock;''')
+    return once(cpp, """    DISPATCH_MAIN_THREAD_BLOCK_THIS_BEGIN
+        callback();
+    DISPATCH_MAIN_THREAD_BLOCK_END""", """    // Bink keeps the game context bound while DirectDraw flushes to X11.
+    // Yield the surface to the synchronous UI draw and restore this thread's
+    // context before returning to the guest.
+    SDL_GLContext guest = !isMainthread() ? SDL_GL_GetCurrentContext() : nullptr;
+    SDL_Window* host = guest ? SDL_GL_GetCurrentWindow() : nullptr;
+    bool parked = host && SDL_GL_MakeCurrent(nullptr, nullptr) == 0;
+    DISPATCH_MAIN_THREAD_BLOCK_THIS_BEGIN
+        callback();
+    DISPATCH_MAIN_THREAD_BLOCK_END
+    if (parked) {
+        std::lock_guard<std::mutex> guard(k1WindowLock);
+        if (SDL_GL_MakeCurrent(host, guest) != 0)
+            kwarn("Cannot restore guest GL context: %s", SDL_GetError());
+    }""")
+
+
 def patch(root):
     header = root / 'platform/sdl/knativescreenSDL.h'
     screen = root / 'platform/sdl/knativescreenSDL.cpp'
     graphics = root / 'source/opengl/sdl/sdlgl.cpp'
+    events = root / 'platform/sdl/knativeinputSDL.cpp'
     h, c = desktop(header.read_text(encoding='utf-8'), screen.read_text(encoding='utf-8'))
     g = opengl(graphics.read_text(encoding='utf-8'))
-    for path, text in ((header, h), (screen, c), (graphics, g)):
+    e = dispatch(events.read_text(encoding='utf-8'))
+    for path, text in ((header, h), (screen, c), (graphics, g), (events, e)):
         path.write_text(text, encoding='utf-8')
 
 
