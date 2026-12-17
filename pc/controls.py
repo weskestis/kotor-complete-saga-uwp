@@ -18,6 +18,36 @@ def section(text, first, after, new):
     return text[:start] + new + text[end:]
 
 
+def patch_x11(root):
+    window = root / "source/x11/xwindow.cpp"
+    common = root / "source/x11/x11common.cpp"
+    w = window.read_text(encoding="utf-8")
+    x = common.read_text(encoding="utf-8")
+    w = replace(w, '#include "knativesystem.h"',
+                '#include "knativesystem.h"\n#include "../../platform/sdl/controls.hpp"')
+    # The pinned X11 backend copies events to a queue. It used to fix up
+    # the pre-click button mask only after queuing a copy of the old mask.
+    a = w.index("void XWindow::buttonNotify(")
+    b = w.index("bool XWindow::mouseButtonScreenCoords(", a)
+    click = replace(w[a:b], "\tdata->putEvent(event);\n", "")
+    click = replace(click, "\tif (XServer::getServer()->trace) {",
+                    "\tdata->putEvent(event);\n\tif (XServer::getServer()->trace) {")
+    w = w[:a] + click + w[b:]
+    w = replace(w, "\traw.valuators.maskAddress = x;\n\traw.valuators.valuesAddress = y;",
+                """\tconst auto* delta = k1pad::Motion::current();
+\traw.valuators.maskAddress = delta ? delta->x : x;
+\traw.valuators.valuesAddress = delta ? delta->y : y;""")
+    # xcookie.cookie carries the XY bitmask at byte 24. Byte 24 in the
+    # adjacent XIRawEvent instead contains its timestamp. Both button axes
+    # use the same pointer values for raw and accelerated movement here.
+    x = replace(x, "valuators.maskAddress, rawAddress + 24);",
+                "valuators.maskAddress, cookieAddress + 24);")
+    values = "X11_WRITED(XIRawEvent, rawAddress, valuators.valuesAddress, values);"
+    x = replace(x, values, values + "\n        X11_WRITED(XIRawEvent, rawAddress, raw_values, values);")
+    window.write_text(w, encoding="utf-8")
+    common.write_text(x, encoding="utf-8")
+
+
 def patch(root):
     sdl = root / "platform/sdl"
     header = sdl / "knativeinputSDL.h"
@@ -94,7 +124,8 @@ bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
     const bool lost = e->type == SDL_APP_WILLENTERBACKGROUND ||
         (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_LOST);
     const bool gained = e->type == SDL_APP_DIDENTERFOREGROUND ||
-        (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED);
+        (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                                        e->window.event == SDL_WINDOWEVENT_SHOWN));
     if (lost || e->type == SDL_QUIT) {
         pad.reset(emit);
         pad.enabled = false;
@@ -102,7 +133,8 @@ bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
     if (gained) pad.enabled = true;
 """)
     c = replace(c, "        BOXEDWINE_RECORDER_HANDLE_MOUSE_MOVE(e->motion.x, e->motion.y);",
-                """        pad.warp(xFromScreen(e->motion.x), yFromScreen(e->motion.y), width, height);
+                """        k1pad::Motion physical(e->motion.xrel, e->motion.yrel);
+        pad.warp(xFromScreen(e->motion.x), yFromScreen(e->motion.y), width, height);
         BOXEDWINE_RECORDER_HANDLE_MOUSE_MOVE(e->motion.x, e->motion.y);""")
     c = c[:c.index("    // Basic gamepad mapping")] + """
     } else if (e->type == SDL_CONTROLLERDEVICEADDED || e->type == SDL_CONTROLLERDEVICEREMOVED) {
@@ -129,6 +161,7 @@ void KNativeInputSDL::tickVirtualMouse() {
     if (!server) return;
     int px, py;
     pad.point(px, py);
+    k1pad::Motion movement(dx, dy);
     server->mouseMove(px, py, false);
 }
 """
@@ -184,6 +217,7 @@ void KNativeInputSDL::tickVirtualMouse() {
 }
 
 """)
+    patch_x11(root)
     shutil.copyfile(Path(__file__).resolve().with_name("controls.hpp"), sdl / "controls.hpp")
     for path, data in ((header,h), (source,c), (screen,v), (loop,m)):
         path.write_text(data, encoding="utf-8")

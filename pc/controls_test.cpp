@@ -39,6 +39,18 @@ int main() {
     verify(p.tick(35,800,600,dx,dy) && dx>0 && dy==0);
     for (int t=45;t<2000;t+=10) p.tick(t,800,600,dx,dy);
     p.point(x,y); verify(x==799 && y==300);
+    verify(p.tick(2005,800,600,dx,dy) && dx>0 && dy==0);
+    p.point(x,y); verify(x==799 && y==300);
+    {
+        Motion outer(dx,dy);
+        verify(Motion::current()->x==dx && Motion::current()->y==0);
+        {
+            Motion inner(-12,5);
+            verify(Motion::current()->x==-12 && Motion::current()->y==5);
+        }
+        verify(Motion::current()==&outer);
+    }
+    verify(!Motion::current());
     p.warp(20,-1,800,600); p.point(x,y); verify(x==20 && y==0);
     p.axis(RX,0,emit); p.axis(RY,32000,emit);
     p.tick(4000,800,600,dx,dy); verify(dy>0 && dy<40);

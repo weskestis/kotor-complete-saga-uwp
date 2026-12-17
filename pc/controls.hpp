@@ -17,6 +17,21 @@ enum Action {
     Primary=256, Secondary, WheelUp, WheelDown
 };
 
+// The X11 bridge delivers the same movement to both absolute motion handlers
+// and XI2 raw input consumers. Preserve the unclamped delta during dispatch.
+struct Motion {
+    int x, y;
+    const Motion* previous;
+    static const Motion*& current() {
+        static thread_local const Motion* active = nullptr;
+        return active;
+    }
+    Motion(int dx, int dy) : x(dx), y(dy), previous(current()) { current()=this; }
+    ~Motion() { current()=previous; }
+    Motion(const Motion&)=delete;
+    Motion& operator=(const Motion&)=delete;
+};
+
 struct Pad {
     // A guest thread can warp or query the cursor while the SDL owner dispatches input.
     std::atomic<unsigned> position{0};
@@ -111,13 +126,13 @@ struct Pad {
         const int ix=int(fx), iy=int(fy);
         fx-=float(ix); fy-=float(iy);
         if (!(ix || iy)) return false;
+        // Keep sending raw movement even after a menu pointer hits an edge.
+        dx=ix; dy=iy;
         unsigned prev=position.load(), next;
         do {
             next=pack(int(prev>>16)+ix,int(prev&65535)+iy,w,h);
-            if (prev==next) return false;
+            if (prev==next) return true;
         } while (!position.compare_exchange_weak(prev,next));
-        dx=int(next>>16)-int(prev>>16);
-        dy=int(next&65535)-int(prev&65535);
         return true;
     }
 };

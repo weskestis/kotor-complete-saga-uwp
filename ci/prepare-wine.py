@@ -16,7 +16,17 @@ with ZipFile("web.zip") as base:
 
 with ZipFile(BytesIO(profile)) as src, ZipFile("Wine.zip","w",ZIP_DEFLATED) as out:
     for file in src.infolist():
-        out.writestr(file,src.read(file))
+        content=src.read(file)
+        if file.filename=="home/username/.wine/user.reg":
+            # Keep native OpenGL for Odyssey. Wine's DirectDraw pathway
+            # used by Bink needs a software surface for the video frames.
+            content+=br'''
+[Software\\Wine\\Direct3D] 1736266454
+"renderer"="gdi"
+"csmt"=dword:00000000
+
+'''
+        out.writestr(file,content)
     for name,sha in {
         'dinput8.dll':'2555b5e742a42dfc8103ff4fd3e7fcb13872c8a67b4939953f3193fc1eab5f89',
         'glu32.dll':'43a0905f7bd2061def749c202091ee7148c4e1ae7f7d32f57c8538f124852754'

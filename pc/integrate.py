@@ -50,10 +50,18 @@ int main(int argc, char** argv) {""")
     edit(main,s[a:b],'')
     # A power-of-two callback block prevents SDL rounding the 5512-frame
     # request up after allocating the device buffer. Tested with 44.1 kHz PCM.
+    # i386 libGL starts with ENDBR32 in compiler-generated frame_dummy.
+    # The legacy i586 CPU model executes the 0F 1E /r hint as a NOP, just
+    # like 0F 1F /r. Consume the ModR/M byte in both operand-size tables.
+    decoder=src/'source/emulation/cpu/decoder.cpp'
+    for first in ('nullptr','&seePrefetch'):
+        row=first+', nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &decodeHintNop,'
+        edit(decoder,row,row.replace('nullptr, &decodeHintNop,','&decodeHintNop, &decodeHintNop,'))
     audio=src/'platform/sdl/kdspaudio.cpp'
     for which in ('want','got'):
         edit(audio,f'this->{which}.samples = 5512;',f'this->{which}.samples = 1024;')
-    subprocess.run([sys.executable,str(Path(__file__).with_name('controls.py')),str(src)],check=True)
+    for tool in ('controls.py','vertex.py','uwpgl.py'):
+        subprocess.run([sys.executable,str(Path(__file__).with_name(tool)),str(src)],check=True)
 
 if __name__=='__main__':
     install(Path(sys.argv[1]).resolve())
