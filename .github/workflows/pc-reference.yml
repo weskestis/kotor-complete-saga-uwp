@@ -18,12 +18,12 @@ jobs:
       - name: Prepare an isolated display for reference tests
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xdotool zlib1g-dev libminizip-dev libsdl2-dev libssl-dev libcurl4-openssl-dev libgl-dev
+          sudo apt-get install -y -qq xvfb xdotool zlib1g-dev libminizip-dev libsdl2-dev libssl-dev libcurl4-openssl-dev libgl-dev libglu1-mesa-dev
           mkdir -p out
           cp /usr/bin/{Xvfb,xdotool} out/
           cp -L /usr/lib/x86_64-linux-gnu/libxdo.so.3 out/
           cp project/android/BoxedWine/app/src/main/assets/wine17.zip out/
-          tar czf out/reference.tar.gz source include platform lib/{glew,imgui,pugixml,simde,tiny-process} project/linux /usr/include/{SDL2,minizip,GL,KHR}
+          tar czf out/reference.tar.gz source include platform lib/{glew,imgui,pugixml,simde,tiny-process} project/linux /usr/include/{SDL2,minizip,GL,KHR} /usr/include/x86_64-linux-gnu/SDL2
       - uses: actions/upload-artifact@v4
         with:
           name: reference-deps
@@ -56,6 +56,8 @@ jobs:
             echo 'b10e46bbe8b236d9b8088b3cf8a63d285154763c07d2fc4acb26999e10ad8f7d  web.zip' | sha256sum -c -
             unzip -jo web.zip '*.zip' -d Wine
           fi
+          rm -f Wine/ski32.zip
+          curl --proto '=https' -fLsS --retry 1 --max-time 90 https://www.boxedwine.org/v2/5/TinyCore15Wine9.0.zip -o Wine/Wine9.zip || rm -f Wine/Wine9.zip
           sha256sum Wine/*
       - uses: actions/upload-artifact@v4
         with:
