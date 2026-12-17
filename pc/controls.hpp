@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+
+namespace k1pad {
+// SDL2's game controller indices and physical USB keyboard scancodes.
+// Keep this independent of SDL so the input transitions can be tested offline.
+enum Button { A, B, X, Y, View, Guide, Menu, LS, RS, LB, RB, Up, Down, Left, Right,
+              LT, RT, Forward, Backward, TurnLeft, TurnRight, Count };
+enum Axis { LX, LY, RX, RY, LTrigger, RTrigger };
+enum Action {
+    Empty=0, KeyA=4, KeyD=7, KeyE=8, KeyF=9, KeyG=10, KeyI=12, KeyL=15, KeyM=16,
+    KeyQ=20, KeyR=21, KeyS=22, KeyU=24, KeyV=25, KeyW=26, One=30, Two=31, Three=32,
+    Five=34, Enter=40, Escape=41, Backspace=42, Tab=43, Space=44, F4=61, PauseKey=72,
+    Primary=256, Secondary, WheelUp, WheelDown
+};
+
+struct Pad {
+    // A guest thread can warp or query the cursor while the SDL owner dispatches input.
+    std::atomic<unsigned> position{0};
+    std::atomic<unsigned> buttons{0};
+    Action held[Count]{};
+    int owner = -1;
+    bool enabled = true, shifted = false;
+    int rx = 0, ry = 0;
+    float fx = 0, fy = 0;
+    std::uint32_t last = 0;
+
+    static unsigned pack(int x, int y, int w, int h) {
+        if (w < 1 || h < 1) return 0;
+        return (unsigned(x<0 ? 0 : x<w ? x : w-1) << 16) |
+               unsigned(y<0 ? 0 : y<h ? y : h-1);
+    }
+    void warp(int x, int y, int w, int h) { position.store(pack(x,y,w,h)); }
+    void point(int& x, int& y) const {
+        const unsigned p=position.load();
+        x=int(p>>16); y=int(p&65535);
+    }
+
+    static Action mapping(int button, bool alternate) {
+        static const Action regular[Count] = {
+            Primary, Escape, KeyR, Tab, Escape, Empty, Space, Empty, KeyM, KeyQ, KeyE,
+            Two, Five, One, Three, Secondary, Primary, KeyW, KeyS, KeyA, KeyD
+        };
+        static const Action layer[Count] = {
+            Enter, Backspace, KeyF, KeyV, F4, Empty, PauseKey, Empty, KeyG, WheelUp, WheelDown,
+            KeyI, KeyU, KeyL, KeyM, Secondary, Primary, KeyW, KeyS, KeyA, KeyD
+        };
+        return alternate ? layer[button] : regular[button];
+    }
+    template<typename Emit> void change(int button, bool down, Emit emit) {
+        if (button<0 || button>=Count) return;
+        if (button==LS) { shifted=down; return; }
+        if (down == (held[button]!=Empty)) return;
+        // Keep the original binding until release, even if LS was released earlier.
+        const Action a = down ? mapping(button,shifted) : held[button];
+        if (a==Empty) return;
+        held[button] = down ? a : Empty;
+        for (int i=0;i<Count;++i) {
+            if (i!=button && held[i]==a) return; // e.g. overlapping A + RT clicks
+        }
+        if (a==Primary || a==Secondary) {
+            const unsigned mask=(a==Primary ? 1u : 2u);
+            if (down) buttons.fetch_or(mask); else buttons.fetch_and(~mask);
+        }
+        emit(a,down);
+    }
+    template<typename Emit> void axis(int axisId, int value, Emit emit) {
+        switch (axisId) {
+        case RX: rx=value; return;
+        case RY: ry=value; return;
+        case LTrigger: case RTrigger: {
+            const int button=axisId==LTrigger ? LT : RT;
+            change(button,value>(held[button]!=Empty ? 6800 : 13200),emit);
+            return;
+        }
+        case LX: case LY: {
+            const int neg=axisId==LX ? TurnLeft : Forward;
+            const int pos=axisId==LX ? TurnRight : Backward;
+            const bool negative=value<-(held[neg]!=Empty ? 7500 : 12000);
+            const bool positive=value> (held[pos]!=Empty ? 7500 : 12000);
+            // A fast direction change can jump over neutral in one event.
+            if (!negative) change(neg,false,emit);
+            if (!positive) change(pos,false,emit);
+            if (negative) change(neg,true,emit);
+            if (positive) change(pos,true,emit);
+            return;
+        }
+        }
+    }
+    template<typename Emit> void reset(Emit emit) {
+        for (int i=0;i<Count;++i) change(i,false,emit);
+        rx=ry=0; fx=fy=0; last=0; owner=-1;
+    }
+
+    // Travel in guest pixels. The small initial slope preserves precision on
+    // menu icons. Full tilt crosses the screen in about three quarters of a second.
+    bool tick(std::uint32_t now, int w, int h, int& dx, int& dy) {
+        const std::uint32_t elapsed = last ? now-last : 0;
+        last=now; dx=dy=0;
+        if (w<1 || h<1 || !elapsed) return false;
+        const float x=rx/32768.f, y=ry/32768.f;
+        const float len=std::sqrt(x*x+y*y);
+        if (len<=0.18f) { fx=fy=0; return false; }
+        const float a=((len>1.f ? 1.f : len)-0.18f)/0.82f;
+        const float travel=(0.1f+0.9f*a)*a*(shifted?0.32f:1.34f)*
+                           float(w)*float(elapsed>35 ? 35 : elapsed)/1000.f;
+        fx+=x*travel/len; fy+=y*travel/len;
+        const int ix=int(fx), iy=int(fy);
+        fx-=float(ix); fy-=float(iy);
+        if (!(ix || iy)) return false;
+        unsigned prev=position.load(), next;
+        do {
+            next=pack(int(prev>>16)+ix,int(prev&65535)+iy,w,h);
+            if (prev==next) return false;
+        } while (!position.compare_exchange_weak(prev,next));
+        dx=int(next>>16)-int(prev>>16);
+        dy=int(next&65535)-int(prev&65535);
+        return true;
+    }
+};
+}

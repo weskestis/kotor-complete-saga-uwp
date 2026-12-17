@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Apply PC KOTOR controls to worleydl/Boxedwine-uwp, revision 5514667573e8."""
+import shutil
+import sys
+from pathlib import Path
+
+
+def replace(text, old, new):
+    if text.count(old) != 1:
+        raise RuntimeError("Boxedwine source mismatch at " + old[:60])
+    return text.replace(old, new)
+
+
+def section(text, first, after, new):
+    start = text.index(first)
+    end = text.index(after, start + len(first))
+    return text[:start] + new + text[end:]
+
+
+def patch(root):
+    sdl = root / "platform/sdl"
+    header = sdl / "knativeinputSDL.h"
+    source = sdl / "knativeinputSDL.cpp"
+    screen = sdl / "knativescreenSDL.cpp"
+    loop = root / "source/sdl/multiThreaded/threadedMainloop.cpp"
+    h, c, v, m = [p.read_text(encoding="utf-8") for p in (header, source, screen, loop)]
+    if '#include "controls.hpp"' in h:
+        raise RuntimeError("Apply KOTOR controls to a clean checkout")
+    h = section(h, "typedef enum", "class KNativeInputSDL", '#include "controls.hpp"\n\n')
+    h = section(h, "    float virtualMouseDX", "    U32 width", "    k1pad::Pad pad;\n\n")
+    h = section(h, "    // maybe patch libuwp", "    bool handlSdlEvent", "")
+    c = section(c, "static std::bitset<AxisStateType", "KNativeInputSDL::KNativeInputSDL(", """
+static_assert(SDL_CONTROLLER_BUTTON_A == int(k1pad::A) &&
+              SDL_CONTROLLER_BUTTON_DPAD_RIGHT == int(k1pad::Right) &&
+              SDL_CONTROLLER_AXIS_TRIGGERRIGHT == int(k1pad::RTrigger) &&
+              SDL_SCANCODE_W == int(k1pad::KeyW) && SDL_SCANCODE_F4 == int(k1pad::F4),
+              "Expected SDL2 controller and keyboard constants");
+
+""")
+    c = replace(c, "    uwp_GetScreenSize(&this->fullWidth, &this->fullHeight);",
+                "    pad.warp(cx/2, cy/2, cx, cy);")
+    c = replace(c, "    width = cx;\n    height = cy;",
+                "    width = cx;\n    height = cy;\n    pad.warp(cx/2, cy/2, cx, cy);")
+    c = section(c, "    const bool changed = virtualMouseDX", "bool KNativeInputSDL::getMousePos", """
+    return pad.tick(SDL_GetTicks(), width, height, *x, *y);
+}
+
+""")
+    c = section(c, "#ifndef BOXEDWINE_UWP\n    unsigned int result = SDL_GetMouseState(x, y);",
+                "void KNativeInputSDL::setMousePos", """
+    pad.point(*x, *y);
+    return true;
+}
+
+""")
+    c = replace(c, """    x = xToScreen(x);
+    y = yToScreen(y);
+
+    KNativeSystem::warpMouse(x, y);""", """    pad.warp(x, y, width, height);
+#ifndef BOXEDWINE_UWP
+    KNativeSystem::warpMouse(xToScreen(x), yToScreen(y));
+#endif""")
+    c = replace(c, "        y = (int)height;", "        y = (int)height-1;")
+    c = replace(c, "    U32 modifiers = 0;", """    U32 modifiers = 0;
+    const unsigned pressed = pad.buttons.load();
+    if (pressed & 1) modifiers |= NATIVE_LEFT_BUTTON_MASK;
+    if (pressed & 2) modifiers |= NATIVE_RIGHT_BUTTON_MASK;""")
+    c = replace(c, "    if (SDL_WaitEventTimeout(&e, ms) == 1) {", """    tickVirtualMouse();
+    if (SDL_WaitEventTimeout(&e, ms > 8 ? 8 : ms) == 1) {""")
+    c = replace(c, "    for (int i = 0; i < connected; i++) {",
+                "    for (int i = 0; i < connected && i < NUM_CONTROLLERS; i++) {")
+    c = replace(c, "bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {", """
+bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
+    auto emit = [this](k1pad::Action action, bool down) {
+        // Use guest coordinates directly. Rounding through a fractional
+        // host display transform would move clicks away from menu items.
+        if (action < k1pad::Primary) {
+            key(static_cast<U32>(action), 0, down ? 1u : 0u);
+            return;
+        }
+        XServer* server = XServer::getServer(true);
+        if (!server) return;
+        int px, py;
+        pad.point(px, py);
+        if (action == k1pad::Primary || action == k1pad::Secondary) {
+            server->mouseButton(action == k1pad::Primary ? 1u : 3u, px, py, down);
+        } else if (down) {
+            const unsigned b = action == k1pad::WheelUp ? 4u : 5u;
+            server->mouseButton(b, px, py, true);
+            server->mouseButton(b, px, py, false);
+        }
+    };
+    const bool lost = e->type == SDL_APP_WILLENTERBACKGROUND ||
+        (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_LOST);
+    const bool gained = e->type == SDL_APP_DIDENTERFOREGROUND ||
+        (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED);
+    if (lost || e->type == SDL_QUIT) {
+        pad.reset(emit);
+        pad.enabled = false;
+    }
+    if (gained) pad.enabled = true;
+""")
+    c = replace(c, "        BOXEDWINE_RECORDER_HANDLE_MOUSE_MOVE(e->motion.x, e->motion.y);",
+                """        pad.warp(xFromScreen(e->motion.x), yFromScreen(e->motion.y), width, height);
+        BOXEDWINE_RECORDER_HANDLE_MOUSE_MOVE(e->motion.x, e->motion.y);""")
+    c = c[:c.index("    // Basic gamepad mapping")] + """
+    } else if (e->type == SDL_CONTROLLERDEVICEADDED || e->type == SDL_CONTROLLERDEVICEREMOVED) {
+        if (e->type == SDL_CONTROLLERDEVICEREMOVED && e->cdevice.which == pad.owner)
+            pad.reset(emit);
+        refreshControllers();
+    } else if (pad.enabled && (e->type == SDL_CONTROLLERBUTTONDOWN || e->type == SDL_CONTROLLERBUTTONUP)) {
+        if (pad.owner < 0 && e->type == SDL_CONTROLLERBUTTONDOWN) pad.owner=e->cbutton.which;
+        if (pad.owner == e->cbutton.which && e->cbutton.button <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
+            pad.change(e->cbutton.button, e->type == SDL_CONTROLLERBUTTONDOWN, emit);
+    } else if (pad.enabled && e->type == SDL_CONTROLLERAXISMOTION) {
+        if (pad.owner < 0 && (e->caxis.value < -7000 || e->caxis.value > 7000))
+            pad.owner=e->caxis.which;
+        if (pad.owner == e->caxis.which)
+            pad.axis(e->caxis.axis, e->caxis.value, emit);
+    }
+    return true;
+}
+
+void KNativeInputSDL::tickVirtualMouse() {
+    int dx, dy;
+    if (!getVirtualMouseDelta(&dx, &dy)) return;
+    XServer* server = XServer::getServer(true);
+    if (!server) return;
+    int px, py;
+    pad.point(px, py);
+    server->mouseMove(px, py, false);
+}
+"""
+    # Input changes belong to the SDL loop. It previously used a second thread
+    # that raced SDL events and could survive the window on early shutdown.
+    m = section(m, "// Tick mouse on separate thread", "    isMainThread = true;",
+                "bool doMainLoop() {\n")
+    m = replace(m, "    mouseTicker.join();", "")
+    # Xbox has no system cursor. Only draw on the SDL desktop. In GL the
+    # original game handles its own pointer when EnableHardwareMouse is off.
+    # Direct launch never initializes the optional ImGui launcher. Its cleanup
+    # assumes a live GL context and is unsafe on this path.
+    v = v.replace("        resetContext(); // DLW: Still seem to need this or get stuck in infinite loop/mem leak", "")
+    v = section(v, "    SDL_Rect cursorrect;", "#endif", """
+    if (renderer && this->cursorTexture) {
+        int mouseX, mouseY;
+        input->getMousePos(&mouseX, &mouseY);
+        SDL_Rect cursorrect = {input->xToScreen(mouseX), input->yToScreen(mouseY),
+                               this->cursorWidth, this->cursorHeight};
+        SDL_RenderCopy(renderer, this->cursorTexture, nullptr, &cursorrect);
+    }
+""")
+    v = section(v, "    // UWP needs to render it's own cursor", "#endif", """
+    if (renderer && !cursorTexture) {
+        // Draw a high contrast arrow even if the process has a different CWD.
+        unsigned int pixels[28][20] = {};
+        for (unsigned y=0; y<22; ++y) {
+            const unsigned extent = y<17 ? y : 16-(y-16)*2;
+            for (unsigned x=0; x<=extent; ++x)
+                pixels[y][x]=(x<2 || x+2>extent || y>19) ? 0xff101010u : 0xffffffffu;
+        }
+        cursorWidth=20;
+        cursorHeight=28;
+        cursorTexture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_RGBA32,SDL_TEXTUREACCESS_STATIC,
+                                         cursorWidth,cursorHeight);
+        if (cursorTexture) {
+            SDL_UpdateTexture(cursorTexture,nullptr,pixels,sizeof(pixels[0]));
+            SDL_SetTextureBlendMode(cursorTexture,SDL_BLENDMODE_BLEND);
+        }
+    }
+""")
+    v = section(v, "void KNativeScreenSDL::destroyMainWindow() {",
+                "void KNativeScreenSDL::hideMainWindow()", """void KNativeScreenSDL::destroyMainWindow() {
+    destroyTextureCache();
+#ifdef BOXEDWINE_UWP
+    if (cursorTexture) SDL_DestroyTexture(cursorTexture);
+    cursorTexture=nullptr;
+#endif
+    if (renderer) SDL_DestroyRenderer(renderer);
+    renderer=nullptr;
+    if (window) SDL_DestroyWindow(window);
+    window=nullptr;
+}
+
+""")
+    shutil.copyfile(Path(__file__).resolve().with_name("controls.hpp"), sdl / "controls.hpp")
+    for path, data in ((header,h), (source,c), (screen,v), (loop,m)):
+        path.write_text(data, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    patch(Path(sys.argv[1]).resolve())

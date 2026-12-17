@@ -26,7 +26,7 @@ jobs:
           sudo dpkg --add-architecture i386
           sudo apt-get -qq update
           sudo apt-get install -y -qq gcc-multilib libglu1-mesa-dev libgl-dev libx11-dev
-          (cd runtime/tools/opengl && bash buildgl.sh)
+          (cd runtime/tools/opengl && gcc -Wno-array-parameter -Wno-return-type -m32 -march=i586 -fPIC -shared -Wl,-soname,libGL.so.1 gl.c -o libGL.so.1)
           nm -D runtime/tools/opengl/libGL.so.1 |grep ' glXChooseVisual$'
           apt-get download libwine:i386
           dpkg-deb -x libwine*.deb wine
@@ -54,7 +54,7 @@ jobs:
       - name: Build original game host
         shell: pwsh
         run: |
-          if (Test-Path pc/integrate.py) { ./ci/build-k1.ps1 -WinePath (Resolve-Path Wine.zip).Path }
+          ./ci/build-k1.ps1 -WinePath (Resolve-Path Wine.zip).Path
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -62,7 +62,7 @@ jobs:
           path: appx-output/build-transcript.txt
           retention-days: 3
       - uses: actions/upload-artifact@v4
-        if: success() && hashFiles('pc/integrate.py') != ''
+        if: success()
         with:
           name: KOTOR1-PC-internal
           if-no-files-found: error
