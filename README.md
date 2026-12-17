@@ -1,8 +1,20 @@
-# KOTOR: The Complete Saga — Xbox UWP
+# KOTOR I PC on Xbox UWP
 
-A non-commercial experimental native Xbox Series X Developer Mode host for *Star Wars: Knights of the Old Republic* and *Knights of the Old Republic II*.
+## Version 0.2.0.0 · Xbox Developer Mode · x64
 
-## CP1G · KOTOR I prologue · 0.1.6.1
+This branch starts the original KOTOR I Windows executable with Boxedwine inside a UWP app. It uses the English GOG 1.03 installation, including the original campaign scripts and assets. The signed package contains the compatibility runtime. Players supply their own game separately through Device Portal.
+
+[Setup and controller guide](docs/KOTOR1-PC.md) · [PC runtime build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49981037817) · [x64 VC framework](https://github.com/weskestis/kotor-complete-saga-uwp/raw/c55dbd0236b1690897084b431aec0ce91e49bea2/downloads/Microsoft.VCLibs.x64.14.00.appx)
+
+The original executable reached the first Endar Spire battle and reloaded a post-battle save in a Linux test environment. Physical Xbox startup, performance and a complete campaign playthrough remain unverified. This branch targets KOTOR I with internal storage. KOTOR II and USB gameplay are outside this build.
+
+The [PC runtime workflow](.github/workflows/pc-wine.yml) builds the guest libraries and the Windows package. The earlier C++ tests and UWP workflows cover separate historical projects.
+
+## Archived builds
+
+The following instructions apply only to old packages. Version 0.2.0.0 bypasses the room viewer, Meridian and the custom prologue.
+
+### CP1G · KOTOR I prologue · 0.1.6.1
 
 [Install, play and prepare a private pack](docs/CP1G-XBOX.md) · [Development MSIX](https://github.com/weskestis/kotor-complete-saga-uwp/raw/c55dbd0236b1690897084b431aec0ce91e49bea2/downloads/KotorSagaUWP_0.1.6.1_x64.msix) · [x64 VC framework](https://github.com/weskestis/kotor-complete-saga-uwp/raw/c55dbd0236b1690897084b431aec0ce91e49bea2/downloads/Microsoft.VCLibs.x64.14.00.appx)
 
@@ -12,7 +24,7 @@ With the ZIP under LocalState/KOTOR1, press LB from Meridian. If Device Portal s
 
 The [Windows build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49970239149) produced a signed x64 package and ran synthetic Direct3D, movie, storage and archive tests. The [portable tests](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49970239112) run without game data. Private controller replays separately reached the apartment exit with all three classes. Physical Xbox performance, sound and USB access remain unverified.
 
-## CP1F · Earlier room explorer · 0.1.5.2
+### CP1F · Earlier room explorer · 0.1.5.2
 
 [Install on Xbox, try the controls and import a room](docs/CP1F-XBOX.md)
 
@@ -25,17 +37,6 @@ Without a prologue pack the app opens on Meridian, an original observation deck.
 For a room from your PC copy on internal storage, put matching binary MDL, MDX and WOK files into **LocalState/KOTOR1/Rooms** or **LocalState/KOTOR2/Rooms**. Press **LB** for the first game or **RB** for the second. The importer also reads KEY/BIF archives. Rooms supplied as loose files or in a stored ZIP can share a layout. Walk through open doorways or use the D-pad to change starting rooms. Campaigns and game data are outside the package.
 
 The [Windows x64 build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49963338151) compiled and signed the MSIX and rendered the deck with Direct3D 11 WARP. A Windows storage test exercised the WinRT reader against simulated drives, including disconnects and rescans. The [portable tests](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49963338110) exercise movement, collision and synthetic resource files for both games. A separate local run verified a KOTOR I room pack with 17 reachable starting rooms. Physical USB access, the Xbox runtime and retail KOTOR II rooms still need testing.
-
-## Goals
-
-1. Verify native UWP x64 host compilation in GitHub Actions and install the development-signed package on an Xbox Series X in Developer Mode.
-2. Integrate a legitimate resource loader and executable KOTOR scene via the open-source [reone](https://github.com/modawan/reone) engine.
-3. Build two separated campaign modes: Complete Saga and Expanded Galaxy, sharing a common engine and resources.
-4. Add graphics presets and selectable resolution / frame caps up to 4K / 120 FPS **when supported**.
-
-## CI
-
-The [UWP x64 build workflow](.github/workflows/uwp-x64.yml) compiles, development-signs and verifies an Xbox UWP x64 package, then uploads build artifacts. Follow [GitHub Actions runs](https://github.com/weskestis/kotor-complete-saga-uwp/actions) for the current status. The Linux workflow independently validates the portable code. A successful build is not proof the package boots on an Xbox.
 
 ## Copyright and licensing
 
