@@ -59,6 +59,12 @@
   <ItemGroup>
     <ClCompile Include="App.cpp" />
     <ClCompile Include="GraphicsHost.cpp" />
+    <ClCompile Include="RoomRenderer.cpp" />
+    <ClCompile Include="..\..\src\Deck.cpp" />
+    <ClCompile Include="..\..\src\RoomModel.cpp" />
+    <ClCompile Include="..\..\src\RoomWalk.cpp" />
+    <ClCompile Include="..\..\src\RoomArchives.cpp" />
+    <ClCompile Include="..\..\src\RoomLoader.cpp" />
     <ClCompile Include="MeshPreview.cpp" />
     <ClCompile Include="..\..\src\TexturePack.cpp" />
     <ClCompile Include="..\..\src\TextureDecoder.cpp" />
@@ -69,6 +75,13 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="GraphicsHost.hpp" />
+    <ClInclude Include="RoomRenderer.hpp" />
+    <ClInclude Include="..\..\src\Deck.hpp" />
+    <ClInclude Include="..\..\src\RoomModel.hpp" />
+    <ClInclude Include="..\..\src\RoomWalk.hpp" />
+    <ClInclude Include="..\..\src\RoomArchives.hpp" />
+    <ClInclude Include="..\..\src\RoomLoader.hpp" />
+    <ClInclude Include="..\..\src\Room.hpp" />
     <ClInclude Include="..\..\src\Presentation.hpp" />
     <ClInclude Include="MeshPreview.hpp" />
     <ClInclude Include="..\..\src\TexturePack.hpp" />
@@ -85,6 +98,16 @@
       <DeploymentContent>true</DeploymentContent>
     </FxCompile>
     <FxCompile Include="PreviewPS.hlsl">
+      <ShaderType>Pixel</ShaderType><ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName><ObjectFileOutput>$(OutDir)%(Filename).cso</ObjectFileOutput>
+      <DeploymentContent>true</DeploymentContent>
+    </FxCompile>
+    <FxCompile Include="RoomVS.hlsl">
+      <ShaderType>Vertex</ShaderType><ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName><ObjectFileOutput>$(OutDir)%(Filename).cso</ObjectFileOutput>
+      <DeploymentContent>true</DeploymentContent>
+    </FxCompile>
+    <FxCompile Include="RoomPS.hlsl">
       <ShaderType>Pixel</ShaderType><ShaderModel>5.0</ShaderModel>
       <EntryPointName>main</EntryPointName><ObjectFileOutput>$(OutDir)%(Filename).cso</ObjectFileOutput>
       <DeploymentContent>true</DeploymentContent>

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // C++/CX Windows.Universal DirectX CoreWindow entry point (no Win32/desktop process).
 #include "GraphicsHost.hpp"
+#include "../../src/RoomLoader.hpp"
+#include <cmath>
 #include "../../src/FramePacer.hpp"
 #include "../../src/GraphicsMenu.hpp"
 #include <Windows.h>
@@ -69,6 +71,11 @@ namespace {
         OutputDebugStringA(("KotorSaga: "+message+"\n").c_str());
     }
     enum class ViewerAction { Probe, Mesh, SwitchGame };
+    float stick(double value) {
+        const float v=static_cast<float>(value);
+        const float magnitude=(std::max)(0.f,(std::abs(v)-.15f)/.85f);
+        return std::copysign(magnitude,v);
+    }
     unsigned bits(GamepadButtons button) {return static_cast<unsigned>(button);}
 }
 
@@ -76,7 +83,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1E / 0.1.4.1: game host created");
+        diagnostic("CP1F / 0.1.5.0: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -100,7 +107,15 @@ public:
             if(!window)throw std::runtime_error("Missing CoreWindow");
             renderer_->initialize(reinterpret_cast<IUnknown*>(window));
             diagnostic("Direct3D 11 / Direct2D initialized. "+renderer_->takeOutputLog());
-            requestTexture(0,1);
+            try {
+                for(const auto* name:{"KOTOR1","KOTOR2"}) {
+                    std::error_code ec;
+                    std::filesystem::create_directories(configPath().parent_path()/name/"Rooms",ec);
+                    if(ec)diagnostic(std::string("Cannot create Rooms folder for ")+name);
+                }
+            } catch(...) {diagnostic("Unable to prepare game folders");}
+            if(!renderer_->walking())requestTexture(0,1);
+            else diagnostic("Meridian observation deck loaded");
         } catch(const std::exception& e) {
             diagnostic(std::string("FATAL initialize: ")+e.what());
             renderer_.reset(); closed_=true;
@@ -113,17 +128,22 @@ public:
         if(closed_)return;
         const auto dispatcher=CoreWindow::GetForCurrentThread()->Dispatcher;
         const auto start=std::chrono::steady_clock::now();
+        auto lastFrame=start;
         while(!closed_) {
             dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
             if(closed_)break;
             if(!visible_) {
                 pacer_.reset();
                 dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessOneAndAllPending);
+                lastFrame=std::chrono::steady_clock::now();
                 continue;
             }
             finishTexture();
-            pollGamepad();
+            finishRoom();
             const auto now=std::chrono::steady_clock::now();
+            const auto dt=std::chrono::duration<float>(now-lastFrame).count();
+            lastFrame=now;
+            pollGamepad(dt>.2f?0.f:dt);
             const double elapsed=std::chrono::duration<double>(now-start).count();
             try {
                 renderer_->draw(menu_,pacer_.observedFps(),elapsed);
@@ -164,6 +184,57 @@ public:
     }
     virtual void Uninitialize() {renderer_.reset();}
 private:
+    void requestRoom(unsigned game,int amount) {
+        if(roomJob_.valid() || !renderer_)return;
+        if(game!=roomGame_ || amount==0)roomIndex_=0;
+        roomGame_=game;
+        roomIndex_+=amount;
+        try {
+            const auto root=configPath().parent_path();
+            const int index=roomIndex_;
+            renderer_->note("Reading LocalState / KOTOR"+std::to_string(game)+" ...",90);
+            roomJob_=std::async(std::launch::async,[root,game,index,amount] {
+                return saga::loadRoom(root,game,index,amount);
+            });
+        } catch(...) {renderer_->note("Could not start the room loader. Press A to retry.");}
+    }
+    void finishRoom() {
+        if(!roomJob_.valid() || roomJob_.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        const auto folder="KOTOR"+std::to_string(roomGame_);
+        try {
+            auto data=roomJob_.get();
+            roomIndex_=static_cast<int>(data.index);
+            auto title=folder+"    /    "+data.room.name+"    /    "+std::to_string(data.index+1)+
+                       " of "+std::to_string(data.count);
+            diagnostic("Opening "+title+" parts="+std::to_string(data.room.parts.size())+
+                       " surfaces="+std::to_string(data.room.walk.size())+" textures="+
+                       std::to_string(data.room.textures.size())+" "+data.warning);
+            renderer_->setRoom(data.room,title);
+            renderer_->note(data.warning);
+            diagnostic("Room active: "+title);
+            pacer_.reset();
+        } catch(const std::exception& e) {
+            diagnostic(folder+" load failed: "+e.what());
+            if(!renderer_->walking())returnToDeck();
+            renderer_->note(folder+"    /    "+e.what(),9);
+        } catch(...) {
+            if(!renderer_->walking())returnToDeck();
+            diagnostic("Room load failed");
+            renderer_->note("Room unavailable. Check the game folder and press A.");
+        }
+    }
+    void returnToDeck() {
+        if(roomJob_.valid())return;
+        try {
+            renderer_->showDeck();
+            roomIndex_=0;
+        } catch(...) {diagnostic("Deck restore failed");}
+    }
+    void switchView() {
+        if(!renderer_ || menu_.visible() || roomJob_.valid())return;
+        renderer_->toggleView();
+        if(!renderer_->walking() && !pending_.valid())requestTexture(0,roomGame_);
+    }
     // A single worker owns the index and decodes at most one request at a
     // time. Only the UI thread touches the graphics device or the renderer.
     void requestTexture(int step,unsigned game) {
@@ -224,7 +295,7 @@ private:
             saveSettings(menu_.settings());
         }
     }
-    void pollGamepad() {
+    void pollGamepad(float dt) {
         const auto devices=Gamepad::Gamepads;
         if(devices->Size==0){previousButtons_=0;return;}
         const auto reading=devices->GetAt(0)->GetCurrentReading();
@@ -232,6 +303,23 @@ private:
         const unsigned pressed=current&~previousButtons_;
         previousButtons_=current;
         if(pressed&bits(GamepadButtons::Menu)){action(video::MenuAction::Menu);return;}
+        if(!menu_.visible() && (pressed&bits(GamepadButtons::View))){switchView();return;}
+        if(!menu_.visible() && renderer_->walking()) {
+            if(pressed&bits(GamepadButtons::Y))renderer_->toggleHelp();
+            if(pressed&bits(GamepadButtons::B)){returnToDeck();return;}
+            if(pressed&bits(GamepadButtons::X)){renderer_->restartWalk();return;}
+            if(pressed&bits(GamepadButtons::LeftShoulder))requestRoom(1,0);
+            else if(pressed&bits(GamepadButtons::RightShoulder))requestRoom(2,0);
+            else if(pressed&bits(GamepadButtons::A))requestRoom(roomGame_,0);
+            else if(pressed&bits(GamepadButtons::DPadLeft))requestRoom(roomGame_,-1);
+            else if(pressed&bits(GamepadButtons::DPadRight))requestRoom(roomGame_,1);
+            else if(pressed&bits(GamepadButtons::DPadUp))requestRoom(roomGame_,-25);
+            else if(pressed&bits(GamepadButtons::DPadDown))requestRoom(roomGame_,25);
+            renderer_->move(dt,stick(reading.LeftThumbstickX),stick(reading.LeftThumbstickY),
+                            stick(reading.RightThumbstickX),stick(reading.RightThumbstickY),
+                            reading.RightTrigger>.5);
+            return;
+        }
         if(pressed&bits(GamepadButtons::Y))resourceKey(ViewerAction::Probe);
         if(pressed&bits(GamepadButtons::X))resourceKey(ViewerAction::Mesh);
         if(pressed&(bits(GamepadButtons::LeftShoulder)|bits(GamepadButtons::RightShoulder)))resourceKey(ViewerAction::SwitchGame);
@@ -243,6 +331,30 @@ private:
         if(pressed&bits(GamepadButtons::A))action(video::MenuAction::Confirm);
     }
     void onKeyDown(CoreWindow^,KeyEventArgs^ e) {
+        if(!renderer_)return;
+        if(e->VirtualKey==VirtualKey::F2){switchView();return;}
+        if(renderer_->walking() && !menu_.visible()) {
+            switch(e->VirtualKey) {
+            case VirtualKey::F1:action(video::MenuAction::Menu);break;
+            case VirtualKey::Escape:returnToDeck();break;
+            case VirtualKey::Y:renderer_->toggleHelp();break;
+            case VirtualKey::X:renderer_->restartWalk();break;
+            case VirtualKey::Enter:requestRoom(roomGame_,0);break;
+            case VirtualKey::Tab:requestRoom(roomGame_==1?2:1,0);break;
+            case VirtualKey::PageUp:requestRoom(roomGame_,-1);break;
+            case VirtualKey::PageDown:requestRoom(roomGame_,1);break;
+            case VirtualKey::W:renderer_->move(.07f,0,1,0,0,false);break;
+            case VirtualKey::S:renderer_->move(.07f,0,-1,0,0,false);break;
+            case VirtualKey::A:renderer_->move(.07f,-1,0,0,0,false);break;
+            case VirtualKey::D:renderer_->move(.07f,1,0,0,0,false);break;
+            case VirtualKey::Left:renderer_->move(.05f,0,0,-1,0,false);break;
+            case VirtualKey::Right:renderer_->move(.05f,0,0,1,0,false);break;
+            case VirtualKey::Up:renderer_->move(.05f,0,0,0,1,false);break;
+            case VirtualKey::Down:renderer_->move(.05f,0,0,0,-1,false);break;
+            default:break;
+            }
+            return;
+        }
         switch(e->VirtualKey) {
         case VirtualKey::Y: resourceKey(ViewerAction::Probe);break;
         case VirtualKey::X: resourceKey(ViewerAction::Mesh);break;
@@ -285,6 +397,9 @@ private:
     video::FramePacer pacer_;
     std::shared_ptr<saga::TextureLibrary> library_{std::make_shared<saga::TextureLibrary>()};
     std::future<saga::Preview> pending_;
+    std::future<saga::RoomLoad> roomJob_;
+    unsigned roomGame_{1};
+    int roomIndex_{0};
     unsigned game_{1};
     unsigned previousButtons_{0};
     bool closed_{false};

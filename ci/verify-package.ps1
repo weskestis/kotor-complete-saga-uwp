@@ -35,11 +35,11 @@ foreach ($package in $packages) {
         if (-not $identity) { throw 'Package identity missing from packed manifest.' }
         if ($identity.GetAttribute('Name') -ne 'KotorSaga.CP1D.PlatformProbe') { throw "Unexpected identity $($identity.GetAttribute('Name'))" }
         if ($identity.GetAttribute('Publisher') -ne $expectedPublisher) { throw 'Packaged publisher mismatch.' }
-        if ($identity.GetAttribute('Version') -ne '0.1.4.1') { throw 'Incorrect package version.' }
+        if ($identity.GetAttribute('Version') -ne '0.1.5.0') { throw 'Incorrect package version.' }
         $cpu = $identity.GetAttribute('ProcessorArchitecture')
         if ($cpu -and $cpu -ne 'x64') { throw "Unexpected package architecture $cpu" }
         if ($Signed -and -not ($archive.Entries | Where-Object { $_.FullName -eq 'AppxSignature.p7x' })) { throw 'Signed package has no signature entry.' }
-        foreach ($name in @('PreviewVS.cso','PreviewPS.cso')) {
+        foreach ($name in @('PreviewVS.cso','PreviewPS.cso','RoomPS.cso','RoomVS.cso')) {
             $shader = $archive.GetEntry($name)
             if (-not $shader -or $shader.Length -lt 32) { throw "Missing compiled shader in package root: $name" }
         }
@@ -48,11 +48,13 @@ foreach ($package in $packages) {
     } finally { $archive.Dispose() }
 }
 @(
-    'CP1E 0.1.4.1 - Texture viewer only. Xbox runtime unverified.'
-    'Install MSIX and x64 Microsoft.VCLibs dependency using Xbox Device Portal.'
-    'Launch once. No game files required for the built-in test chart.'
-    'Copy one PC texture .tga, .tpc or .erf to LocalState/KOTOR1 or LocalState/KOTOR2.'
-    'LB/RB switches folders. A rescans. D-pad browses. X changes 3D/flat. Y toggles the graphics test.'
-    'MENU opens settings. B closes settings. Start at 1080p / 60.'
-    'See LocalState/diagnostics.log for the load result.'
+    'CP1F 0.1.5.0 - First-person room explorer for Xbox Developer Mode.'
+    'Install the MSIX and the matching Microsoft.VCLibs x64 APPX if needed.'
+    'The built-in Meridian observation deck is original. Turn around and enter the engine gallery.'
+    'Left stick moves. Right stick looks. RT sprints. Y shows controls. X resets. Menu opens graphics.'
+    'For PC game rooms upload matching MDL, MDX and WOK files to LocalState/KOTOR1 or KOTOR2.'
+    'Alternatively supply chitin.key, models.bif and layouts.bif. Optional PC texture ERF packs go alongside.'
+    'LB loads KOTOR I. RB loads KOTOR II. D-pad browses. A rescans. B returns to Meridian.'
+    'View returns to the texture viewer or back to your room. See LocalState/diagnostics.log on error.'
+    'This build has static rooms only. No campaigns or retail data are included.'
 ) | Set-Content -Path (Join-Path $PackageDir 'PACKAGE-READ-ME.txt')

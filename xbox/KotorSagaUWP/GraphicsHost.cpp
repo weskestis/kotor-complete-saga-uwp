@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "GraphicsHost.hpp"
+#include "../../src/Deck.hpp"
 #include <d2d1helper.h>
 #include <cmath>
 #include <algorithm>
@@ -59,6 +60,16 @@ void GraphicsHost::initialize(IUnknown* coreWindow) {
     makeFont(27,caption_.GetAddressOf()); makeFont(59,heading_.GetAddressOf());
     d2dContext_->SetDpi(96.0f,96.0f);
     createSizeDependentResources(video::fullHD,false);
+    try {
+        roomRenderer_.initialize(device_.Get());
+        showDeck();
+    } catch(const std::exception& ex) {
+        roomFailure_=ex.what();
+        outputLog_+=" Room startup failed: "+roomFailure_;
+    } catch(...) {
+        roomFailure_="Room initialization failed";
+        outputLog_+=" "+roomFailure_;
+    }
     try {mesh_.initialize(device_.Get());}
     catch(const std::exception& ex) {meshWarning_=ex.what();}
     catch(...) {meshWarning_="Unable to initialize preview shaders";}
@@ -222,7 +233,7 @@ void GraphicsHost::drawLabels(const video::GraphicsSettings& settings,float fps)
     line(98,154,1822,156); line(98,908,1822,910); line(750,200,752,852);
     d2dContext_->FillRectangle(D2D1::RectF(98,79,106,126),mint);
     label(L"KOTOR   /   COMPLETE SAGA",130,75,795,white,typeface_.Get());
-    label(L"TEXTURE VIEWER    /    0.1.4.1",790,83,1260,mint,cap);
+    label(L"VIEW    /    Return to room",790,83,1260,mint,cap);
     auto perf=L"OUTPUT   "+std::to_wstring(width_)+L" x "+std::to_wstring(height_);
     if(settings.fpsOverlay)perf+=L"    /    "+std::to_wstring(static_cast<int>(std::lround(fps)))+L" FPS";
     label(perf,1340,83,1820,muted,cap);
@@ -292,7 +303,18 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         createSizeDependentResources(output,!(output==outputRequest_));
     }
     ensureSceneTarget(menu.settings());
-    if(probe_ || menu.visible())drawScene(elapsedSeconds);
+    if(roomView_ && !menu.visible()) {
+        try {
+            roomRenderer_.draw(context_.Get(),sceneRtv_.Get(),sceneWidth_,sceneHeight_,
+                               walker_.eye(),walker_.yaw(),walker_.pitch(),static_cast<float>(elapsedSeconds));
+        } catch(const std::exception& e) {
+            context_->ClearState();
+            roomFailure_=e.what();
+            outputLog_+=" Room draw failed: "+roomFailure_;
+            roomView_=false;
+            drawPreview(elapsedSeconds);
+        }
+    } else if(probe_ || menu.visible())drawScene(elapsedSeconds);
     else drawPreview(elapsedSeconds);
     const auto& settings=menu.settings();
     d2dContext_->SetTarget(d2dTarget_.Get());
@@ -303,15 +325,85 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     d2dContext_->SetTransform(D2D1::Matrix3x2F::Scale(
         static_cast<float>(width_)/1920.0f,static_cast<float>(height_)/1080.0f));
-    if(!probe_ && !menu.visible())drawLabels(settings,fps);
-    else drawDiagnostics(menu,fps);
+    if(roomView_ && !menu.visible())drawRoomHud(settings,fps);
+    else if(!probe_ && !menu.visible()) {
+        drawLabels(settings,fps);
+        if(!roomFailure_.empty())label(L"CP1F   "+wide(roomFailure_),770,865,1800,amberBrush_.Get(),caption_.Get());
+    } else drawDiagnostics(menu,fps);
     check(d2dContext_->EndDraw(),"Backbuffer EndDraw");
     check(swapChain_->Present(settings.vsync?1:0,0),"DXGI Present");
+}
+void GraphicsHost::note(const std::string& message,int seconds) {
+    roomNote_=message;
+    noteUntil_=std::chrono::steady_clock::now()+std::chrono::seconds(seconds);
+}
+void GraphicsHost::setRoom(const saga::Room& room,const std::string& title) {
+    saga::RoomWalker next;
+    next.reset(room.walk);
+    roomReady_=false;
+    roomView_=false;
+    roomRenderer_.upload(device_.Get(),room);
+    walker_=std::move(next);
+    roomTitle_=title;
+    roomFailure_.clear();
+    roomNote_.clear();
+    roomView_=roomReady_=true;
+    probe_=false;
+    help_=false;
+    intro_=true;
+    introUntil_=std::chrono::steady_clock::now()+std::chrono::seconds(9);
+}
+void GraphicsHost::showDeck() {
+    auto room=saga::makeDeck();
+    setRoom(room,room.name+"    /    Original room");
+}
+void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps) {
+    const auto now=std::chrono::steady_clock::now();
+    const bool intro=intro_ && now<introUntil_;
+    auto panel=[&](float x,float y,float right,float bottom) {
+        darkBrush_->SetOpacity(.88f);
+        d2dContext_->FillRectangle(D2D1::RectF(x,y,right,bottom),darkBrush_.Get());
+        darkBrush_->SetOpacity(1);
+        d2dContext_->FillRectangle(D2D1::RectF(x,y,x+5,bottom),greenBrush_.Get());
+    };
+    auto cap=caption_.Get();
+    if(help_ || intro) {
+        panel(98,65,950,134);
+        label(L"CP1F    /    "+wide(roomTitle_),123,81,938,whiteBrush_.Get(),cap);
+    }
+    if(settings.fpsOverlay) {
+        panel(1615,65,1818,134);
+        label(std::to_wstring(static_cast<int>(std::lround(fps)))+L" FPS",1653,81,1810,greenBrush_.Get(),cap);
+    }
+    if(help_) {
+        panel(98,190,909,824);
+        text(L"Room controls",130,219,true);
+        const wchar_t* lines[]={
+            L"Left stick   /   Move       Right stick   /   Look",
+            L"RT   /   Sprint       X   /   Reset position",
+            L"LB   /   Load KOTOR I       RB   /   Load KOTOR II",
+            L"A   /   Rescan selected game folder",
+            L"D-pad   /   Previous or next room   /   Up or down 25",
+            L"B   /   Return to observation deck",
+            L"View   /   Texture viewer       Menu   /   Graphics",
+            L"Y   /   Close controls"
+        };
+        float y=295;
+        for(const auto& line:lines){label(line,130,y,893,whiteBrush_.Get(),cap);y+=62;}
+    }
+    if(now<noteUntil_ && !roomNote_.empty()) {
+        panel(98,918,1820,1007);
+        label(wide(roomNote_.substr(0,106)),126,943,1805,amberBrush_.Get(),cap);
+    } else if(intro && !help_) {
+        panel(98,923,1475,1002);
+        label(L"LS   Move       RS   Look       RT   Sprint       X   Reset       Y   Controls       LB / RB   Load KOTOR I / II",
+              123,943,1466,whiteBrush_.Get(),cap);
+    }
 }
 void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
     const auto& settings=menu.settings();
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / CP1E 0.1.4.1    -    GRAPHICS TEST",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1F 0.1.5.0    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);

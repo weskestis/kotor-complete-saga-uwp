@@ -2,6 +2,9 @@
 #pragma once
 #include <d2d1_1.h>
 #include "MeshPreview.hpp"
+#include "RoomRenderer.hpp"
+#include "../../src/RoomWalk.hpp"
+#include <chrono>
 #include "../../src/Presentation.hpp"
 #include "../../src/TextureLibrary.hpp"
 #include <d3d11_1.h>
@@ -13,7 +16,7 @@
 #include "../../src/GraphicsMenu.hpp"
 
 namespace kotor::xbox {
-// CP1E resource viewer with the CP1D graphics probe retained for comparison.
+// CP1F walks in the same scene target as the original resource viewer.
 class GraphicsHost final {
 public:
     void initialize(IUnknown* coreWindow);
@@ -21,6 +24,16 @@ public:
     std::string takeOutputLog() {std::string result; result.swap(outputLog_);return result;}
     void draw(const video::GraphicsMenu& menu, float fps, double elapsedSeconds);
     void trim();
+    bool walking() const noexcept { return roomView_; }
+    void setRoom(const saga::Room& room,const std::string& title);
+    void showDeck();
+    void toggleView() { if(roomReady_){ roomView_=!roomView_; probe_=false; } }
+    void toggleHelp() { help_=!help_; intro_=false; }
+    void note(const std::string& msg,int seconds=6);
+    void restartWalk() { walker_.restart(); note("Back at the entrance",2); }
+    void move(float dt,float x,float y,float lookX,float lookY,bool sprint) {
+        walker_.step(dt,x,y,lookX,lookY,sprint);
+    }
     void loading(unsigned game) { loading_=true; currentGame_=game; }
     void failed(const std::string& reason);
     std::string setPreview(saga::Preview preview);
@@ -38,6 +51,12 @@ private:
     std::string outputLog_;
     void ensureSceneTarget(const video::GraphicsSettings& settings);
     void drawScene(double elapsedSeconds);
+    void drawRoomHud(const video::GraphicsSettings& settings,float fps);
+    RoomRenderer roomRenderer_;
+    saga::RoomWalker walker_;
+    bool roomReady_{false},roomView_{false},help_{false},intro_{true};
+    std::string roomTitle_, roomNote_, roomFailure_;
+    std::chrono::steady_clock::time_point noteUntil_{},introUntil_{};
     void drawPreview(double seconds);
     void drawDiagnostics(const video::GraphicsMenu& menu,float fps);
     void drawLabels(const video::GraphicsSettings& settings,float fps);

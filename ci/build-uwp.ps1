@@ -1,4 +1,4 @@
-# Build the independent Xbox UWP CP1E texture viewer and create a development-signed APPX.
+# Build the independent Xbox UWP CP1F room explorer and create a development-signed APPX.
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SECURITY: no private key / PFX ever leaves this short-lived runner.
 [CmdletBinding()]
@@ -36,7 +36,7 @@ try {
         $available = Get-ChildItem (Join-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include") -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
         throw "Required Windows SDK $sdkVersion missing. Available: $($available -join ', ')"
     }
-    Write-Host "CP1E build: $Configuration / $Platform; Windows SDK $sdkVersion; MSBuild $msbuild"
+    Write-Host "CP1F build: $Configuration / $Platform; Windows SDK $sdkVersion; MSBuild $msbuild"
 
     $sign = 'false'
     if (-not $Unsigned) {
@@ -65,7 +65,7 @@ try {
 
     & (Join-Path $PSScriptRoot 'verify-package.ps1') -PackageDir $PackageDir -Signed:(-not $Unsigned)
     if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw 'Package verifier failed.' }
-    Write-Host 'CP1E Windows build and package verification completed.'
+    Write-Host 'CP1F Windows build and package verification completed.'
 }
 finally {
     if ($cert) {

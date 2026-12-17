@@ -1,4 +1,4 @@
-name: KOTOR Saga CP1E / Xbox UWP x64 package
+name: KOTOR Saga CP1F / Xbox UWP x64 package
 on:
   workflow_dispatch:
   push:
@@ -7,6 +7,7 @@ on:
       - 'src/**'
       - 'ci/**'
       - 'tests/make_texture_fixture.py'
+      - 'tests/RoomSmoke.cpp'
       - '.github/workflows/uwp-x64.yml'
   pull_request:
     paths:
@@ -14,6 +15,7 @@ on:
       - 'src/**'
       - 'ci/**'
       - 'tests/make_texture_fixture.py'
+      - 'tests/RoomSmoke.cpp'
       - '.github/workflows/uwp-x64.yml'
 permissions:
   contents: read
@@ -33,15 +35,26 @@ jobs:
       - name: Compile, sign, and verify UWP x64 package
         shell: pwsh
         run: ./ci/build-uwp.ps1 -Configuration Release -Platform x64
+      - name: Render three room views with packaged shaders and walk forward
+        shell: pwsh
+        run: ./ci/room-smoke.ps1
+      - name: Save rendered room views
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KotorSaga-CP1F-Views
+          path: smoke-output/*.png
+          if-no-files-found: warn
+          retention-days: 14
       - name: Generate optional three-texture Device Portal test pack
-        run: python tests/make_texture_fixture.py appx-output/CP1E_Test.erf
+        run: python tests/make_texture_fixture.py appx-output/CP1F_Test.erf
       - name: Save development MSIX, x64 dependency, test pack and public certificate
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1E-Xbox-UWP-x64
+          name: KotorSaga-CP1F-Xbox-UWP-x64
           path: |
             appx-output/**/x64/Microsoft.VCLibs.x64.14.00.appx
-            appx-output/CP1E_Test.erf
+            appx-output/CP1F_Test.erf
             appx-output/**/*.msix
             appx-output/**/*.cer
             appx-output/**/PACKAGE-READ-ME.txt
@@ -51,7 +64,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1E-Windows-Build-Logs
+          name: KotorSaga-CP1F-Windows-Build-Logs
           path: |
             appx-output/**/*.binlog
             appx-output/**/build-transcript.txt
