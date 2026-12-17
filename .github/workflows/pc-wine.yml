@@ -1,40 +1,73 @@
-name: Check upstream Wine runtimes
+name: KOTOR PC compatibility runtime
 on:
   workflow_dispatch:
   push:
-    paths: [".github/workflows/pc-wine.yml"]
+    paths: [".github/workflows/pc-wine.yml", "ci/prepare-wine.py", "ci/prepare-k1.py", "ci/build-k1.ps1", "pc/**"]
 permissions:
   contents: read
 jobs:
-  check:
+  profile:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
-      - name: Verify 32-bit graphics and input libraries
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: worleydl/Boxedwine-uwp
+          ref: 5514667573e8a9f370fbe9c542ab5c682c5f5200
+          path: runtime
+          persist-credentials: false
+          sparse-checkout: tools/opengl
+      - name: Compile 32-bit guest OpenGL and assemble the Wine profile
         run: |
           set -e
-          mkdir profiles
-          curl -fsSL --max-time 20 https://boxedwine.org/v2/27R1/filesV2.xml -o manifest.xml && head -c 2300 manifest.xml || true
-          for name in 37/TinyCore15Wine6.0 37/TinyCore15Wine9.0 37/TinyCore15Wine10.0; do
-            url="https://boxedwine.org/v2/$name.zip"
-            echo "Checking $url"
-            if curl -fsSL --max-time 100 --proto '=https' "$url" -o current.zip && unzip -tq current.zip >/dev/null; then
-              sha256sum current.zip
-              mv current.zip "profiles/${name#*/}.zip"
-              break
-            fi
-          done
           sudo dpkg --add-architecture i386
           sudo apt-get -qq update
+          sudo apt-get install -y -qq gcc-multilib libglu1-mesa-dev libgl-dev libx11-dev
+          (cd runtime/tools/opengl && bash buildgl.sh)
+          nm -D runtime/tools/opengl/libGL.so.1 |grep ' glXChooseVisual$'
           apt-get download libwine:i386
           dpkg-deb -x libwine*.deb wine
-          find wine -iname 'glu32*' -o -iname 'dinput8*'
-          find wine -iname 'glu32.dll' -o -iname 'dinput8.dll' |while read file; do cp "$file" profiles/; done
-          sha256sum profiles/*
-          curl --proto '=https' -fsSL --max-time 50 https://archive.ubuntu.com/ubuntu/pool/universe/w/wine/ |grep -E 'libwine_6.*i386.deb' | head -4 || true
+          curl -fLsS --proto '=https' --retry 2 https://github.com/danoon2/Boxedwine/releases/download/25R1.0/Boxedwine25R1Web.zip -o web.zip
+          echo 'b10e46bbe8b236d9b8088b3cf8a63d285154763c07d2fc4acb26999e10ad8f7d  web.zip' | sha256sum -c -
+          python3 ci/prepare-wine.py
+          sha256sum Wine.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: profiles
-          path: profiles/
-          retention-days: 2
+          name: PC-Wine
+          path: Wine.zip
+          retention-days: 3
+  package:
+    needs: profile
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: PC-Wine
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build original game host
+        shell: pwsh
+        run: |
+          if (Test-Path pc/integrate.py) { ./ci/build-k1.ps1 -WinePath (Resolve-Path Wine.zip).Path }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: PC-K1-compiler
+          path: appx-output/build-transcript.txt
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: success() && hashFiles('pc/integrate.py') != ''
+        with:
+          name: KOTOR1-PC-internal
           if-no-files-found: error
+          path: |
+            appx-output/*.msix
+            appx-output/*.cer
+            appx-output/*.appx
+          retention-days: 7
