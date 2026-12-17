@@ -41,6 +41,10 @@ cl.exe /nologo /std:c++17 /permissive- /EHsc /O2 /W4 /DNOMINMAX /DSAGA_USB_SMOKE
 if errorlevel 1 exit /b 1
 StorageSmoke.exe
 if errorlevel 1 exit /b 1
+cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /DNOMINMAX /I"$src" /I"$xbox" "$root\tests\MovieSmoke.cpp" "$xbox\StoryMovie.cpp" /FeMovieSmoke.exe /link d3d11.lib d2d1.lib windowscodecs.lib xaudio2.lib ole32.lib
+if errorlevel 1 exit /b 1
+MovieSmoke.exe
+if errorlevel 1 exit /b 1
 cl.exe /nologo /std:c++17 /EHsc /O2 /W4 /DNOMINMAX /I"$src" "$root\tests\RoomZipTests.cpp" "$src\RoomZip.cpp" "$src\GameFiles.cpp" /FeRoomZipTests.exe
 if errorlevel 1 exit /b 1
 RoomZipTests.exe

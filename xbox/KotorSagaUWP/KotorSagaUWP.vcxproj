@@ -48,7 +48,7 @@
       <PreprocessorDefinitions>WINAPI_FAMILY=WINAPI_FAMILY_APP;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>windowsapp.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>windowsapp.lib;windowscodecs.lib;xaudio2.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -57,6 +57,12 @@
     <ClCompile><Optimization>MaxSpeed</Optimization><FunctionLevelLinking>true</FunctionLevelLinking></ClCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="StoryMovie.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="StoryAudio.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="..\..\src\Navigation.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="..\..\src\ActorModel.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="..\..\src\StoryData.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
+    <ClCompile Include="..\..\src\StoryGame.cpp"><CompileAsWinRT>false</CompileAsWinRT></ClCompile>
     <ClCompile Include="App.cpp" />
     <ClCompile Include="UsbFiles.cpp">
       <CompileAsWinRT>false</CompileAsWinRT>
@@ -80,6 +86,13 @@
     <ClCompile Include="..\..\src\FramePacer.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="StoryMovie.hpp" />
+    <ClInclude Include="StoryAudio.hpp" />
+    <ClInclude Include="..\..\src\Navigation.hpp" />
+    <ClInclude Include="..\..\src\ActorModel.hpp" />
+    <ClInclude Include="..\..\src\StoryData.hpp" />
+    <ClInclude Include="..\..\src\StoryGame.hpp" />
+    <ClInclude Include="..\..\src\StoryHud.hpp" />
     <ClInclude Include="GraphicsHost.hpp" />
     <ClInclude Include="UsbFiles.hpp" />
     <ClInclude Include="..\..\src\GameFiles.hpp" />

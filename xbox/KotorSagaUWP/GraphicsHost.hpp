@@ -4,7 +4,10 @@
 #include "MeshPreview.hpp"
 #include "RoomRenderer.hpp"
 #include "../../src/RoomWalk.hpp"
+#include "../../src/StoryHud.hpp"
+#include <array>
 #include <chrono>
+#include <memory>
 #include "../../src/Presentation.hpp"
 #include "../../src/TextureLibrary.hpp"
 #include <d3d11_1.h>
@@ -16,7 +19,8 @@
 #include "../../src/GraphicsMenu.hpp"
 
 namespace kotor::xbox {
-// CP1F walks in the same scene target as the original resource viewer.
+class StoryMovie;
+// Rooms and story scenes share the viewer's offscreen rendering target.
 class GraphicsHost final {
 public:
     void initialize(IUnknown* coreWindow);
@@ -26,6 +30,10 @@ public:
     void trim();
     bool walking() const noexcept { return roomView_; }
     void setRoom(const saga::Room& room,const std::string& title);
+    saga::RoomWalker& walker() noexcept { return walker_; }
+    void storyFrame(const saga::StoryHud& hud,const std::vector<saga::ActorState>& actors);
+    void setMovie(const std::shared_ptr<StoryMovie>& movie) { movie_=movie; }
+    void clearStory();
     void showDeck();
     void toggleView() { if(roomReady_){ roomView_=!roomView_; probe_=false; } }
     void toggleHelp() { help_=!help_; intro_=false; }
@@ -52,9 +60,24 @@ private:
     void ensureSceneTarget(const video::GraphicsSettings& settings);
     void drawScene(double elapsedSeconds);
     void drawRoomHud(const video::GraphicsSettings& settings,float fps);
+    void drawStoryHud(const video::GraphicsSettings& settings,float fps);
+    // A fixed number of visible text slots bounds the cache even as the player
+    // cycles through a large conversation or inventory.
+    struct HudLabel {
+        std::string value;
+        float wrapWidth{},width{},height{};
+        IDWriteTextFormat* font{};
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    };
+    std::array<HudLabel,24> labels_{};
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> speech_,small_;
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> storyBrush_;
+    saga::StoryHud hud_;
+    std::shared_ptr<StoryMovie> movie_;
+    bool storyVisible_{};
     RoomRenderer roomRenderer_;
     saga::RoomWalker walker_;
-    bool roomReady_{false},roomView_{false},help_{false},intro_{true};
+    bool roomReady_{false},roomView_{false},help_{false},intro_{true},onDeck_{false};
     std::string roomTitle_, roomNote_, roomFailure_;
     std::chrono::steady_clock::time_point noteUntil_{},introUntil_{};
     void drawPreview(double seconds);

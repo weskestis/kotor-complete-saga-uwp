@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(KotorSagaCP1F LANGUAGES CXX)
+project(KotorSagaCP1G LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(kotor_graphics_settings src/GraphicsSettings.cpp src/GraphicsMenu.cpp src/FramePacer.cpp)
@@ -27,9 +27,11 @@ target_link_libraries(PresentationTests PRIVATE kotor_graphics_settings)
 add_test(NAME PresentationTests COMMAND PresentationTests)
 
 add_library(kotor_rooms src/RoomArchives.cpp src/RoomModel.cpp src/RoomWalk.cpp
-            src/RoomLoader.cpp src/Deck.cpp)
+            src/RoomLoader.cpp src/Deck.cpp
+            src/ActorModel.cpp src/StoryData.cpp src/Navigation.cpp src/StoryGame.cpp)
 target_link_libraries(kotor_rooms PUBLIC kotor_textures)
-foreach(test RoomArchivesTests RoomModelTests RoomWalkTests RoomLoaderTests DeckTests)
+foreach(test RoomArchivesTests RoomModelTests RoomWalkTests RoomLoaderTests DeckTests
+             ActorModelTests StoryDataTests NavigationTests StoryGameTests)
   add_executable(${test} tests/${test}.cpp)
   target_link_libraries(${test} PRIVATE kotor_rooms)
   add_test(NAME ${test} COMMAND ${test})

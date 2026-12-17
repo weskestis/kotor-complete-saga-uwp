@@ -3,10 +3,10 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
          IgnorableNamespaces="uap mp">
-  <Identity Name="KotorSaga.CP1D.PlatformProbe" Publisher="CN=KotorSagaDev" Version="0.1.5.2" />
+  <Identity Name="KotorSaga.CP1D.PlatformProbe" Publisher="CN=KotorSagaDev" Version="0.1.6.0" />
   <mp:PhoneIdentity PhoneProductId="36ea8c61-f6ee-4d02-a130-14e0fabd56ce" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
-    <DisplayName>KOTOR Saga CP1F Room Explorer</DisplayName>
+    <DisplayName>KOTOR Saga CP1G</DisplayName>
     <PublisherDisplayName>KOTOR Saga Developers</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
@@ -16,8 +16,8 @@
   <Resources><Resource Language="en-US" /></Resources>
   <Applications>
     <Application Id="App" Executable="$targetnametoken$.exe" EntryPoint="KotorSaga.CP1D.PlatformProbe">
-      <uap:VisualElements DisplayName="KOTOR Saga CP1F"
-          Description="Walk through the Meridian deck or explore a room from internal or USB storage"
+      <uap:VisualElements DisplayName="KOTOR Saga CP1G"
+          Description="Play the KOTOR I opening chapter with your PC data or explore imported rooms"
           BackgroundColor="#001008"
           Square150x150Logo="Assets\Square150x150Logo.png"
           Square44x44Logo="Assets\Square44x44Logo.png">
@@ -37,6 +37,10 @@
               <uap:FileType>.key</uap:FileType>
               <uap:FileType>.erf</uap:FileType>
               <uap:FileType>.tpc</uap:FileType>
+              <uap:FileType>.kmv</uap:FileType>
+              <uap:FileType>.k1s</uap:FileType>
+              <uap:FileType>.k1a</uap:FileType>
+              <uap:FileType>.kact</uap:FileType>
               <uap:FileType>.tga</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>

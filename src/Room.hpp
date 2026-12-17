@@ -3,6 +3,7 @@
 #include "TextureDecoder.hpp"
 #include <cstdint>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -17,10 +18,27 @@ struct RoomVertex {
     std::uint32_t color{0xffffff}; // 0xRRGGBB
     float material{};
 };
+struct ActorState {
+    bool visible{true};
+    Vec3 offset{};
+    float turn{}; // Additional clockwise yaw in radians.
+    float flash{}; // Hit feedback [0,1], firing feedback [-1,0].
+};
+struct ActorMotion {
+    // Each sample contains two RGBA16_SNORM texels per vertex. XYZ is
+    // displacement in units of 4 m, then a unit normal in model space.
+    std::uint32_t frames{};
+    float duration{};
+    std::vector<std::int16_t> samples;
+};
 struct RoomPart {
     std::string texture;
     std::vector<RoomVertex> vertices;
     std::vector<std::uint32_t> indices;
+    int actor{-1};
+    Vec3 pivot{};
+    float yaw{};
+    std::shared_ptr<const ActorMotion> motion{};
 };
 struct Room {
     std::string name;

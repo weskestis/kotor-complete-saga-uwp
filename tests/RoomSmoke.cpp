@@ -93,10 +93,11 @@ void render() {
     kotor::xbox::RoomRenderer renderer;
     renderer.initialize(device.Get());
     renderer.upload(device.Get(), room);
+    float sampleTime = 1.25f;
     auto capture = [&](saga::Vec3 eye, float yaw, float pitch, const wchar_t* name) {
         std::cout << "Eye (" << eye.x << ", " << eye.y << ", " << eye.z << ") yaw " << yaw << '\n';
         // Freeze animation so a changed frame must come from camera motion.
-        renderer.draw(context.Get(), rtv.Get(), width, height, eye, yaw, pitch, 1.25f);
+        renderer.draw(context.Get(), rtv.Get(), width, height, eye, yaw, pitch, sampleTime);
         context->CopyResource(staging.Get(), target.Get());
         Pixels image(pitchBytes * height);
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -128,6 +129,62 @@ void render() {
         throw std::runtime_error("Moving the camera produced no meaningful image change");
     capture({0,-8,1.62f}, 3.14159265f, 0, L"rear.png");
     capture({4.5f,-2,1.62f}, -0.8f, 0, L"hologram.png");
+    // An asset-free scene tests the packaged actor shader, including a
+    // nonzero base vertex. Move the triangle with a two-frame motion buffer,
+    // then verify visibility, translation and damage feedback independently.
+    saga::Room stage;
+    saga::RoomPart panel;
+    panel.vertices={
+        {{-4,4,-3},{0,-1,0},0,0,0x001044u},
+        {{ 4,4,-3},{0,-1,0},0,0,0x102099u},
+        {{ 0,4, 3},{0,-1,0},0,0,0x996633u}
+    };
+    panel.indices={0,1,2};
+    stage.parts.push_back(panel);
+    auto loop=std::make_shared<saga::ActorMotion>();
+    loop->duration=2.f;
+    loop->frames=2;
+    for(int i=0;i<6;++i) {
+        const auto x=static_cast<std::int16_t>(i<3?0:8192); // 1 m displacement at t=1
+        loop->samples.insert(loop->samples.end(),{x,0,0,0,0,-32767,0,0});
+    }
+    saga::RoomPart actor;
+    actor.actor=0;actor.pivot={0,2,0};actor.motion=loop;
+    actor.vertices={
+        {{-.35f,2,-.35f},{0,-1,0},0,0,0x00ff00u},
+        {{ .35f,2,-.35f},{0,-1,0},0,0,0x00ff00u},
+        {{0,2,.35f},{0,-1,0},0,0,0x00ff00u}
+    };
+    actor.indices={0,1,2};
+    stage.parts.push_back(actor);
+    renderer.upload(device.Get(),stage);
+    auto center=[&](float time,saga::ActorState state) {
+        sampleTime=time;
+        renderer.setActors({state});
+        const auto px=capture({0,0,0},0,0,nullptr);
+        const auto pos=(height/2*width+width/2)*4;
+        return std::array<int,3>{px[pos+2],px[pos+1],px[pos]};
+    };
+    saga::ActorState off;off.visible=false;
+    saga::ActorState hit;hit.flash=1.f;
+    saga::ActorState shifted;shifted.offset.x=-1.f;
+    const auto original=center(0.f,{}),empty=center(0.f,off);
+    if(original[1]<180 || original[0]>10 || original==empty ||
+       center(1.f,{})!=empty || center(1.f,shifted)!=original ||
+       center(0.f,hit)[0]<140 || center(2.f,{})!=original)
+        throw std::runtime_error("D3D11 actor animation or visibility check failed");
+    std::cout << "D3D11 WARP actor motion, translation, hit feedback and visibility passed\n";
+    // A half-transparent decal must darken the wall behind the character
+    // without appearing on top of the character or writing opaque black.
+    auto decal=panel;
+    decal.texture="lhr_blst02";
+    for(auto& v:decal.vertices)v.position.y=3.f;
+    stage.parts.insert(stage.parts.begin()+1,decal);
+    stage.textures.emplace(decal.texture,saga::TextureImage{1,1,{0,0,0,128}});
+    renderer.upload(device.Get(),stage);
+    const auto shaded=center(0.f,off);
+    if(center(0.f,{})!=original || std::abs(shaded[2]*2-empty[2])>3 || shaded[2]<10)
+        throw std::runtime_error("D3D11 decal alpha or depth test failed");
     std::cout << "D3D11 WARP room test passed\n";
 }
 }

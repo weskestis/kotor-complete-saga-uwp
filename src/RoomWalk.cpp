@@ -222,11 +222,12 @@ struct RoomWalker::Mesh {
 
     // Project the player's horizontal disc out of its deepest contact.
     // Retain the tangential component so diagonal movement slides along walls.
-    bool contact(Vec3& p) const {
-        double nearest=double(radius)*radius;
+    bool contact(Vec3& p,float margin=0) const {
+        const auto extent=radius+margin;
+        double nearest=double(extent)*extent;
         Vec3 correction{};
         bool blocked=false;
-        query(around(p,radius),[&](const Face& f) {
+        query(around(p,extent),[&](const Face& f) {
             for(auto i=f.firstWall;i<f.endWall;++i) {
                 const auto& edge=walls[i];
                 const auto ab=delta(edge.b,edge.a);
@@ -238,7 +239,7 @@ struct RoomWalker::Mesh {
                 const double dist2=dot(diff,diff);
                 if(dist2>=nearest)continue;
                 blocked=true;nearest=dist2;
-                const float factor=float((radius+0.0001)/std::sqrt(std::max(1e-15,dist2))-1.0);
+                const float factor=float((extent+0.0001)/std::sqrt(std::max(1e-15,dist2))-1.0);
                 correction={diff.x*factor,diff.y*factor,0};
             }
         });
@@ -319,6 +320,62 @@ void RoomWalker::restart() noexcept {
     feet_=mesh_?mesh_->spawn:Vec3{};
     yaw_=mesh_?mesh_->spawnYaw:0.f;
     pitch_=0;
+}
+bool RoomWalker::settle(Vec3& point,float margin,bool slide) const noexcept {
+    if(!mesh_ || !valid(point))return false;
+    auto p=point;
+    for(int attempt=0;attempt<(slide?6:1);++attempt) {
+        if(!mesh_->ground(p))return false;
+        if(!mesh_->contact(p,margin)) {point=p;return true;}
+    }
+    return false;
+}
+bool RoomWalker::place(Vec3 feet,float yaw,float pitch) noexcept {
+    if(!std::isfinite(yaw) || !std::isfinite(pitch) || !settle(feet,0,false))return false;
+    feet_=feet;
+    yaw_=std::remainder(yaw,6.28318530718f);
+    pitch_=std::clamp(pitch,-1.35f,1.35f);
+    return true;
+}
+// Project an off-floor target onto nearby perimeter segments, then move a
+// player radius inward. Wall edges follow counterclockwise face winding.
+Vec3 RoomWalker::approach(Vec3 target,Vec3 seed) const noexcept {
+    auto metric=[&](Vec3 p) {
+        const auto d=delta(p,target);
+        return dot(d,d)+double(d.z)*d.z;
+    };
+    auto best=seed;
+    auto distance=metric(seed);
+    mesh_->query(around(seed,1.f),[&](const Face& f) {
+        for(auto i=f.firstWall;i<f.endWall;++i) {
+            const auto& edge=mesh_->walls[i];
+            const auto d=delta(edge.b,edge.a);
+            const auto length2=dot(d,d);
+            if(length2<=0)continue;
+            const auto offset=(radius+.0001)/std::sqrt(length2);
+            auto p=mix(edge.a,edge.b,std::clamp(dot(delta(target,edge.a),d)/length2,0.,1.));
+            p.x-=float(d.y*offset);p.y+=float(d.x*offset);
+            if(!settle(p,0,true) || metric(p)>=distance || !trace(seed,p))continue;
+            best=p;distance=metric(p);
+        }
+    });
+    return best;
+}
+// Check navigation links against the exact same floor, step and wall index as
+// player movement. The extra six millimetres between samples cover a chord
+// 10 cm long grazing a wall corner. Endpoints may be existing player positions.
+bool RoomWalker::trace(Vec3 from,Vec3 to) const noexcept {
+    const auto d=delta(to,from);
+    const int count=std::max(1,int(std::ceil(std::sqrt(dot(d,d))*10)));
+    auto p=from;
+    for(int i=1;i<=count;++i) {
+        const auto next=mix(from,to,double(i)/count);
+        p.x=next.x;p.y=next.y;
+        if(!settle(p,i<count ? .006f : 0.f,false))return false;
+        // Retain waypoints on ramps instead of cutting through the floor.
+        if(std::abs(next.z-p.z)>.10f && i<count && count>12)return false;
+    }
+    return std::abs(to.z-p.z)<.01f;
 }
 void RoomWalker::step(float seconds,float strafe,float forward,float lookX,float lookY,bool sprint) {
     if(!mesh_ || !(seconds>0) || !std::isfinite(seconds))return;

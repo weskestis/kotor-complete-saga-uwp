@@ -15,6 +15,14 @@ namespace {
 using Microsoft::WRL::ComPtr;
 using saga::RoomVertex;
 
+struct ActorData {
+    DirectX::XMFLOAT4 pivotTurn; // world pivot + turn from uploaded facing
+    DirectX::XMFLOAT4 offsetYaw; // translation + initial facing
+    DirectX::XMFLOAT4 feedback;  // intensity of damaging or firing flash
+    DirectX::XMFLOAT4 clip;      // first vertex, vertex count, sample index, frames
+};
+static_assert(sizeof(ActorData)==64,"Match Actor in RoomVS");
+
 struct CameraData {
     DirectX::XMFLOAT4X4 viewProj;
     DirectX::XMFLOAT4 eyeTime;
@@ -57,6 +65,18 @@ ComPtr<ID3D11Buffer> geometryBuffer(ID3D11Device* device, const std::vector<T>& 
     ComPtr<ID3D11Buffer> buffer;
     check(device->CreateBuffer(&desc, &initial, buffer.GetAddressOf()), "Room geometry");
     return buffer;
+}
+
+ComPtr<ID3D11ShaderResourceView> uploadMotion(ID3D11Device* device,const saga::ActorMotion& motion) {
+    // Consecutive pairs of signed RGBA16 texels encode displacement and normal.
+    auto resource=geometryBuffer(device,motion.samples,D3D11_BIND_SHADER_RESOURCE);
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+    desc.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+    desc.Format=DXGI_FORMAT_R16G16B16A16_SNORM;
+    desc.Buffer.NumElements=static_cast<UINT>(motion.samples.size()/4);
+    ComPtr<ID3D11ShaderResourceView> view;
+    check(device->CreateShaderResourceView(resource.Get(),&desc,view.GetAddressOf()),"Actor motion view");
+    return view;
 }
 
 ComPtr<ID3D11ShaderResourceView> uploadTexture(ID3D11Device* device, ID3D11DeviceContext* context,
@@ -110,6 +130,9 @@ void RoomRenderer::initialize(ID3D11Device* device) {
     for (auto& camera : camera_)
         check(device->CreateBuffer(&cb, nullptr, camera.ReleaseAndGetAddressOf()), "Room camera");
 
+    cb.ByteWidth = sizeof(ActorData);
+    check(device->CreateBuffer(&cb, nullptr, actorData_.ReleaseAndGetAddressOf()), "Actor transforms");
+
     D3D11_SAMPLER_DESC sampler{};
     sampler.Filter = D3D11_FILTER_ANISOTROPIC;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
@@ -129,10 +152,24 @@ void RoomRenderer::initialize(ID3D11Device* device) {
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     ds.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
     check(device->CreateDepthStencilState(&ds, depthState_.ReleaseAndGetAddressOf()), "Room depth state");
+    ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    check(device->CreateDepthStencilState(&ds, decalDepth_.ReleaseAndGetAddressOf()), "Decal depth state");
+    D3D11_BLEND_DESC blend{};
+    auto& rt = blend.RenderTarget[0];
+    rt.BlendEnable = TRUE;
+    rt.SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    rt.DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+    rt.BlendOp = rt.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    rt.SrcBlendAlpha = D3D11_BLEND_ZERO;
+    rt.DestBlendAlpha = D3D11_BLEND_ONE;
+    rt.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    check(device->CreateBlendState(&blend, decalBlend_.ReleaseAndGetAddressOf()), "Decal blend state");
 }
 
 void RoomRenderer::reset() {
     batches_.clear();
+    decals_.clear();
+    actors_.clear();
     vertices_.Reset();
     indices_.Reset();
     depth_.Reset();
@@ -168,14 +205,27 @@ void RoomRenderer::upload(ID3D11Device* device, const saga::Room& room) {
     indices.reserve(indexCount);
     std::unordered_map<std::string, ComPtr<ID3D11ShaderResourceView>> textures;
     std::vector<Batch> batches;
+    std::unordered_map<const saga::ActorMotion*,ComPtr<ID3D11ShaderResourceView>> motions;
+    std::size_t motionBudget = 64u * 1024 * 1024 / sizeof(std::int16_t);
     for (const auto& part : room.parts) {
         if (part.indices.empty()) continue;
         const auto base = static_cast<std::uint32_t>(vertices.size());
         const auto first = static_cast<UINT>(indices.size());
+        // Endar Spire blast marks and cutouts use straight alpha. Other
+        // surfaces (including reflective floor panels) use alpha as data.
+        const bool decal = !room.builtin && part.actor < 0 &&
+            (part.texture == "lhr_blst02" || part.texture == "lhr_blst03" ||
+             part.texture == "lhr_panl03" || part.texture == "lhr_sithfighter1");
         for (auto v : part.vertices) {
             // Little-endian input layout expects bytes R,G,B,A.
             const auto rgb = v.color;
             v.color = 0xff000000u | ((rgb & 255u) << 16) | (rgb & 0xff00u) | ((rgb >> 16) & 255u);
+            if (decal) v.material = 1.0f;
+            if (part.actor >= 0) {
+                v.material = 10.0f;
+                if (part.texture == "w_lsabrered01") v.material = 12.0f;
+                if (part.texture == "w_lsabreblue01") v.material = 13.0f;
+            }
             vertices.push_back(v);
         }
         for (auto index : part.indices) indices.push_back(base + index);
@@ -185,8 +235,44 @@ void RoomRenderer::upload(ID3D11Device* device, const saga::Room& room) {
             const auto found = room.textures.find(part.texture);
             if (found != room.textures.end()) view = uploadTexture(device, context.Get(), found->second);
         }
-        if (batches.empty() || batches.back().texture.Get() != view.Get())
-            batches.push_back({view, first, 0});
+        if (decal) {
+            if (view) {
+                Batch batch;
+                batch.texture = view;
+                batch.first = first;
+                batch.count = static_cast<UINT>(part.indices.size());
+                decals_.push_back(std::move(batch));
+            }
+            continue;
+        }
+        if (part.actor >= 0 || batches.empty() || batches.back().actor >= 0 ||
+            batches.back().texture.Get() != view.Get() ||
+            batches.back().first + batches.back().count != first) {
+            Batch batch;
+            batch.texture = view;
+            batch.first = first;
+            batch.actor = part.actor;
+            batch.pivot = part.pivot;
+            batch.yaw = part.yaw;
+            if (part.actor >= 0 && part.motion) {
+                const auto& m = *part.motion;
+                if (m.frames < 2 || m.frames > 120 || !(m.duration >= .1f && m.duration <= 120) ||
+                    m.samples.size() != part.vertices.size() * 8 * m.frames)
+                    throw std::runtime_error("Invalid actor motion");
+                auto& shared = motions[&m];
+                if (!shared) {
+                    if (m.samples.size() > motionBudget) throw std::runtime_error("Actor motion too large");
+                    motionBudget -= m.samples.size();
+                    shared = uploadMotion(device, m);
+                }
+                batch.motion = shared;
+                batch.base = base;
+                batch.vertices = static_cast<UINT>(part.vertices.size());
+                batch.frames = m.frames;
+                batch.duration = m.duration;
+            }
+            batches.push_back(std::move(batch));
+        }
         batches.back().count += static_cast<UINT>(part.indices.size());
     }
     auto vb = geometryBuffer(device, vertices, D3D11_BIND_VERTEX_BUFFER);
@@ -257,12 +343,43 @@ void RoomRenderer::draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* ta
     context->VSSetShader(vs_.Get(), nullptr, 0);
     context->PSSetShader(ps_.Get(), nullptr, 0);
     context->PSSetSamplers(0, 1, sampler_.GetAddressOf());
+    context->VSSetConstantBuffers(1, 1, actorData_.GetAddressOf());
     for (const auto& batch : batches_) {
+        if (batch.actor >= 0) {
+            const auto id = static_cast<std::size_t>(batch.actor);
+            const auto state = id < actors_.size() ? actors_[id] : saga::ActorState{};
+            if (!state.visible) continue;
+            ActorData data{};
+            const auto p = batch.pivot, d = state.offset;
+            data.pivotTurn = XMFLOAT4(p.x,p.y,p.z,state.turn);
+            data.offsetYaw = XMFLOAT4(d.x,d.y,d.z,batch.yaw);
+            data.feedback = XMFLOAT4(state.flash,0.f,0.f,0.f);
+            if (batch.motion) {
+                // Keep all pieces on a character synchronized while offsetting
+                // identical nearby characters by a stable fraction of the cycle.
+                const auto cycles = seconds / batch.duration + static_cast<float>(id)*.381966f;
+                const auto frames = static_cast<float>(batch.frames);
+                data.clip = XMFLOAT4(static_cast<float>(batch.base),static_cast<float>(batch.vertices),
+                                       (cycles-std::floor(cycles))*frames,frames);
+            }
+            context->UpdateSubresource(actorData_.Get(), 0, nullptr, &data, 0, 0);
+            context->VSSetShaderResources(0, 1, batch.motion.GetAddressOf());
+        }
         auto& buffer = camera_[batch.texture ? 1 : 0];
         context->VSSetConstantBuffers(0, 1, buffer.GetAddressOf());
         context->PSSetConstantBuffers(0, 1, buffer.GetAddressOf());
         context->PSSetShaderResources(0, 1, batch.texture.GetAddressOf());
         context->DrawIndexed(batch.count, batch.first, 0);
+    }
+    if (!decals_.empty()) {
+        context->OMSetDepthStencilState(decalDepth_.Get(), 0);
+        context->OMSetBlendState(decalBlend_.Get(), nullptr, 0xffffffffu);
+        context->VSSetConstantBuffers(0, 1, camera_[1].GetAddressOf());
+        context->PSSetConstantBuffers(0, 1, camera_[1].GetAddressOf());
+        for (const auto& decal : decals_) {
+            context->PSSetShaderResources(0, 1, decal.texture.GetAddressOf());
+            context->DrawIndexed(decal.count, decal.first, 0);
+        }
     }
     context->ClearState(); // Unbind all surfaces before Direct2D composites the scene.
 }

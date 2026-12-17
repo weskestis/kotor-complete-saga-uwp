@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "GraphicsHost.hpp"
+#include "StoryMovie.hpp"
 #include "../../src/Deck.hpp"
 #include <d2d1helper.h>
 #include <cmath>
@@ -16,6 +17,14 @@ namespace {
         if (FAILED(hr)) throw std::runtime_error(std::string(location)+" failed, HRESULT "+std::to_string(static_cast<uint32_t>(hr)));
     }
     std::wstring wide(const std::string& s) {return std::wstring(s.begin(),s.end());}
+    std::wstring fromUtf8(const std::string& s) {
+        if(s.empty())return {};
+        const int bytes=static_cast<int>((std::min)(s.size(),std::size_t{16384}));
+        std::wstring result(static_cast<std::size_t>(bytes),L'\0');
+        const int chars=MultiByteToWideChar(CP_UTF8,0,s.data(),bytes,result.data(),bytes);
+        result.resize(static_cast<std::size_t>(chars));
+        return result;
+    }
 }
 void GraphicsHost::initialize(IUnknown* coreWindow) {
     constexpr D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
@@ -58,6 +67,10 @@ void GraphicsHost::initialize(IUnknown* coreWindow) {
         check((*format)->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP),"Viewer wrapping");
     };
     makeFont(27,caption_.GetAddressOf()); makeFont(59,heading_.GetAddressOf());
+    makeFont(24,small_.GetAddressOf());
+    check(dwrite_->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,32.0f,L"en-us",&speech_),"Dialogue text");
+    check(d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFFu),&storyBrush_),"Story brush");
     d2dContext_->SetDpi(96.0f,96.0f);
     createSizeDependentResources(video::fullHD,false);
     try {
@@ -303,6 +316,21 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         // retrying 4K on every frame if the device has fallen back to 1080p.
         createSizeDependentResources(output,!(output==outputRequest_));
     }
+    if(movie_ && movie_->playing() && !menu.visible()) {
+        d2dContext_->SetTarget(d2dTarget_.Get());
+        d2dContext_->BeginDraw();
+        d2dContext_->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2dContext_->Clear(D2D1::ColorF(0.f,0.f,0.f));
+        movie_->draw(d2dContext_.Get());
+        d2dContext_->SetTransform(D2D1::Matrix3x2F::Scale(
+            static_cast<float>(width_)/1920.0f,static_cast<float>(height_)/1080.0f));
+        storyBrush_->SetColor(D2D1::ColorF(0x020D18u,.72f));
+        d2dContext_->FillRectangle(D2D1::RectF(1610,965,1820,1022),storyBrush_.Get());
+        label(L"A  /  B     Skip",1644,976,1812,whiteBrush_.Get(),small_.Get());
+        check(d2dContext_->EndDraw(),"Movie EndDraw");
+        check(swapChain_->Present(menu.settings().vsync?1:0,0),"Movie DXGI Present");
+        return;
+    }
     ensureSceneTarget(menu.settings());
     if(roomView_ && !menu.visible()) {
         try {
@@ -326,10 +354,13 @@ void GraphicsHost::draw(const video::GraphicsMenu& menu,float fps,double elapsed
         1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     d2dContext_->SetTransform(D2D1::Matrix3x2F::Scale(
         static_cast<float>(width_)/1920.0f,static_cast<float>(height_)/1080.0f));
-    if(roomView_ && !menu.visible())drawRoomHud(settings,fps);
+    if(roomView_ && !menu.visible()) {
+        if(storyVisible_)drawStoryHud(settings,fps);
+        else drawRoomHud(settings,fps);
+    }
     else if(!probe_ && !menu.visible()) {
         drawLabels(settings,fps);
-        if(!roomFailure_.empty())label(L"CP1F   "+wide(roomFailure_),770,865,1800,amberBrush_.Get(),caption_.Get());
+        if(!roomFailure_.empty())label(L"CP1G   "+wide(roomFailure_),770,865,1800,amberBrush_.Get(),caption_.Get());
     } else drawDiagnostics(menu,fps);
     check(d2dContext_->EndDraw(),"Backbuffer EndDraw");
     check(swapChain_->Present(settings.vsync?1:0,0),"DXGI Present");
@@ -341,9 +372,11 @@ void GraphicsHost::note(const std::string& message,int seconds) {
 void GraphicsHost::setRoom(const saga::Room& room,const std::string& title) {
     saga::RoomWalker next;
     next.reset(room.walk,room.startingFaces);
+    clearStory();
     roomReady_=false;
     roomView_=false;
     roomRenderer_.upload(device_.Get(),room);
+    onDeck_=room.builtin;
     walker_=std::move(next);
     roomTitle_=title;
     roomFailure_.clear();
@@ -356,7 +389,212 @@ void GraphicsHost::setRoom(const saga::Room& room,const std::string& title) {
 }
 void GraphicsHost::showDeck() {
     auto room=saga::makeDeck();
-    setRoom(room,room.name+"    /    Original room");
+    setRoom(room,room.name);
+}
+void GraphicsHost::storyFrame(const saga::StoryHud& hud,const std::vector<saga::ActorState>& actors) {
+    hud_=hud;
+    roomRenderer_.setActors(actors);
+    storyVisible_=true;
+}
+void GraphicsHost::clearStory() {
+    storyVisible_=false;
+    hud_={};
+    labels_={};
+    movie_.reset();
+    roomRenderer_.setActors({});
+}
+void GraphicsHost::drawStoryHud(const video::GraphicsSettings& settings,float fps) {
+    // 1920 x 1080 design units, drawn at display resolution after scene scaling.
+    // Keep the play area inside a five percent TV-safe margin on each edge.
+    using Color=UINT32;
+    constexpr Color navy=0x041424,ink=0x02101E,edge=0x28647F,blue=0x184C68;
+    constexpr Color ice=0xEAF9FF,aqua=0x79E6FF,gold=0xFFD486,red=0xFF8876;
+    const auto& h=hud_;
+    auto dc=d2dContext_.Get();
+    auto brush=[&](Color color,float opacity=1.0f) {
+        storyBrush_->SetColor(D2D1::ColorF(color,opacity));
+        return storyBrush_.Get();
+    };
+    auto rect=[&](float l,float t,float r,float b,Color c,float opacity=1.0f) {
+        dc->FillRectangle(D2D1::RectF(l,t,r,b),brush(c,opacity));
+    };
+    auto line=[&](float x,float y,float u,float v,Color c,float weight=2.0f) {
+        dc->DrawLine(D2D1::Point2F(x,y),D2D1::Point2F(u,v),brush(c),weight);
+    };
+    auto plate=[&](float l,float t,float r,float b,Color accent) {
+        const auto shape=D2D1::RoundedRect(D2D1::RectF(l,t,r,b),8,8);
+        dc->FillRoundedRectangle(shape,brush(navy,.93f));
+        dc->DrawRoundedRectangle(shape,brush(edge),1.5f);
+        rect(l+15,t-1,l+78,t+2,accent);
+    };
+    auto meter=[&](float x,float y,float w,float height,float value,Color color) {
+        rect(x,y,x+w,y+height,blue);
+        rect(x,y,x+w*std::clamp(value,0.0f,1.0f),y+height,color);
+    };
+    // Reflow only text that changes. Use actual glyph metrics for line breaks
+    // and row heights, including UTF-8 subtitles from the PC dialogue table.
+    auto typeset=[&](std::size_t slot,const std::string& s,IDWriteTextFormat* font,float wrap=0.f)
+                 ->const HudLabel& {
+        auto& item=labels_[slot];
+        if(item.value==s && item.font==font && item.wrapWidth==wrap)return item;
+        item={};item.value=s;item.font=font;item.wrapWidth=wrap;
+        const auto w=fromUtf8(s);
+        if(w.empty())return item;
+        if(FAILED(dwrite_->CreateTextLayout(w.c_str(),static_cast<UINT32>(w.size()),font,
+            wrap>0?wrap:32000.f,32000.f,&item.layout)))return item;
+        if(wrap>0)item.layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        DWRITE_TEXT_METRICS metrics{};
+        if(SUCCEEDED(item.layout->GetMetrics(&metrics))) {
+            item.height=std::ceil(metrics.height);
+            item.width=std::ceil(metrics.width);
+        }
+        return item;
+    };
+    const float sx=static_cast<float>(width_)/1920,sy=static_cast<float>(height_)/1080;
+    auto paint=[&](const HudLabel& textRun,Color c,float l,float t,float r,float b,float align=0.f) {
+        if(!textRun.layout || textRun.width<=0 || textRun.height<=0 || l>=r || t>=b)return;
+        const float scale=(std::min)({1.0f,(r-l)/textRun.width,(b-t)/textRun.height});
+        const float x=l+(r-l-scale*textRun.width)*align,y=t+(b-t-scale*textRun.height)*.5f;
+        dc->SetTransform(D2D1::Matrix3x2F(sx*scale,0,0,sy*scale,x*sx,y*sy));
+        dc->DrawTextLayout(D2D1::Point2F(0,0),textRun.layout.Get(),brush(c));
+        dc->SetTransform(D2D1::Matrix3x2F::Scale(sx,sy));
+    };
+    auto cap=caption_.Get(),hint=small_.Get(),face=typeface_.Get();
+    const auto& controls=typeset(1,h.controls,cap);
+    const auto& feedback=typeset(2,!roomNote_.empty() && std::chrono::steady_clock::now()<noteUntil_
+        ?roomNote_:h.feedback,cap);
+    const bool modal=!h.title.empty();
+    if(modal) {
+        // Dialogue grows upwards from the bottom edge, leaving the speaker in
+        // view. Other menus use a centered panel with a dimmed background.
+        const float left=h.dialogue?100.f:226.f,right=1920-left;
+        const float bodyWidth=right-left-76;
+        const auto& body=typeset(17,h.body,speech_.Get(),bodyWidth);
+        const float bodyHeight=(std::min)(body.height,h.dialogue?208.f:270.f);
+        const int count=static_cast<int>(h.choices.size());
+        const int cursor=std::clamp(h.selected,0,(std::max)(0,count-1));
+        const float header=h.dialogue?63.f:100.f;
+        const float textBlock=bodyHeight>0?bodyHeight+20:0;
+        float height=header+textBlock+77;
+        int visible=(std::min)(5,count);
+        int first=0;
+        float rowHeight[5]{};
+        // Scroll around the cursor instead of pushing the controls off screen
+        // when several long replies wrap onto multiple lines.
+        for(;;) {
+            first=std::clamp(cursor-visible/2,0,count-visible);
+            float total=0;
+            for(int i=0;i<visible;++i) {
+                const auto& row=typeset(18+i,h.choices[first+i],cap,bodyWidth-64);
+                rowHeight[i]=std::clamp(row.height+13,51.f,93.f);
+                total+=rowHeight[i];
+            }
+            if(visible<=2 || height+total<=(h.dialogue?552.f:810.f)) {
+                height+=total;
+                break;
+            }
+            --visible;
+        }
+        const float top=h.dialogue?1022-height:540-height/2;
+        const float bottom=top+height;
+        if(!h.dialogue)rect(0,0,1920,1080,ink,.52f);
+        plate(left,top,right,bottom,gold);
+        const float x=left+38,end=right-38;
+        paint(typeset(15,h.title,h.dialogue?face:heading_.Get()),gold,x,top+4,end-180,top+header);
+        if(count>1)paint(typeset(16,std::to_string(cursor+1)+"   /   "+std::to_string(count),hint),
+                          aqua,end-164,top+4,end,top+header,1);
+        float y=top+header;
+        paint(body,ice,x,y,end,y+bodyHeight);
+        y+=textBlock;
+        for(int i=0;i<visible;++i) {
+            const float next=y+rowHeight[i];
+            const bool selected=first+i==cursor;
+            if(selected) {
+                rect(x-11,y,end+11,next-2,blue);
+                rect(x-11,y,x-6,next-2,gold);
+                const float mid=(y+next)*.5f-1;
+                line(x+14,mid-9,x+24,mid,gold,3);
+                line(x+24,mid,x+14,mid+9,gold,3);
+            } else {
+                rect(x+15,(y+next)*.5f-3,x+21,(y+next)*.5f+3,edge);
+            }
+            paint(labels_[18+i],selected?gold:ice,x+48,y+3,end,next-5);
+            y=next;
+        }
+        line(x,bottom-62,end,bottom-62,edge,1.5f);
+        paint(controls,aqua,x,bottom-59,end,bottom-5);
+        if(feedback.width>0) {
+            plate(100,57,1570,119,gold);
+            paint(feedback,gold,125,60,1545,116);
+        }
+    } else {
+        if(!h.area.empty() || !h.objective.empty()) {
+            const auto& task=typeset(4,h.objective,cap,682);
+            const float bottom=122+(std::min)(task.height,77.f);
+            plate(100,57,834,bottom,aqua);
+            paint(typeset(3,h.area,hint),aqua,126,67,808,104);
+            paint(task,ice,126,105,808,bottom-13);
+        }
+        if(h.waypoint && std::isfinite(h.bearing) && std::isfinite(h.distance)) {
+            // The pointer follows the next walkable turn. At zero bearing the
+            // tip points up, and clockwise bearings lead to the right.
+            plate(1514,57,1820,181,gold);
+            constexpr float cx=1583,cy=119;
+            dc->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy),43,43),brush(edge),3);
+            for(int i=0;i<4;++i) {
+                const float angle=1.57079633f*static_cast<float>(i),dx=std::sin(angle),dy=-std::cos(angle);
+                line(cx+37*dx,cy+37*dy,cx+46*dx,cy+46*dy,i?aqua:gold,3);
+            }
+            const float dx=std::sin(h.bearing),dy=-std::cos(h.bearing);
+            const float tx=cx+27*dx,ty=cy+27*dy;
+            line(cx-23*dx,cy-23*dy,tx,ty,gold,5);
+            for(float side:{-16.f,16.f})
+                line(tx,ty,cx+5*dx+side*dy,cy+5*dy-side*dx,gold,5);
+            const auto metres=std::lround(std::clamp(h.distance,0.f,99999.f));
+            paint(typeset(6,"ROUTE",hint),aqua,1658,72,1794,110);
+            paint(typeset(5,std::to_string(metres)+" m",face),gold,1658,108,1794,161);
+        }
+        if(!h.enemy.empty()) {
+            plate(868,57,1480,181,red);
+            paint(typeset(7,h.enemy,cap),ice,894,69,1290,105);
+            paint(typeset(8,std::to_string(h.enemyHp)+" / "+std::to_string(h.enemyMax),hint),
+                  red,1300,69,1454,105,1);
+            meter(894,112,560,10,static_cast<float>(h.enemyHp)/static_cast<float>((std::max)(1,h.enemyMax)),red);
+            paint(typeset(9,h.recovery>=1?"READY":"RECOVERING",hint),aqua,894,129,1064,172);
+            meter(1075,149,379,5,h.recovery,aqua);
+        }
+        const float y=h.controls.empty()?1022.f:948.f;
+        const float t=y-(h.companion.empty()?132.f:172.f);
+        plate(100,t,620,y,aqua);
+        paint(typeset(10,h.player,cap),ice,126,t+10,474,t+51);
+        paint(typeset(12,"LV  "+std::to_string(h.level),hint),gold,476,t+10,594,t+51,1);
+        const float hp=static_cast<float>(h.health)/static_cast<float>((std::max)(1,h.maxHealth));
+        meter(126,t+59,468,11,hp,hp<=.25f?red:aqua);
+        const auto items=std::to_string(h.health)+" / "+std::to_string(h.maxHealth)+" HP      "+
+            std::to_string(h.medpacks)+(h.medpacks==1?" Medpac      ":" Medpacs      ")+
+            std::to_string(h.grenades)+(h.grenades==1?" Grenade":" Grenades");
+        paint(typeset(13,items,hint),ice,126,t+77,594,t+119);
+        if(!h.companion.empty())
+            paint(typeset(11,h.companion,hint),aqua,126,t+119,594,y-10);
+        if(!h.prompt.empty()) {
+            plate(644,y-74,1820,y,gold);
+            paint(typeset(14,h.prompt,face),gold,670,y-70,1794,y-4,.5f);
+        }
+        if(feedback.width>0) {
+            plate(644,y-154,1820,y-90,aqua);
+            paint(feedback,ice,670,y-151,1794,y-93,.5f);
+        }
+        if(!h.controls.empty()) {
+            rect(100,964,1820,1022,ink,.9f);
+            paint(controls,aqua,124,967,1796,1019,.5f);
+        }
+    }
+    if(settings.fpsOverlay) {
+        const float y=!modal && h.waypoint?196.f:57.f;
+        rect(1646,y,1820,y+54,ink,.9f);
+        paint(typeset(0,std::to_string(static_cast<int>(std::lround(fps)))+" FPS",hint),
+              aqua,1660,y,1806,y+54,.5f);
+    }
 }
 void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps) {
     const auto now=std::chrono::steady_clock::now();
@@ -370,7 +608,7 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
     auto cap=caption_.Get();
     if(help_ || intro) {
         panel(98,65,950,134);
-        label(L"CP1F    /    "+wide(roomTitle_),123,81,938,whiteBrush_.Get(),cap);
+        label(wide(roomTitle_),123,81,938,whiteBrush_.Get(),cap);
     }
     if(settings.fpsOverlay) {
         panel(1615,65,1818,134);
@@ -382,7 +620,7 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
         const wchar_t* lines[]={
             L"Left stick   /   Move       Right stick   /   Look",
             L"RT   /   Sprint       X   /   Reset position",
-            L"LB   /   Load KOTOR I       RB   /   Load KOTOR II",
+            L"LB   /   Play KOTOR I       RB   /   Explore KOTOR II",
             L"A   /   Rescan selected game folder",
             L"D-pad   /   Starting room   /   Up or down 25",
             L"B   /   Return to observation deck",
@@ -396,9 +634,14 @@ void GraphicsHost::drawRoomHud(const video::GraphicsSettings& settings,float fps
         panel(98,918,1820,1007);
         label(wide(roomNote_.substr(0,106)),126,943,1805,amberBrush_.Get(),cap);
     } else if(intro && !help_) {
-        panel(98,923,1475,1002);
-        label(L"LS   Move       RS   Look       RT   Sprint       X   Reset       Y   Controls       LB / RB   Load KOTOR I / II",
-              123,943,1466,whiteBrush_.Get(),cap);
+        panel(98,923,1660,1002);
+        label(L"LB   Play KOTOR I",123,943,385,greenBrush_.Get(),cap);
+        label(L"RB   Explore KOTOR II       LS   Move       RS   Look       Y   Controls       Menu   Settings",
+              409,943,1645,whiteBrush_.Get(),cap);
+    } else if(onDeck_ && !help_) {
+        panel(98,932,593,1002);
+        label(L"LB   Play KOTOR I",123,948,384,greenBrush_.Get(),cap);
+        label(L"Y   Controls",398,948,576,whiteBrush_.Get(),cap);
     }
 }
 void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
@@ -411,7 +654,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
         };
         d2dContext_->Clear(D2D1::ColorF(0.025f,0.055f,0.076f));
         label(L"Settings",98,78,755,whiteBrush_.Get(),heading_.Get());
-        label(L"KOTOR    /    COMPLETE SAGA      +      CP1F  0.1.5.2",1120,106,1820,grayBrush_.Get(),cap);
+        label(L"KOTOR    /    COMPLETE SAGA      +      CP1G  0.1.6.0",1120,106,1820,grayBrush_.Get(),cap);
         panel(98,1000);
         panel(1034,1822);
         label(L"GRAPHICS",144,255,966,greenBrush_.Get(),cap);
@@ -436,7 +679,7 @@ void GraphicsHost::drawDiagnostics(const video::GraphicsMenu& menu,float fps) {
         return;
     }
     d2dContext_->FillRectangle(D2D1::RectF(45,28,1870,425),darkBrush_.Get());
-    text(L"KOTOR COMPLETE SAGA / CP1F 0.1.5.2    -    GRAPHICS TEST",90,60,true);
+    text(L"KOTOR COMPLETE SAGA / CP1G 0.1.6.0    -    GRAPHICS TEST",90,60,true);
     text(L"NATIVE DIRECT3D 11 RENDER TARGET PROBE",90,115);
     text(L"DISPLAY BACKBUFFER: " + std::to_wstring(width_) + L" x " + std::to_wstring(height_),90,173);
     text(L"REQUESTED INTERNAL: " + std::to_wstring(requestedWidth_) + L" x " + std::to_wstring(requestedHeight_),90,225);

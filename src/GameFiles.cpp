@@ -24,6 +24,7 @@ bool gameSubfolder(const fs::path& name) {
 }
 bool supportedFile(const fs::path& name) {
     const auto ext=folded(name.extension());
+    if(ext==".kact" || ext==".k1s" || ext==".k1a" || ext==".kmv")return true;
     return ext==".mdl" || ext==".mdx" || ext==".wok" || ext==".lyt" ||
            ext==".bif" || ext==".erf" || ext==".tpc" || ext==".tga" ||
            folded(name.filename())=="chitin.key";

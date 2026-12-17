@@ -2,6 +2,9 @@
 // C++/CX Windows.Universal DirectX CoreWindow entry point (no Win32/desktop process).
 #include "GraphicsHost.hpp"
 #include "UsbFiles.hpp"
+#include "StoryAudio.hpp"
+#include "StoryMovie.hpp"
+#include "../../src/StoryGame.hpp"
 #include "../../src/RoomLoader.hpp"
 #include <cmath>
 #include "../../src/FramePacer.hpp"
@@ -71,6 +74,26 @@ namespace {
         } catch(...) {} // Never permit logging to crash a running game.
         OutputDebugStringA(("KotorSaga: "+message+"\n").c_str());
     }
+    struct LoadedArea {
+        saga::RoomLoad scene;
+        std::shared_ptr<saga::StoryGame> story;
+        std::shared_ptr<xbox::StoryMovie> film;
+        xbox::StoryAudio::Bank audio;
+    };
+    LoadedArea openArea(const saga::GameFiles& files,unsigned game,int index,int direction,
+                        const std::filesystem::path& state) {
+        LoadedArea result;
+        result.scene=saga::loadRoom(files,game,index,direction);
+        if(game==1 && !direction) {
+            result.story=saga::StoryGame::prepare(files,result.scene,state);
+            if(result.story) {
+                result.audio=xbox::StoryAudio::load(files);
+                result.film=std::make_shared<xbox::StoryMovie>();
+                if(!result.film->load(files))result.film.reset();
+            }
+        }
+        return result;
+    }
     enum class ViewerAction { Probe, Mesh, SwitchGame };
     float stick(double value) {
         const float v=static_cast<float>(value);
@@ -84,7 +107,7 @@ ref class SagaView sealed : IFrameworkView {
 internal:
     SagaView():menu_(loadSettings()) {
         pacer_.setCap(menu_.settings().fpsCap);
-        diagnostic("CP1F / 0.1.5.2: game host created");
+        diagnostic("CP1G / 0.1.6.0: game host created");
     }
 public:
     virtual void Initialize(CoreApplicationView^ view) {
@@ -116,7 +139,12 @@ public:
                 }
             } catch(...) {diagnostic("Unable to prepare game folders");}
             if(!renderer_->walking())requestTexture(0,1);
-            else diagnostic("Meridian observation deck loaded");
+            else {
+                diagnostic("Meridian observation deck loaded");
+                std::error_code ec;
+                if(!menu_.settings().usb(1) && std::filesystem::is_regular_file(
+                        configPath().parent_path()/"KOTOR1"/"KOTOR1_Prologue.zip",ec))requestRoom(1,0);
+            }
         } catch(const std::exception& e) {
             diagnostic(std::string("FATAL initialize: ")+e.what());
             renderer_.reset(); closed_=true;
@@ -199,9 +227,9 @@ private:
             renderer_->note("Reading "+source+" ...",90);
             diagnostic("Room source "+source);
             roomJob_=std::async(std::launch::async,[root,game,index,amount,usb] {
-                if(!usb)return saga::loadRoom(root,game,index,amount);
+                if(!usb)return openArea(saga::localGameFiles(root/(game==1?"KOTOR1":"KOTOR2")),game,index,amount,root);
                 xbox::UsbApartment apartment;
-                return saga::loadRoom(xbox::usbGameFiles(game),game,index,amount);
+                return openArea(xbox::usbGameFiles(game),game,index,amount,root);
             });
         } catch(...) {renderer_->note("Could not start the room loader. Press A to retry.");}
     }
@@ -214,7 +242,8 @@ private:
         }
         const auto folder=std::string(roomJobUsb_?"USB / ":"Internal / ")+"KOTOR"+std::to_string(roomGame_);
         try {
-            auto data=roomJob_.get();
+            auto loaded=roomJob_.get();
+            auto& data=loaded.scene;
             roomIndex_=static_cast<int>(data.index);
             auto title=folder+"    /    "+data.room.name+"    /    "+std::to_string(data.index+1)+
                        " of "+std::to_string(data.count);
@@ -223,7 +252,16 @@ private:
                        " surfaces="+std::to_string(data.room.walk.size())+" textures="+
                        std::to_string(data.room.textures.size())+" "+data.warning);
             renderer_->setRoom(data.room,title);
-            if(data.warning.empty() && data.areaRooms>1)
+            if(loaded.story) {
+                story_=std::move(loaded.story);
+                story_->enter(renderer_->walker());
+                film_=std::move(loaded.film);
+                renderer_->setMovie(film_);
+                renderer_->storyFrame(story_->hud(),story_->actors());
+                if(!audio_.start(std::move(loaded.audio)))diagnostic("Audio unavailable. Continuing with subtitles.");
+                if(!film_)diagnostic("Movie pack unavailable. Continuing without movies.");
+                diagnostic("Prologue active");
+            } else if(data.warning.empty() && data.areaRooms>1)
                 renderer_->note("Walk through open hatches. D-pad changes start. X resets. B returns to Meridian.",8);
             else renderer_->note(data.warning);
             diagnostic("Room active: "+title);
@@ -241,12 +279,16 @@ private:
     void returnToDeck() {
         if(roomJob_.valid())return;
         try {
+            audio_.stop();
+            if(film_)film_->stop();
+            film_.reset();
+            story_.reset();
             renderer_->showDeck();
             roomIndex_=0;
         } catch(...) {diagnostic("Deck restore failed");}
     }
     void switchView() {
-        if(!renderer_ || menu_.visible() || roomJob_.valid())return;
+        if(!renderer_ || story_ || menu_.visible() || roomJob_.valid())return;
         renderer_->toggleView();
         if(!renderer_->walking() && !pending_.valid())requestTexture(0,roomGame_);
     }
@@ -330,6 +372,7 @@ private:
             pacer_.reset();
             saveSettings(menu_.settings());
         }
+        if(story_)pauseMedia(menu_.visible());
         if(wasOpen && !menu_.visible() && storageChanged_) {
             storageChanged_=false;
             if(renderer_->walking())
@@ -337,14 +380,63 @@ private:
             else if(textureUsb_!=menu_.settings().usb(game_))requestTexture(0,game_);
         }
     }
+    void pauseMedia(bool pause) {
+        if(film_)film_->pause(pause);
+        audio_.pause(pause || (film_ && film_->playing()));
+    }
+    void storyInput(float dt,const saga::StoryInput& input) {
+        try {
+            if(!renderer_->walking())throw std::runtime_error("Story view lost. Check diagnostics.");
+            if(film_ && film_->playing()) {
+                if(!input.use && !input.back)return;
+                film_->stop();
+            } else story_->tick(renderer_->walker(),dt,input);
+            if(story_->quit()){returnToDeck();return;}
+            const auto name=story_->takeMovie();
+            if(!name.empty() && film_) {
+                audio_.pause(true);
+                if(!film_->start(name))diagnostic("Skipped unavailable movie "+name);
+            }
+            const auto& hud=story_->hud();
+            if(hud.objective!=objective_){
+                objective_=hud.objective;
+                diagnostic("K1 objective "+objective_);
+            }
+            renderer_->storyFrame(hud,story_->actors());
+            pauseMedia(false);
+            audio_.update(story_->voice(),story_->combat(),story_->taris());
+            audio_.effect(story_->takeEffect());
+        }catch(const std::exception& e) {
+            diagnostic(std::string("Story: ")+e.what());returnToDeck();
+            renderer_->note("Could not continue. Check diagnostics.log and retry with LB.",12);
+        }catch(...) {
+            diagnostic("Story error");returnToDeck();
+            renderer_->note("Could not continue. Press LB to reload the last checkpoint.",12);
+        }
+    }
     void pollGamepad(float dt) {
         const auto devices=Gamepad::Gamepads;
-        if(devices->Size==0){previousButtons_=0;return;}
+        if(devices->Size==0){previousButtons_=0;if(story_)pauseMedia(true);return;}
         const auto reading=devices->GetAt(0)->GetCurrentReading();
         const unsigned current=static_cast<unsigned>(reading.Buttons);
         const unsigned pressed=current&~previousButtons_;
         previousButtons_=current;
         if(pressed&bits(GamepadButtons::Menu)){action(video::MenuAction::Menu);return;}
+        if(story_ && !menu_.visible()) {
+            pauseMedia(false);
+            const auto hit=[pressed](GamepadButtons b){return (pressed&bits(b))!=0;};
+            saga::StoryInput pad;
+            pad.x=stick(reading.LeftThumbstickX);pad.y=stick(reading.LeftThumbstickY);
+            pad.lookX=stick(reading.RightThumbstickX);pad.lookY=stick(reading.RightThumbstickY);
+            pad.sprint=reading.RightTrigger>.5;pad.guide=reading.LeftTrigger>.45;
+            pad.use=hit(GamepadButtons::A);pad.back=hit(GamepadButtons::B);
+            pad.heal=hit(GamepadButtons::X);pad.menu=hit(GamepadButtons::Y) || hit(GamepadButtons::View);
+            pad.special=hit(GamepadButtons::RightShoulder);pad.cycle=hit(GamepadButtons::LeftShoulder);
+            if(hit(GamepadButtons::DPadUp) || hit(GamepadButtons::DPadLeft))pad.change=-1;
+            if(hit(GamepadButtons::DPadDown) || hit(GamepadButtons::DPadRight))pad.change=1;
+            storyInput(dt,pad);
+            return;
+        }
         if(!menu_.visible() && (pressed&bits(GamepadButtons::View))){switchView();return;}
         if(!menu_.visible() && renderer_->walking()) {
             if(pressed&bits(GamepadButtons::Y))renderer_->toggleHelp();
@@ -374,6 +466,27 @@ private:
     }
     void onKeyDown(CoreWindow^,KeyEventArgs^ e) {
         if(!renderer_)return;
+        if(story_ && !menu_.visible()) {
+            saga::StoryInput p;
+            switch(e->VirtualKey) {
+            case VirtualKey::F1:action(video::MenuAction::Menu);return;
+            case VirtualKey::Escape:p.back=true;break;
+            case VirtualKey::Y:p.menu=true;break;
+            case VirtualKey::X:p.heal=true;break;
+            case VirtualKey::Enter:p.use=true;break;
+            case VirtualKey::Up:p.change=-1;break;
+            case VirtualKey::Down:p.change=1;break;
+            case VirtualKey::W:p.y=1;break;
+            case VirtualKey::S:p.y=-1;break;
+            case VirtualKey::A:p.x=-1;break;
+            case VirtualKey::D:p.x=1;break;
+            case VirtualKey::Left:p.lookX=-1;break;
+            case VirtualKey::Right:p.lookX=1;break;
+            case VirtualKey::Space:p.guide=true;break;
+            default:return;
+            }
+            storyInput(.07f,p);return;
+        }
         if(e->VirtualKey==VirtualKey::F2){switchView();return;}
         if(renderer_->walking() && !menu_.visible()) {
             switch(e->VirtualKey) {
@@ -418,6 +531,7 @@ private:
     void onClosed(CoreWindow^,CoreWindowEventArgs^) {closed_=true;}
     void onVisibility(CoreWindow^,VisibilityChangedEventArgs^ e) {
         visible_=e->Visible;
+        pauseMedia(!visible_ || menu_.visible());
         if(visible_ && renderer_)renderer_->recheckOutput();
     }
     void onSizeChanged(CoreWindow^,WindowSizeChangedEventArgs^ e) {
@@ -427,6 +541,7 @@ private:
     }
     void onSuspending(Platform::Object^,SuspendingEventArgs^) {
         saveSettings(menu_.settings());
+        pauseMedia(true);
         if(renderer_)renderer_->trim();
     }
     void onResuming(Platform::Object^,Platform::Object^) {
@@ -439,7 +554,11 @@ private:
     video::FramePacer pacer_;
     std::shared_ptr<saga::TextureLibrary> library_{std::make_shared<saga::TextureLibrary>()};
     std::future<saga::Preview> pending_;
-    std::future<saga::RoomLoad> roomJob_;
+    std::future<LoadedArea> roomJob_;
+    std::shared_ptr<saga::StoryGame> story_;
+    std::shared_ptr<xbox::StoryMovie> film_;
+    xbox::StoryAudio audio_;
+    std::string objective_;
     bool roomJobUsb_{false},textureUsb_{false},textureIndexed_{false},storageChanged_{false};
     unsigned roomGame_{1};
     int roomIndex_{0};

@@ -77,10 +77,20 @@ float4 main(Fragment f):SV_TARGET {
     if(dot(v,n)<0)n=-n;
     float t=eyeTime.w;
     if(flags.y<.5) {
-        float3 albedo=flags.x>.5?diffuseMap.Sample(filtered,f.uv).rgb:f.color;
+        float4 surface=flags.x>.5?diffuseMap.Sample(filtered,f.uv):float4(f.color,1);
+        float3 albedo=surface.rgb;
         float key=saturate(dot(n,normalize(float3(.34,.49,.84))));
         float3 lit=albedo*(.59+.32*key+.22*saturate(dot(n,v)));
-        return float4(lerp(lit,float3(.075,.11,.18),smoothstep(25,120,length(delta))*.65),1);
+        if(f.kind>=12) {
+            float3 edgeTint=f.kind==12?float3(1,.05,.02):float3(.04,.42,1);
+            lit=lerp(edgeTint,float3(1,1,1),smoothstep(.42,.86,dot(n,v)));
+        } else if(f.kind>=9) {
+            float flash=f.kind-10;
+            float3 tint=flash>0?float3(1,.17,.04):float3(1,.95,.81);
+            lit=lerp(lit,tint,saturate(abs(flash))*.68);
+        }
+        float alpha=f.kind==1?surface.a:1.0;
+        return float4(lerp(lit,float3(.075,.11,.18),smoothstep(25,120,length(delta))*.65),alpha);
     }
     if(f.kind==4)return float4(horizon(-v),1);
     if(f.kind==6)return float4(globe(p,v,t),1);

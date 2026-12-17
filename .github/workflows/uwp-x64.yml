@@ -1,4 +1,4 @@
-name: KOTOR Saga CP1F / Xbox UWP x64 package
+name: KOTOR Saga CP1G / Xbox UWP x64 package
 on:
   workflow_dispatch:
   push:
@@ -44,19 +44,19 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1F-Views
+          name: KotorSaga-CP1G-Views
           path: smoke-output/*.png
           if-no-files-found: warn
           retention-days: 14
       - name: Generate optional three-texture Device Portal test pack
-        run: python tests/make_texture_fixture.py appx-output/CP1F_Test.erf
+        run: python tests/make_texture_fixture.py appx-output/CP1G_Test.erf
       - name: Save development MSIX, x64 dependency, test pack and public certificate
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1F-Xbox-UWP-x64
+          name: KotorSaga-CP1G-Xbox-UWP-x64
           path: |
             appx-output/**/x64/Microsoft.VCLibs.x64.14.00.appx
-            appx-output/CP1F_Test.erf
+            appx-output/CP1G_Test.erf
             appx-output/**/*.msix
             appx-output/**/*.cer
             appx-output/**/PACKAGE-READ-ME.txt
@@ -66,7 +66,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KotorSaga-CP1F-Windows-Build-Logs
+          name: KotorSaga-CP1G-Windows-Build-Logs
           path: |
             appx-output/**/*.binlog
             appx-output/**/build-transcript.txt

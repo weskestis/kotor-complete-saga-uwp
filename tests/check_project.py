@@ -15,7 +15,7 @@ assert P.find('.//m:CompileAsWinRT',ns).text=='true'
 assert {el.attrib['Include'] for el in P.findall('.//m:ClCompile',ns) if 'Include' in el.attrib} >= {
     'App.cpp','GraphicsHost.cpp',r'..\..\src\GraphicsMenu.cpp',r'..\..\src\FramePacer.cpp'}
 assert M.find('.//a:TargetDeviceFamily',ns).attrib['Name']=='Windows.Universal'
-assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.5.2'
+assert M.find('.//a:Identity',ns).attrib['Version']=='0.1.6.0'
 for img in P.findall('.//m:Image',ns):
     assert (proj.parent/img.attrib['Include'].replace('\\','/')).is_file(), img.attrib
 for f in ['App.cpp','GraphicsHost.cpp','GraphicsHost.hpp','Package.appxmanifest']:
@@ -34,16 +34,16 @@ assert 'FATAL render' in (proj.parent/'App.cpp').read_text()
 assert 'diagnostics.log' in (proj.parent/'App.cpp').read_text()
 assert 'Remove-Item -Path $storePath' in script.read_text()
 assert 'signing cert' in script.read_text().lower()
-assert 'CP1F' in (proj.parent/'GraphicsHost.cpp').read_text()
+assert 'CP1G' in (proj.parent/'GraphicsHost.cpp').read_text()
 assert 'CreateTexture2D' in (proj.parent/'GraphicsHost.cpp').read_text()
 assert 'sceneBitmap_' in (proj.parent/'GraphicsHost.cpp').read_text()
 assert '4K/120 SELECTION DOES NOT GUARANTEE' in (proj.parent/'GraphicsHost.cpp').read_text()
-print('CP1F: offscreen scene, diagnostics, and Windows CI packaging validated structurally')
+print('CP1G: offscreen scene, diagnostics, and Windows CI packaging validated structurally')
 
 assert M.find('.//a:Identity',ns).attrib['Name']=='KotorSaga.CP1D.PlatformProbe'
 sources={el.attrib['Include'] for el in P.findall('.//m:ClCompile',ns) if 'Include' in el.attrib}
 assert {'MeshPreview.cpp','RoomRenderer.cpp'} <= sources
-for name in ('TextureLibrary','TexturePack','TextureDecoder','Deck','RoomWalk','RoomLoader','RoomModel','RoomArchives'):
+for name in ('Navigation','ActorModel','StoryData','StoryGame','TextureLibrary','TexturePack','TextureDecoder','Deck','RoomWalk','RoomLoader','RoomModel','RoomArchives'):
     assert '..\\..\\src\\'+name+'.cpp' in sources
 shaders={el.attrib['Include'] for el in P.findall('.//m:FxCompile',ns)}
 assert shaders=={'PreviewVS.hlsl','PreviewPS.hlsl','RoomVS.hlsl','RoomPS.hlsl'}
@@ -62,7 +62,7 @@ print('Explicit Xbox buffer sizes and actual texture checks present')
 
 assert {cap.attrib['Name'] for cap in M.findall('.//a:Capabilities/*',ns)}=={'removableStorage'}
 assert {t.text for t in M.findall('.//u:FileType',ns)}=={
-    '.mdl','.mdx','.wok','.lyt','.key','.bif','.erf','.tpc','.tga'}
+    '.mdl','.mdx','.wok','.lyt','.key','.bif','.erf','.tpc','.tga','.k1s','.k1a','.kmv','.kact'}
 assert {'UsbFiles.cpp',r'..\..\src\GameFiles.cpp',r'..\..\src\RoomZip.cpp'}<=sources
 assert "StorageSmoke.exe" in (root/'ci/room-smoke.ps1').read_text()
 print("USB capability, file associations and storage test wiring present")
