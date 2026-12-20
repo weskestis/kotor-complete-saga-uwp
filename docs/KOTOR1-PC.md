@@ -1,4 +1,4 @@
-# KOTOR I • 0.2.4.0
+# KOTOR I • 0.2.5.0
 
 ## Updating from the private 0.2.1.0 package
 
@@ -89,7 +89,7 @@ After initially refusing to help, the original game can omit the cure reply even
 
 A galaxy map sequence requests the second movie as `5_9`, but the installed name is `05_9.bik`. When the original scripts and movie match the verified English game, the launcher adds a local 5.8 MB copy with the requested name. It preserves both the original movie and any pre-existing file under the short name. A failed copy does not prevent startup.
 
-## Quest corrections in 0.2.4.0
+## Quest corrections in 0.2.5.0
 
 The launcher's quest check recognizes the three existing runtime scripts and exact English GOG 1.03 assets. It prepares small local replacements under the installed game's Override folder. It checks the source archives and each generated file by SHA-256. A custom folder, extra module or conflicting file prevents installation. The original archives and existing saves are left alone. An interrupted install can resume. Start a save from before a broken conversation. This update cannot reconstruct choices already lost in an earlier save.
 
@@ -99,3 +99,10 @@ The launcher's quest check recognizes the three existing runtime scripts and exa
 * Dayso's conversation in Anchorhead retains the fade, the timed continuation and the original dialogue outcome. It skips the hidden walk that could leave the screen black while the character tried to reach a waypoint.
 
 For private regression testing, compile tests/k1_quest_test.cpp with K1_QUEST_OPENSSL and link libcrypto. With no arguments it runs synthetic tests. Pass an English 1.03 game directory to check a scratch copy against the actual archives. The test does not launch the game or use the saves.
+
+
+## Specific recovery and camera checks in 0.2.5.0
+
+An autosave uses pifo.ifo to hold the player list. When this file alone is missing, the host now checks the other four files against the verified backup before restoring it. A quicksave uses Screen.tga in the fifth slot instead. Missing quicksave thumbnails are left alone.
+
+At very low frame rates the camera can overshoot the character after a conversation. The guarded camera correction limits the pitch update interval to 100 milliseconds. It applies only at the matching English GOG gameplay camera call site. It leaves shorter intervals, character movement and the main game clock alone. It does not raise the frame rate.

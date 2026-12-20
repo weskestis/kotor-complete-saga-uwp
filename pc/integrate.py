@@ -10,6 +10,20 @@ def edit(path, old, new):
         raise ValueError(f"Unexpected upstream code in {path} near {old[:50]}")
     path.write_text(s.replace(old,new),encoding='utf-8')
 
+def patch_camera(src):
+    # The normal x64 translator uses the host FPU. Limit the pitch argument
+    # before its push, using the existing synchronized CPU callback.
+    asm=src/'source/emulation/cpu/x64/x64Asm.cpp'
+    edit(asm, '#include "x64CPU.h"', '#include "x64CPU.h"\n#include "../../../../pc/k1_motion.hpp"')
+    edit(asm, """    while (1) {
+        this->op = this->fetch8();""", """    if (startOfOpIp==k1motion::pitchPush && cpu->isBig() &&
+        !cpu->seg[CS].address && !cpu->seg[SS].address &&
+        k1motion::pitchCall(*cpu->memory,startOfOpIp,currentOp->len)) {
+        callFpuNoArg(k1motion::limitPitch<CPU>);
+    }
+    while (1) {
+        this->op = this->fetch8();""")
+
 def patch_dispatch(src):
     # Never place a reusable callback pointer into SDL's event queue. Killing
     # a guest thread wakes its Boxedwine wait even if that event is pending.
@@ -284,6 +298,7 @@ int main(int argc, char** argv) {""")
         return k1motion::operand(*this->cpu->memory, this->startOfOpIp, this->ip, result);
     }
     return result;""")
+    patch_camera(src)
     patch_audio(src)
     for tool in ('corewindow.py','controls.py','vertex.py','multitex.py','saves.py','uwpgl.py','ownership.py'):
         subprocess.run([sys.executable,str(Path(__file__).with_name(tool)),str(src)],check=True)

@@ -73,9 +73,10 @@ inline void recoverSlot(const fs::path& state,const fs::path& game,bool automati
         if(i==parts.size())return; // custom files or nonstandard naming
         present[i]=true;
     }
-    // Leave deleted slots and thumbnail-only damage alone. Require a matching
-    // game payload or both metadata and party data to identify this generation.
-    if((present[0] && present[1] && present[2] && present[3]) ||
+    // Only the quicksave's fifth file is a thumbnail. The autosave's
+    // pifo.ifo holds the player list and is required for a complete slot.
+    // Require a matching payload or both metadata and party data.
+    if((present[0] && present[1] && present[2] && present[3] && (!automatic || present[4])) ||
        (!present[3] && !(present[0] && present[2])))return;
     const auto size=fs::file_size(archive);
     if(size>257*MiB || fs::space(backups).available<size+32*MiB)return;

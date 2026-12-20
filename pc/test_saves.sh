@@ -83,9 +83,17 @@ for src in expected.iterdir():
     kind=src.name.split(' - ')[1]
     slot=saves/src.name
     original=contents(src)
-    for part in ('GLOBALVARS.res','PARTYTABLE.res','savenfo.res','SAVEGAME.sav'):
+    required=['GLOBALVARS.res','PARTYTABLE.res','savenfo.res','SAVEGAME.sav']
+    if kind=='AUTOSAVE':
+        required.append('pifo.ifo')
+    for part in required:
         shutil.copytree(src,slot)
         (slot/part).unlink()
+        if part=='pifo.ifo':
+            payload=slot/'SAVEGAME.sav'
+            payload.write_bytes(original[payload.name][:-1]+b'X')
+            unchanged(slot)
+            payload.write_bytes(original[payload.name])
         broken=contents(slot)
         inodes={p:p.stat().st_ino for p in slot.iterdir()}
         prior=set(backups.iterdir())
@@ -97,7 +105,7 @@ for src in expected.iterdir():
         shutil.rmtree(slot)
     run()
     assert not slot.exists()
-print('PASS repairs every missing core file, preserves interrupted bytes and existing files, leaves deleted slots absent')
+print('PASS repairs each missing core file, including autosave pifo.ifo, preserves mismatches and interrupted bytes, leaves deleted slots absent')
 
 slot=saves/'000000 - QUICKSAVE'
 src=expected/slot.name

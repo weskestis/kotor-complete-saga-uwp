@@ -41,13 +41,71 @@ struct Guest {
         case assign: return 0x302444c7;
         case assign+4: case one: return oneBits;
         case tenth: return tenthBits;
+        case 0x63bf48: return 0x535c52ff;
+        case 0x63bf4c: return 0x70244c8d;
+        case 0x63bf50: return 0xe8ce8b51;
+        case 0x63bf54: return 0xffffd808;
+        case 0x63987d: return 0x0108aed8;
+        case 0x63988a: return 0x48244cd8;
+        case 0x63989e: return 0x73e9ac;
+        case 0x6398a2: return 0x010886d9;
+        case 0x6398a8: return 0x86d8e1d8;
+        case 0x73e9ac: return 0x3f000000;
         default: assert(false); return 0;
         }
     }
-    Word readw(Word a) const { assert(a==k1motion::compare);return a==changed?0:0x05d9; }
+    Word readw(Word a) const {
+        if (a==0x63989c) return a==changed ? 0 : 0x0dd8;
+        assert(a==k1motion::compare);return a==changed?0:0x05d9;
+    }
 };
+static void cameraTest() {
+    using namespace k1motion;
+    Guest guest;
+    assert(pitchCall(guest,pitchPush,1));
+    assert(!pitchCall(guest,pitchPush+1,1) && !pitchCall(guest,pitchPush,2));
+    for (auto a:{0x63bf48u,0x63987du,0x73e9acu}) {
+        guest.unavailable=a;
+        assert(!pitchCall(guest,pitchPush,1));
+    }
+    guest.unavailable=0;
+    for (auto a:{0x63bf48u,0x63bf4cu,0x63bf50u,0x63bf54u,0x63987du,0x63988au,
+                 0x63989cu,0x63989eu,0x6398a2u,0x6398a8u,0x73e9acu}) {
+        guest.changed=a;
+        assert(!pitchCall(guest,pitchPush,1));
+    }
+    struct CPU { struct { Word u32; } reg[8]; };
+    auto apply=[](Word bits) {
+        CPU cpu{};
+        for (Word i=0;i<8;++i) cpu.reg[i].u32=i;
+        cpu.reg[3].u32=bits;
+        limitPitch(&cpu);
+        for (Word i=0;i<8;++i) assert(i==3 || cpu.reg[i].u32==i);
+        return cpu.reg[3].u32;
+    };
+    for (Word bits:{0u,1u,0x80000000u,0xbe800000u,0x7f800000u,0xff800000u,
+                    0x7fc00001u,0xffc00001u,tenthBits-1,tenthBits})
+        assert(apply(bits)==bits);
+    for (Word bits:{tenthBits+1,oneBits,0x7f7fffffu}) assert(apply(bits)==tenthBits);
+    for (int fps=10;fps<=240;++fps) {
+        const auto bits=std::bit_cast<Word>(1.f/fps);
+        assert(apply(bits)==bits);
+    }
+    // The captured Vek exit started at 0 degrees with an 83 degree target.
+    constexpr float target=83.f;
+    float pitch=0;
+    for (float dt:{2.691565f,3.705093f,3.960691f,3.227485f,3.602661f}) {
+        float h=std::bit_cast<float>(apply(std::bit_cast<Word>(dt)));
+        const float next=target+(pitch-target)*h*.5f;
+        assert(next>=78.f && next>=pitch && next<=target);
+        pitch=next;
+    }
+    assert(target-pitch<.001f);
+    std::printf("Camera pitch guard and dialogue exit replay passed\n");
+}
 int main(){
     using namespace k1motion;
+    cameraTest();
     Guest guest;
     auto cmp=[&] {return operand(guest,compare,compare+6,one);};
     auto cap=[&] {return operand(guest,assign,assign+8,oneBits);};
