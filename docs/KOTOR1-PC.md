@@ -56,6 +56,7 @@ In Device Portal go to File Explorer → LocalAppData → KOTOR I → LocalState
 | KOTOR1_PC/swkotor.ini | Original PC game settings |
 | KOTOR1_PC/Override/hasserum.ncs | Local copy of the original serum check for the infected outcasts |
 | KOTOR1_PC/Override/k_pend_cut2_1.ncs and k_pend_cut2_2.ncs | Two local copies for the Endar Spire boarding scene |
+| KOTOR1_PC/movies/5_9.bik | Local copy of the original 05_9.bik for a travel sequence |
 | K1-graphics.txt | Remastered or Classic. Put Classic on the first line to disable the graphics pass before launch. |
 | K1-boot.log | Game import and initial checks |
 | K1-session.log | Runtime and graphics diagnostics |
@@ -75,3 +76,7 @@ Two shots after the second fight could wait indefinitely for scripted actors to 
 ## Taris infected outcasts
 
 After initially refusing to help, the original game can omit the cure reply even when you have the serum. At launch the host checks the English GOG 1.03 file hashes and creates a local alias for the original inventory check. It skips existing Override folders and custom MOD files. The game still controls the inventory, journal and dialogue. The original archives and existing saves stay untouched. Check K1-boot.log for the result.
+
+## Travel movie
+
+A galaxy map sequence requests the second movie as `5_9`, but the installed name is `05_9.bik`. When the original scripts and movie match the verified English game, the launcher adds a local 5.8 MB copy with the requested name. It preserves both the original movie and any pre-existing file under the short name. A failed copy does not prevent startup.

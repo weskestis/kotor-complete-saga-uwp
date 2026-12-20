@@ -6,6 +6,7 @@
 #include "k1_import.hpp"
 #include "k1_serum.hpp"
 #include "k1_boarding.hpp"
+#include "k1_movie.hpp"
 #include "k1_visual.hpp"
 #include <thread>
 #include <chrono>
@@ -65,6 +66,7 @@ int k1Boot() {
         log<<"PC game folder "<<game.filename().string()<<std::endl;
         k1pc::repairSerumHook(game,log,digestMatches);
         k1pc::repairBoardingCutscene(game,log,digestMatches);
+        k1pc::repairTravelMovie(game,log,digestMatches);
         auto args=k1pc::launch(state,installed,game);
         std::vector<const char*> ptrs;
         for(auto& arg:args)ptrs.push_back(arg.c_str());

@@ -10,7 +10,7 @@ This update fixes an exit crash and improves save replacement, interrupted insta
 
 The turret now accepts either stick for aiming. On slow frames, the original keyboard-style steering could send invalid camera coordinates and leave a black screen. The graphics host also corrects the dark ending’s undersized credits window.
 
-Two guarded local fixes address a possible stall in the Endar Spire boarding scene and a missing cure option on Taris. The launcher verifies the affected game files before creating local script copies. It preserves the original archives and existing custom overrides.
+Two guarded local fixes address a possible stall in the Endar Spire boarding scene and a missing cure option on Taris. The launcher verifies the affected game files before creating local script copies. It preserves the original archives and existing custom overrides. A separate local copy restores a skipped galaxy map movie under the name requested by the original script.
 
 The Direct3D 11 pass adds depth-aware contact shading, edge smoothing, local contrast and glow. Hold the left stick button and click the right stick to switch between **Classic** and **Remastered**. Classic skips both the filter and the frame transfers after the mode label fades. The setting persists.
 
