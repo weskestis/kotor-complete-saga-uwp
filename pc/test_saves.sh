@@ -18,13 +18,23 @@ cp "$pc/k1_save_backup.hpp" "$work/pc/"
 git -C "$src" show "$pin:source/io/fsfilenode.cpp" > "$work/source/io/fsfilenode.cpp"
 python3 "$pc/saves.py" "$work"
 mini="$src/lib/zlib/contrib/minizip"
+# Reproduce the pinned UWP header order and the decoder flag collision.
+# The filesystem fixture below deliberately omits the read-only ZIP mount.
+"${CXX:-g++}" -std=c++17 -DK1_BUNDLED_MINIZIP -I"$pc" -I"$mini" -I"$src/lib/zlib" \
+    -fsyntax-only -x c++ - <<'CPP'
+#include "unzip.h"
+#undef OF
+#define OF 0x00000800
+#include "k1_save_backup.hpp"
+static_assert(OF==0x00000800);
+CPP
 for part in zip ioapi; do
     "${CC:-cc}" -I"$mini" -c "$mini/$part.c" -o "$work/$part.o"
 done
 "${CXX:-g++}" -std=c++20 -include cstring -include algorithm -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wno-invalid-offsetof \
     -I"$src/include" -I"$src/source/io" -I"$src/lib/simde" -I/usr/include/SDL2 -I"$mini" \
-    -DBOXEDWINE_64 -DBOXEDWINE_POSIX -DBOXEDWINE_MULTI_THREADED -DBOXEDWINE_LINUX -DSDL2=1 \
+    -DK1_BUNDLED_MINIZIP -DBOXEDWINE_64 -DBOXEDWINE_POSIX -DBOXEDWINE_MULTI_THREADED -DBOXEDWINE_LINUX -DSDL2=1 \
     "$pc/saves_test.cpp" "$work/source/io/fsfilenode.cpp" \
     "$src"/source/io/{fs,fsnode,fsfileopennode,fsopennode,fsdiropennode}.cpp \
     "$src"/source/util/{bstring,synchronization}.cpp "$src/platform/linux/platform.cpp" \

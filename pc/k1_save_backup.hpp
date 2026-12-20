@@ -8,11 +8,20 @@
 #include <mutex>
 #include <string>
 #include <vector>
-#if __has_include(<minizip/zip.h>)
+// Boxedwine uses OF for the CPU overflow flag and undefines it after
+// including unzip.h. The pinned zlib header is already guarded by then.
+// Provide the prototype wrapper only for the matching minizip headers.
+#pragma push_macro("OF")
+#undef OF
+#define OF(args) args
+#if defined(_MSC_VER) || defined(K1_BUNDLED_MINIZIP)
+#include "zip.h"
+#elif __has_include(<minizip/zip.h>)
 #include <minizip/zip.h>
 #else
 #include "zip.h"
 #endif
+#pragma pop_macro("OF")
 
 // A KOTOR overwrite begins by unlinking the previous slot's individual files.
 // Capture the complete slot before the first change. Never write into saves.
