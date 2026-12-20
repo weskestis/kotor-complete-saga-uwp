@@ -59,7 +59,7 @@ inline constexpr Change changes[]={
     {"g_w_sonicrfl003.uti","data/templates.bif",1406792,1152,
      "4dc58c864d665b0b29311e48a573f6c4b763e5450aa5b6004d94c88c36cb3b7f"},
     {"k_pebo_hawkhit.ncs","modules/M12ab_s.rim",2704,981,
-     "4e3643c459373c631904b25cc541f4cf9a7be8d8e216c4c43c6809dddee11a23"}
+     "358203634b0a149668de5acedaeb7362001f6a91a0c31845e1694e7e714fa9bc"}
 };
 inline constexpr struct Asset { const char* file; const char* hash; } existing[]={
     {"hasserum.ncs","8f01c6dd1c042300130d6e804ff508513946be3ca1d4e892a827b0df60fdf766"},
@@ -178,11 +178,13 @@ inline bool fix(size_t index,std::string& data) {
         // A global k_pman_temp01 override would mask three unrelated actions.
         if (data.compare(0,8,"UTI V3.2")!=0) return false;
     } else if (index==18) {
-        // The regular turret defeat could fade permanently while waiting for
-        // the deferred death panel. Request it directly, leaving its own timer,
-        // the damage effects and the entire simulation return path intact.
+        // The minigame assigns new follower IDs on each visit, but the
+        // scheduler requires a valid world object. Run the original defeat
+        // sequence on the named placeable used by its first visual effect.
         if (data[468]!=1 || data[499]!=16 ||
             data.compare(444,5,"\x05\0\x02\x64\0",5)!=0 ||
+            data.compare(625,2,"\x2c\x10",2)!=0 ||
+            data.compare(657,9,"Invisible")!=0 ||
             data.compare(910,5,"\x05\0\x02\x34\x01",5)!=0) return false;
         auto offset=[](int value) {
             const auto v=static_cast<unsigned>(value);
@@ -190,23 +192,24 @@ inline bool fix(size_t index,std::string& data) {
             for (unsigned i=0;i<4;++i) word[3-i]=static_cast<char>((v>>(8*i))&255u);
             return word;
         };
-        // Check simulation mode before the fade. Simulation takes the old
-        // fade and travel script. Story takes the warning and EndGame(1).
-        std::string code=data.substr(0,791)+data.substr(831,34);
-        code.append("\x1f\0",2).append(offset(870-825));
-        code+=data.substr(826,5)+data.substr(871,17)+data.substr(904,11);
-        code.append("\x1d\0",2).append(offset(943-864));
-        code+=data.substr(791,40)+data.substr(934);
-        if (code.size()!=957) return false;
-        code.replace(54,4,offset(955-52));
-        code.replace(407,4,offset(949-405));
+        // STORE_STATE captures the two current locals. Jump past the
+        // enclosed effect, fade and story/simulation actions, then call
+        // AssignCommand(GetObjectByTag("Invisible",0), savedAction).
+        std::string code=data.substr(0,635);
+        code.append("\x1d\0",2).append(offset(985-635));
+        code.append(data,625,342).append("\x20\0",2);
+        code.append(data,647,24).append("\x05\0\0\x06\x02",5);
+        code.append(data,967);
+        if (code.size()!=1028) return false;
+        code.replace(54,4,offset(1026-52));
+        code.replace(407,4,offset(1020-405));
         // Fighters occupy [0,count), with the last survivor at zero.
         // Protect every surviving fighter against shots in flight. If the
         // final fighter was already destroyed, let victory finish instead.
         code[468]=0;
         code[499]=15;
-        code.replace(79,4,offset(957-77));
-        code.append(data,444,5).append("\x25\0",2).append(offset(411-962)).append("\x20\0",2);
+        code.replace(79,4,offset(1028-77));
+        code.append(data,444,5).append("\x25\0",2).append(offset(411-1033)).append("\x20\0",2);
         code.replace(9,4,offset(static_cast<int>(code.size())));
         data.swap(code);
     } else return false;

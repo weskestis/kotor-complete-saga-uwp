@@ -1,6 +1,6 @@
 # KOTOR I on Xbox Series X Developer Mode
 
-## 0.2.6.0 • x64 UWP
+## 0.2.7.0 • x64 UWP
 
 This update covers turret defeat handling, the menu focus transition, movement and camera pitch on slow frames, controller reconnection and interrupted save recovery. It also corrects certain conversations and rewards on Taris, Dantooine, Tatooine, Kashyyyk and Manaan in a verified English GOG installation. See the player guide for what can be recovered and how to preserve your saves. Physical Xbox installation, audio, performance and suspend behavior still require device testing.
 

@@ -137,6 +137,8 @@ int main(int argc,char** argv) {
             code[468]=1; code[499]=16;
             code.replace(444,5,"\x05\0\x02\x64\0",5);
             code.replace(910,5,"\x05\0\x02\x34\x01",5);
+            code.replace(625,2,"\x2c\x10",2);
+            code.replace(657,9,"Invisible");
             code[791]='F'; code[826]='D'; code[831]='S'; code[871]='W'; code[934]='T';
         } else {
             code.replace(71,13,"tar_janicesmb");
@@ -177,13 +179,15 @@ int main(int argc,char** argv) {
             if (i==15) return data.size()==172 && static_cast<unsigned char>(data[12])==172 &&
                 data[47]==15 && data.substr(48,15)=="kas25_swordhilt";
             if (i==16 || i==17) return data.size()==changes[i].bytes && data.substr(0,8)=="UTI V3.2";
-            if (i==18) return data.size()==970 && data[468]==0 && data[499]==15 &&
-                data[791]=='S' && data[831]=='D' && data[836]=='W' && data[870]=='F' && data[910]=='T' &&
-                data.compare(9,4,"\0\0\x03\xca",4)==0 && data.compare(79,4,"\0\0\x03\x70",4)==0 &&
-                data.compare(825,6,"\x1f\0\0\0\0\x2d",6)==0 &&
-                data.compare(859,5,"\x05\0\x02\x34\x01",5)==0 &&
-                data.compare(864,6,"\x1d\0\0\0\0\x4f",6)==0 &&
-                data.compare(957,13,"\x05\0\x02\x64\0\x25\0\xff\xff\xfd\xd9\x20\0",13)==0;
+            if (i==18) return data.size()==1041 && data[468]==0 && data[499]==15 &&
+                data.compare(9,4,"\0\0\x04\x11",4)==0 &&
+                data.compare(54,4,"\0\0\x03\xce",4)==0 && data.compare(79,4,"\0\0\x03\xb7",4)==0 &&
+                data.compare(407,4,"\0\0\x02\x67",4)==0 &&
+                data.compare(625,10,data,641,10)==0 && data.compare(635,6,"\x1d\0\0\0\x01\x5e",6)==0 &&
+                data[807]=='F' && data[842]=='D' && data[847]=='S' && data[887]=='W' && data[950]=='T' &&
+                data.compare(926,5,"\x05\0\x02\x34\x01",5)==0 && data.compare(983,2,"\x20\0",2)==0 &&
+                data.substr(995,9)=="Invisible" && data.compare(1009,5,"\x05\0\0\x06\x02",5)==0 &&
+                data.compare(1028,13,"\x05\0\x02\x64\0\x25\0\xff\xff\xfd\x92\x20\0",13)==0;
             if (i==13) return data.size()==168 && data.compare(101,6,"\x1d\0\0\0\0\x19",6)==0;
             if (i==4) return data.size()==154 && data.substr(71,12)=="tar_janicemb" &&
                 static_cast<unsigned char>(data[12])==154 && data[66]==37 && data[70]==12;

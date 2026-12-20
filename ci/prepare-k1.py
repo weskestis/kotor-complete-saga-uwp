@@ -12,7 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = ROOT / "xbox" / "KotorSagaUWP"
 SDK = "10.0.22621.0"
-VERSION = "0.2.6.0"
+VERSION = "0.2.7.0"
 NS = "http://schemas.microsoft.com/developer/msbuild/2003"
 N = "{%s}" % NS
 DLLS = ("SDL2.dll", "libgallium_wgl.dll", "libglapi.dll", "libuwp.dll",

@@ -1,4 +1,4 @@
-# KOTOR I • 0.2.6.0
+# KOTOR I • 0.2.7.0
 
 ## Updating from the private 0.2.1.0 package
 
@@ -89,7 +89,7 @@ After initially refusing to help, the original game can omit the cure reply even
 
 A galaxy map sequence requests the second movie as `5_9`, but the installed name is `05_9.bik`. When the original scripts and movie match the verified English game, the launcher adds a local 5.8 MB copy with the requested name. It preserves both the original movie and any pre-existing file under the short name. A failed copy does not prevent startup.
 
-## Quest corrections in 0.2.6.0
+## Quest corrections in 0.2.7.0
 
 The launcher's quest check recognizes the three existing runtime scripts and exact English GOG 1.03 assets. It prepares small local replacements under the installed game's Override folder. It checks the source archives and each generated file by SHA-256. A custom folder, extra module or conflicting file prevents installation. The original archives and existing saves are left alone. An interrupted install can resume. Start a save from before a broken conversation. This update cannot reconstruct choices already lost in an earlier save.
 
@@ -101,7 +101,7 @@ The launcher's quest check recognizes the three existing runtime scripts and exa
 For private regression testing, compile tests/k1_quest_test.cpp with K1_QUEST_OPENSSL and link libcrypto. With no arguments it runs synthetic tests. Pass an English 1.03 game directory to check a scratch copy against the actual archives. The test does not launch the game or use the saves.
 
 
-## Specific recovery and camera checks in 0.2.6.0
+## Specific recovery and camera checks in 0.2.7.0
 
 An autosave uses pifo.ifo to hold the player list. When this file alone is missing, the host now checks the other four files against the verified backup before restoring it. A quicksave uses Screen.tga in the fifth slot instead. Missing quicksave thumbnails are left alone.
 
@@ -115,4 +115,4 @@ Load a save made before collecting the reward. These changes do not add items to
 
 ## Ebon Hawk turret
 
-When the ship is destroyed in story combat, the local hit script now requests the game's defeat panel directly. This skips the four-second delay and fade that could leave the player on a black screen. The training simulation keeps its separate return to the Ebon Hawk. The script checks for surviving fighters before declaring a loss and applies the existing protection to every surviving fighter, including the first one. It leaves normal damage, weapon behavior and enemy health unchanged until defeat.
+Repeated turret visits can give the ship a local ID that does not identify a world object. The game then discards the scheduled explosions and defeat screen after fading out. The local hit script now asks the existing scene object named Invisible to run the sequence. This preserves the original effects, fade and four-second delay. The training simulation keeps its separate return to the Ebon Hawk. The script checks for surviving fighters before declaring a loss and applies the existing protection to every surviving fighter, including the first one. It leaves normal damage, weapon behavior and enemy health unchanged until defeat.
