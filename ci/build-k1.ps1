@@ -36,6 +36,26 @@ try {
               "$kits\bin\$sdk\x64\dxil.dll") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$dxil) { throw 'Missing DXIL redistributable for Mesa' }
     Copy-Item -LiteralPath $dxil -Destination "$app\dxil.dll" -Force
+    $fxc = "$kits\bin\$sdk\x64\fxc.exe"
+    $source = Join-Path $SourcePath 'pc'
+    foreach ($target in 'vs','ps') {
+        $name = $target.ToUpperInvariant()
+        Invoke-Checked $fxc @('/nologo','/Ges','/O3','/T',("${target}_5_0"),'/E',("${name}Main"),
+                             '/Vn',("k1$name"),'/Fh',"$source\k1_${target}.inc","$source\k1_remaster.hlsl")
+    }
+    $where = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = & $where -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+    if (!$vs) { throw 'Windows C++ environment missing' }
+    $check = Join-Path $work 'test-dx.cmd'
+    @"
+@echo off
+call "$vs\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 31
+cd /d "$source" || exit /b 32
+cl.exe /nologo /EHsc /O2 /std:c++17 /DK1_TEST_DX k1_dx11.cpp /Fe:k1test.exe || exit /b 33
+k1test.exe
+exit /b %errorlevel%
+"@ | Set-Content -Encoding Ascii -Path $check
+    Invoke-Checked $check @()
     $ms = Get-Command msbuild.exe -ErrorAction SilentlyContinue
     if ($ms) { $build = $ms.Source }
     else {
@@ -84,7 +104,7 @@ try {
     if (!$dep) { throw 'Missing x64 VCLibs' }
     Invoke-Checked python (@($script, $package[0].FullName, '--verify') + $wine)
     Copy-Item -LiteralPath $dep.FullName -Destination $out
-    Copy-Item -LiteralPath $package[0].FullName -Destination "$out\KotorSagaUWP_0.2.0.0_x64.msix"
+    Copy-Item -LiteralPath $package[0].FullName -Destination "$out\KotorSagaUWP_0.2.1.0_x64.msix"
 } finally {
     if ($cert) { Remove-Item -Path "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force }
     Stop-Transcript | Out-Null

@@ -70,7 +70,7 @@ inline fs::path locate(const fs::path& state) {
             if(isFolder(p/child))candidates.emplace_back(p/child,depth+1);
     }
     if(!missing.empty())throw std::runtime_error("The PC copy is incomplete. Missing "+missing+".");
-    throw std::runtime_error("Upload all eight KOTOR1_PC ZIPs to LocalState. The full PC game including swkotor.exe is required.");
+    throw std::runtime_error("Game data not found. Install the bundled edition, or put all KOTOR1_XX.k1pack files in LocalState and reopen the game.");
 }
 inline void installSettings(const fs::path& game) {
     const auto file=game/"swkotor.ini";

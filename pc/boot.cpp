@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "launch.hpp"
+#include "k1_import.hpp"
+#include "k1_visual.hpp"
+#include <thread>
+#include <chrono>
 #include <SDL.h>
 #include <windows.h>
 #include <bcrypt.h>
@@ -7,6 +14,7 @@
 #pragma comment(lib,"bcrypt.lib")
 
 extern "C" __declspec(dllimport) bool k1Locations(char*,char*,unsigned);
+extern "C" __declspec(dllimport) void k1Progress(int,const char*) noexcept;
 int boxedmain(int argc,const char** argv);
 
 namespace {
@@ -36,7 +44,14 @@ int k1Boot() {
         const fs::path state(folder),installed(package);
         fs::create_directories(state/"KOTOR1");
         log.open(state/"K1-boot.log",std::ios::app);
-        log<<"KOTOR I PC 0.2.0.0 / startup"<<std::endl;
+        log<<"KOTOR I 0.2.1.0 / startup"<<std::endl;
+        k1Progress(-3,"Checking the installed copy of Knights of the Old Republic.");
+        k1pc::importIfPresent(state,installed,log,[](int pct,const std::string& status){
+            k1Progress(pct,status.c_str());
+        });
+        k1video::start(state);
+        log<<"Graphics: "<<(k1video::enhanced.load()?"Remastered":"Classic")<<std::endl;
+        k1Progress(-3,"Hold the left stick button and click the right stick to switch graphics modes.");
         auto game=k1pc::locate(state);
         log<<"PC game folder "<<game.filename().string()<<std::endl;
         if(!digestMatches(game/"swkotor.exe","9c10e0450a6eeca417e036e3cde7474fed1f0a92aab018446d156944dea91435") ||
@@ -48,12 +63,17 @@ int k1Boot() {
         for(auto& arg:args)ptrs.push_back(arg.c_str());
         ptrs.push_back(nullptr);
         log<<"Starting swkotor.exe through Boxedwine"<<std::endl;
+        k1Progress(-1,"");
         const int rc=boxedmain(static_cast<int>(args.size()),ptrs.data());
         log<<"Boxedwine returned "<<rc<<std::endl;
         return rc;
     } catch(const std::exception& ex) {
         log<<"Launch stopped. "<<ex.what()<<std::endl;
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"KOTOR I PC",ex.what(),nullptr);
+        for (int i=0;i<300;++i) {
+            k1Progress(-2,ex.what());
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        k1Progress(-1,"");
         return 1;
     }
 }

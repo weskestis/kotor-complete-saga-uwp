@@ -57,6 +57,7 @@ def patch(root):
     h, c, v, m = [p.read_text(encoding="utf-8") for p in (header, source, screen, loop)]
     if '#include "controls.hpp"' in h:
         raise RuntimeError("Apply KOTOR controls to a clean checkout")
+    c = '#include "../../pc/k1_visual.hpp"\n' + c
     h = section(h, "typedef enum", "class KNativeInputSDL", '#include "controls.hpp"\n\n')
     h = section(h, "    float virtualMouseDX", "    U32 width", "    k1pad::Pad pad;\n\n")
     h = section(h, "    // maybe patch libuwp", "    bool handlSdlEvent", "")
@@ -143,6 +144,11 @@ bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
         refreshControllers();
     } else if (pad.enabled && (e->type == SDL_CONTROLLERBUTTONDOWN || e->type == SDL_CONTROLLERBUTTONUP)) {
         if (pad.owner < 0 && e->type == SDL_CONTROLLERBUTTONDOWN) pad.owner=e->cbutton.which;
+        if (pad.owner == e->cbutton.which && pad.shifted &&
+            e->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK && e->type == SDL_CONTROLLERBUTTONDOWN) {
+            k1video::toggle();
+            return true;
+        }
         if (pad.owner == e->cbutton.which && e->cbutton.button <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
             pad.change(e->cbutton.button, e->type == SDL_CONTROLLERBUTTONDOWN, emit);
     } else if (pad.enabled && e->type == SDL_CONTROLLERAXISMOTION) {

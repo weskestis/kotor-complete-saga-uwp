@@ -172,7 +172,9 @@ void KNativeScreenSDL::recreateMainWindow() {
 
 # Each context owns its scratch surface. Blitting a framebuffer onto itself
 # with overlapping source and destination rectangles has undefined results.
-SCALE = """struct K1Scale {
+SCALE = """#include "../../../pc/k1_bridge.hpp"
+struct K1Scale {
+    K1Effects effects;
     GLuint fbo = 0;
     GLuint color = 0;
     int width = 0, height = 0;
@@ -180,7 +182,9 @@ SCALE = """struct K1Scale {
     void present(SDL_Window* host, int w, int h) {
         int dw = 0, dh = 0;
         SDL_GL_GetDrawableSize(host, &dw, &dh);
-        if (w <= 0 || h <= 0 || dw < w || dh < h || (dw == w && dh == h)) return;
+        if (w <= 0 || h <= 0 || dw < w || dh < h) return;
+        effects.apply(w, h);
+        if (dw == w && dh == h) return;
         if (!ext_glBindFramebuffer || !ext_glBlitFramebuffer || !ext_glGenFramebuffers ||
             !ext_glGenRenderbuffers || !ext_glBindRenderbuffer || !ext_glRenderbufferStorage ||
             !ext_glFramebufferRenderbuffer || !ext_glCheckFramebufferStatus) return;
