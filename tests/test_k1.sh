@@ -22,6 +22,8 @@ done
 "$work/serum"
 "${cxx[@]}" tests/boarding_test.cpp -o "$work/boarding"
 "$work/boarding"
+"${cxx[@]}" tests/k1_quest_test.cpp -o "$work/quests"
+"$work/quests"
 "${cxx[@]}" tests/k1_movie_test.cpp -o "$work/movie"
 "$work/movie" "$work/movie-data"
 "${cxx[@]}" tests/k1_dispatch_test.cpp -o "$work/dispatch"

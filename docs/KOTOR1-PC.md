@@ -1,4 +1,4 @@
-# KOTOR I • 0.2.3.0
+# KOTOR I • 0.2.4.0
 
 ## Updating from the private 0.2.1.0 package
 
@@ -88,3 +88,14 @@ After initially refusing to help, the original game can omit the cure reply even
 ## Travel movie
 
 A galaxy map sequence requests the second movie as `5_9`, but the installed name is `05_9.bik`. When the original scripts and movie match the verified English game, the launcher adds a local 5.8 MB copy with the requested name. It preserves both the original movie and any pre-existing file under the short name. A failed copy does not prevent startup.
+
+## Quest corrections in 0.2.4.0
+
+The launcher's quest check recognizes the three existing runtime scripts and exact English GOG 1.03 assets. It prepares small local replacements under the installed game's Override folder. It checks the source archives and each generated file by SHA-256. A custom folder, extra module or conflicting file prevents installation. The original archives and existing saves are left alone. An interrupted install can resume. Start a save from before a broken conversation. This update cannot reconstruct choices already lost in an earlier save.
+
+* Bolook now reads his numeric mistake counter. After two warnings, the player gets the existing last chance. After a successful appeal, another mistake reaches the existing terminal response. Four failed exits now close the investigation in the journal at stage 99.
+* Janice reads the same flag that her shop conversation sets.
+* Two absent global variables made the game forget Deesra's Great Hunt discussion and the Vulkar mechanic's request. Each character now remembers their own conversation in local plot flag 9. Affirmative checks handle the game's bit mask.
+* Dayso's conversation in Anchorhead retains the fade, the timed continuation and the original dialogue outcome. It skips the hidden walk that could leave the screen black while the character tried to reach a waypoint.
+
+For private regression testing, compile tests/k1_quest_test.cpp with K1_QUEST_OPENSSL and link libcrypto. With no arguments it runs synthetic tests. Pass an English 1.03 game directory to check a scratch copy against the actual archives. The test does not launch the game or use the saves.

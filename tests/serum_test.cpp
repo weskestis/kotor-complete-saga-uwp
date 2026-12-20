@@ -99,6 +99,56 @@ int main(int argc,char** argv) {
     test(accept,true);
     check(read(alias)==mock,"wrong condition bytes");
     test(accept);
+    const auto dir=alias.parent_path();
+    fs::remove(alias);
+    test(accept); // Never adopt an empty directory.
+    const auto& quest=k1pc::quest_detail::changes[0];
+    const auto& guard=k1pc::quest_detail::existing[1];
+    const auto script=dir/quest.file, boarding=dir/guard.file;
+    auto verified=[&](const fs::path& path,const char* hash) {
+        if (path==script) return std::string(hash)==quest.result && read(path)=="verified quest";
+        if (path==boarding) return std::string(hash)==guard.hash && read(path)=="verified guard";
+        return true;
+    };
+    auto mixedCase=std::string(quest.file);
+    mixedCase[0]='K';
+    write(dir/mixedCase,"verified quest");
+    test(accept);
+    fs::remove(dir/mixedCase);
+    std::error_code ec;
+    fs::create_symlink(rim,script,ec);
+    if (!ec) {
+        test(accept);
+        check(fs::is_symlink(script),"changed linked script");
+        fs::remove(script);
+    }
+    write(script,"edited quest");
+    test(verified);
+    write(script,"verified quest");
+    write(boarding,"edited guard");
+    test(verified);
+    write(boarding,"verified guard");
+    write(dir/"user.ncs","other");
+    test(verified);
+    fs::remove(dir/"user.ncs");
+    write(game/"custom.MOD","other");
+    test(verified);
+    fs::remove(game/"custom.MOD");
+    test([&](const fs::path& path,const char* hash) {
+        if (path.filename()==alias.filename()) write(script,"concurrent mod");
+        return verified(path,hash);
+    });
+    check(!fs::exists(alias) && read(script)=="concurrent mod","published beside changed content");
+    write(script,"verified quest");
+    const auto stamp=fs::last_write_time(boarding);
+    test(verified,true);
+    check(read(alias)==mock && read(boarding)=="verified guard" &&
+          fs::last_write_time(boarding)==stamp && read(script)=="verified quest",
+          "failed to restore only the missing condition");
+    fs::remove(alias);
+    fs::remove(boarding);
+    test(verified,true); // Only a verified quest file remains.
+    check(read(alias)==mock,"failed to restore with only a quest file");
     std::cout<<"Serum fixture passed, including hash rejection, write conflict and retry\n";
 #ifdef K1_SERUM_OPENSSL
     if (argc==2) {

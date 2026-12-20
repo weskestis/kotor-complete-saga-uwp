@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "k1_serum.hpp"
 #include <array>
 #include <chrono>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <ostream>
-#include <set>
 #include <string>
 
 namespace k1pc {
@@ -23,11 +22,6 @@ bool repairBoardingCutscene(const std::filesystem::path& game, std::ostream& log
     };
     try {
         const auto modules=game/"modules", overrides=game/"Override";
-        auto lower=[](const fs::path& path) {
-            auto name=path.filename().string();
-            for (char& c:name) if (c>='A' && c<='Z') c=char(c-'A'+'a');
-            return name;
-        };
         // Entries 167 and 168 of this exact RIM. The local stack slots
         // of the two actors differ, as do the source and result hashes.
         static constexpr struct {
@@ -46,58 +40,20 @@ bool repairBoardingCutscene(const std::filesystem::path& game, std::ostream& log
              "315f3ddffae6129ec132e7b34bb7325f9102f065d009eae3cfbb410dfa53b3f7"}
         };
         constexpr std::size_t extra=109;
-        // Never adopt an empty, linked, custom or differently cased Override.
-        // Recognize each exact guard independently so an interrupted installation
-        // alongside the Taris alias can finish without replacing either file.
-        struct Existing {
-            bool serum=false;
-            std::array<bool,2> guard{};
-            bool any() const { return serum || guard[0] || guard[1]; }
-        };
-        auto compatible=[&](Existing& found) {
-            if (!fs::is_directory(fs::symlink_status(game)) ||
-                !fs::is_directory(fs::symlink_status(modules))) return false;
-            for (const auto& file:fs::directory_iterator(game)) {
-                if (lower(file.path().extension())==".mod") return false;
-                if (lower(file.path())!="override") continue;
-                if (file.path().filename()!="Override" || !fs::is_directory(file.symlink_status()))
-                    return false;
-                for (const auto& entry:fs::directory_iterator(file.path())) {
-                    if (!fs::is_regular_file(entry.symlink_status())) return false;
-                    if (entry.path().filename()=="hasserum.ncs") {
-                        if (!matches(entry.path(),"8f01c6dd1c042300130d6e804ff508513946be3ca1d4e892a827b0df60fdf766"))
-                            return false;
-                        found.serum=true;
-                        continue;
-                    }
-                    const auto i=entry.path().filename()==scripts[0].file ? 0 : 1;
-                    if (entry.path().filename()!=scripts[i].file || entry.file_size()!=scripts[i].size+extra ||
-                        !matches(entry.path(),scripts[i].result)) return false;
-                    found.guard[i]=true;
-                }
-                if (!found.any()) return false;
-            }
-            // This release has 117 pairs of module and script archives.
-            std::set<std::string> archives;
-            for (const auto& entry:fs::directory_iterator(modules)) {
-                if (lower(entry.path().extension())!=".rim" ||
-                    !fs::is_regular_file(entry.symlink_status()) ||
-                    !archives.insert(lower(entry.path().stem())).second ||
-                    archives.size()>234) return false;
-            }
-            for (const auto& name:archives) {
-                const bool isScript=name.size()>2 && name.compare(name.size()-2,2,"_s")==0;
-                if (!archives.count(isScript ? name.substr(0,name.size()-2) : name+"_s"))
+        auto compatible=[&](override_detail::Installed& found) {
+            if (!override_detail::inspect(game,found,matches)) return false;
+            for (const auto& script:scripts) {
+                if (found.count(script.file) && fs::file_size(overrides/script.file)!=script.size+extra)
                     return false;
             }
             return true;
         };
-        Existing installed;
+        override_detail::Installed installed;
         if (!compatible(installed)) {
             report("skipped, existing override or custom module left unchanged");
             return false;
         }
-        if (installed.guard[0] && installed.guard[1]) {
+        if (installed.count(scripts[0].file) && installed.count(scripts[1].file)) {
             report("verified both existing local cutscene guards"); return false;
         }
         static constexpr struct { const char* file; const char* sha; } stock[]={
@@ -195,28 +151,20 @@ bool repairBoardingCutscene(const std::filesystem::path& game, std::ostream& log
             }
         }
         for (std::size_t i=0;i<files.size();++i) {
-            if (installed.guard[i]) continue;
-            Existing current;
-            if (!compatible(current) || current.serum!=installed.serum || current.guard!=installed.guard) {
+            if (installed.count(scripts[i].file)) continue;
+            override_detail::Installed current;
+            if (!compatible(current) || current!=installed) {
                 report("skipped, installation changed"); return false;
             }
-            if (!installed.any()) {
+            if (installed.empty()) {
                 fs::rename(folder,overrides); // publish both together
                 cleanup.active=false;
                 break;
             }
-            // Publish a complete file without overwriting a concurrent mod.
-            // Windows CRT rename refuses an existing target. POSIX rename
-            // replaces it, so use an exclusive link and unlink the stage there.
-            const auto destination=overrides/scripts[i].file;
-#ifdef _WIN32
-            if (::_wrename(files[i].c_str(),destination.c_str())!=0) {
+            if (!override_detail::publish(files[i],overrides/scripts[i].file)) {
                 report("skipped, could not add local script"); return false;
             }
-#else
-            fs::create_hard_link(files[i],destination);
-#endif
-            installed.guard[i]=true;
+            installed.insert(scripts[i].file);
         }
         report("installed local cutscene timing adjustment and both delayed guards");
         return true;

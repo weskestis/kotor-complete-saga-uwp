@@ -1,6 +1,8 @@
 # KOTOR I on Xbox Series X Developer Mode
 
-## 0.2.3.0 • x64 UWP
+## 0.2.4.0 • x64 UWP
+
+This update covers the menu focus transition, movement on slow frames, controller reconnection and interrupted save recovery. It also corrects specific Taris, Dantooine and Anchorhead conversations in a verified English GOG installation. See the player guide for what can be recovered and how to preserve your saves. Physical Xbox installation, audio, performance and suspend behavior still require device testing.
 
 This branch runs the original English GOG 1.03 Windows executable under Boxedwine. The game handles character creation, dialogue, scripts, combat, movies and saves. The earlier first-person demo and its quest code are bypassed.
 

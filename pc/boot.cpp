@@ -6,6 +6,7 @@
 #include "k1_import.hpp"
 #include "k1_serum.hpp"
 #include "k1_boarding.hpp"
+#include "k1_quests.hpp"
 #include "k1_movie.hpp"
 #include "k1_save_recovery.hpp"
 #include "k1_visual.hpp"
@@ -55,7 +56,7 @@ int k1Boot() {
         if(!k1Locations(folder,package,1024))throw std::runtime_error("Xbox storage is unavailable.");
         const fs::path state(folder),installed(package);
         log.open(state/"K1-boot.log",std::ios::app);
-        log<<"KOTOR I 0.2.3.0 / startup"<<std::endl;
+        log<<"KOTOR I 0.2.4.0 / startup"<<std::endl;
         k1Progress(-3,"Checking the installed copy of Knights of the Old Republic.");
         k1pc::importIfPresent(state,installed,log,[](int pct,const std::string& status){
             k1Progress(pct,status.c_str());
@@ -67,6 +68,7 @@ int k1Boot() {
         log<<"PC game folder "<<game.filename().string()<<std::endl;
         k1pc::repairSerumHook(game,log,digestMatches);
         k1pc::repairBoardingCutscene(game,log,digestMatches);
+        k1pc::repairQuestChecks(game,log,digestMatches);
         k1pc::repairTravelMovie(game,log,digestMatches);
         k1save::recover(state,game,log);
         auto args=k1pc::launch(state,installed,game);

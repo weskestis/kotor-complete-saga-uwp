@@ -194,6 +194,33 @@ int main(int argc,char** argv) {
     fs::remove(first);
     install(accept,true);
     check(readFile(first)==saved,"could not restore missing first guard");
+    // A verified quest-only directory also belongs to the app. A filename
+    // on its own is insufficient, including when only one guard is missing.
+    fs::remove(serum);
+    fs::remove(first);
+    fs::remove(second);
+    const auto& quest=k1pc::quest_detail::changes[0];
+    const auto file=dir/quest.file;
+    auto verified=[&](const fs::path& p,const char* hash) {
+        return p!=file || (std::string(hash)==quest.result && readFile(p)=="verified");
+    };
+    writeFile(file,"modified");
+    install(verified);
+    check(!fs::exists(first) && !fs::exists(second) && readFile(file)=="modified",
+          "adopted modified quest file");
+    writeFile(file,"verified");
+    stamp=fs::last_write_time(file);
+    install(verified,true);
+    check(readFile(first)==saved && readFile(file)=="verified" && fs::last_write_time(file)==stamp,
+          "failed to restore guards alongside a quest file");
+    verifyGuard(a,b,readFile(second),true);
+    fs::remove(second);
+    writeFile(file,"modified");
+    install(verified);
+    check(!fs::exists(second) && readFile(first)==saved,"ignored modified quest on retry");
+    writeFile(file,"verified");
+    install(verified,true);
+    verifyGuard(a,b,readFile(second),true);
     fs::remove_all(dir);
     std::error_code error;
     fs::create_directory(game/"elsewhere");
