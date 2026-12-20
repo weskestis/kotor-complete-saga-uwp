@@ -255,6 +255,36 @@ int main(){
         assert(calls==4&&glGetError()==GL_NO_ERROR);
     }
 
+    // Movie-to-credits transition. The X drawable shrinks but the emulated
+    // display, real viewport and host buffer keep their original size.
+    glViewport(0,0,1024,768);
+    glClearColor(1,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0,288,640,240);
+    glClearColor(0,0,1,1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glScissor(0,528,640,240);
+    glClearColor(0,1,0,1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    blits=0;
+    scale.present(w,1024,768,640,480);
+    assert(blits==2&&glIsEnabled(GL_SCISSOR_TEST));
+    glDisable(GL_SCISSOR_TEST);
+    pixel(10,12,0,0,255);
+    pixel(1000,12,0,0,255);
+    pixel(10,755,0,255,0);
+    pixel(1000,755,0,255,0);
+    glClearColor(1,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    blits=0;
+    scale.present(w,1024,768,1024,768);
+    glViewport(0,0,512,384);
+    scale.present(w,1024,768,640,480);
+    assert(!blits&&glGetError()==GL_NO_ERROR);
+    glViewport(0,0,1024,768);
+    pixel(1000,755,255,0,0);
+
     // A failed D3D transfer must leave a usable Classic frame and allow retry.
     k1video::toggle();
     fail=true;

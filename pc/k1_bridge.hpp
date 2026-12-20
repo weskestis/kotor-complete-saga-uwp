@@ -266,14 +266,28 @@ struct K1Scale {
         width=w;height=h;
         return true;
     }
-    void present(SDL_Window* host,int w,int h) {
+    void present(SDL_Window* host,int w,int h,int guestW=0,int guestH=0) {
         int dw=0,dh=0;
         SDL_GL_GetDrawableSize(host,&dw,&dh);
         if(w<=0||h<=0||dw<w||dh<h) {
             k1scene::currentDepth().consume(w,h);
             return;
         }
-        GLuint processed=effects.prepare(w,h);
+        // The movie-to-credits transition can bind a 640x480 X drawable
+        // inside a larger guest surface. Its content is top-left aligned.
+        // Respect the guest window without resizing the input or CoreWindow.
+        int srcY=0;
+        if(guestW==640 && guestH==480 && w>guestW && h>guestH) {
+            GLint vp[4]{};
+            glGetIntegerv(GL_VIEWPORT,vp);
+            if(vp[0]==0 && vp[1]==0 && vp[2]==w && vp[3]==h) {
+                k1scene::currentDepth().consume(w,h);
+                srcY=h-guestH;
+                w=guestW;
+                h=guestH;
+            }
+        }
+        GLuint processed=srcY?0:effects.prepare(w,h);
         if(!processed&&dw==w&&dh==h)return;
         if(!ext_glBindFramebuffer||!ext_glBlitFramebuffer)return;
         GLint oldDraw=0,oldRead=0;
@@ -290,7 +304,7 @@ struct K1Scale {
             GLint read=0;
             glGetIntegerv(GL_READ_BUFFER,&read);
             glReadBuffer(GL_BACK);
-            ext_glBlitFramebuffer(0,0,w,h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+            ext_glBlitFramebuffer(0,srcY,w,srcY+h,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_NEAREST);
             glReadBuffer(read);
         }
         ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);

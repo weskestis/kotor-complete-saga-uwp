@@ -268,8 +268,13 @@ void KOpenGLSdl::glSwapBuffers(KThread* thread, const std::shared_ptr<XDrawable>
         BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(contextMutex);
         current = contextsById.get(thread->currentContext);
     }
-    if (current && current->context == SDL_GL_GetCurrentContext())
-        current->scale.present(window->window, screen->screenWidth(), screen->screenHeight());
+    if (current && current->context == SDL_GL_GetCurrentContext()) {
+        d->lockData();
+        const U32 guestWidth = d->width(), guestHeight = d->height();
+        d->unlockData();
+        current->scale.present(window->window, screen->screenWidth(), screen->screenHeight(),
+                               guestWidth, guestHeight);
+    }
     SDL_GL_SwapWindow(window->window);
 }
 
