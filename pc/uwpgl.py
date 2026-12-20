@@ -19,6 +19,7 @@ def section(text, start, after, replacement):
 
 def desktop(header, cpp):
     cpp = once(cpp, '#include "knativescreenSDL.h"', '''#include "knativescreenSDL.h"
+#include "../../pc/k1_pacing.hpp"
 #include <mutex>
 std::mutex k1WindowLock;''')
     header = once(header, "    U32 bitsSize;", """    U32 bitsSize = 0;
@@ -167,11 +168,21 @@ void KNativeScreenSDL::recreateMainWindow() {
     cpp = once(cpp, "    destroyTextureCache();", """    if (window && desktopContext) SDL_GL_MakeCurrent(window, desktopContext);
     desktopContext = nullptr;
     destroyTextureCache();""")
+    # Report a stable emulated rate for the game's 60 Hz mode. SDL can
+    # return zero, the actual 120 Hz display rate or no display at all.
+    cpp = section(cpp, "U32 KNativeScreenSDL::screenRate() {",
+                  "void KNativeScreenSDL::setTitle(", """U32 KNativeScreenSDL::screenRate() {
+    return k1video::guestHz;
+}
+
+""")
     return header, cpp
 
 
 # Keep the scaler in the same header used by the offscreen GL regression test.
 SCALE = """#include "../../../pc/k1_bridge.hpp"
+#include "../../../pc/k1_pacing.hpp"
+#include "../../../pc/k1_startup.hpp"
 
 """
 
@@ -196,7 +207,8 @@ SDLGlWindowPtr SDLGlWindow::createWindow(const std::shared_ptr<GLPixelFormat>& p
 """)
     gl = once(gl, "class SDLGlContext {\npublic:", SCALE + """class SDLGlContext {
 public:
-    K1Scale scale;""")
+    K1Scale scale;
+    k1video::FramePacer pacer;""")
     gl = once(gl, """    std::weak_ptr<SDLGlWindow> currentWindow;
     U32 lastUpdateTime = 0;""", """    std::atomic<U32> lastUpdateTime{0};""")
     gl = section(gl, "    shownGlWindows = 0;", "U32 KOpenGLSdl::glCreateContext(", """}
@@ -268,14 +280,19 @@ void KOpenGLSdl::glSwapBuffers(KThread* thread, const std::shared_ptr<XDrawable>
         BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(contextMutex);
         current = contextsById.get(thread->currentContext);
     }
-    if (current && current->context == SDL_GL_GetCurrentContext()) {
+    const bool bound = current && current->context == SDL_GL_GetCurrentContext();
+    bool visibleFrame = false;
+    if (bound) {
         d->lockData();
         const U32 guestWidth = d->width(), guestHeight = d->height();
         d->unlockData();
+        k1intro::startup.swap();
+        visibleFrame = guestWidth >= 320 && guestHeight >= 200;
         current->scale.present(window->window, screen->screenWidth(), screen->screenHeight(),
                                guestWidth, guestHeight);
     }
     SDL_GL_SwapWindow(window->window);
+    if (bound) current->pacer.afterSwap(visibleFrame);
 }
 
 """)

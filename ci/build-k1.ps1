@@ -104,7 +104,7 @@ exit /b %errorlevel%
     if (!$dep) { throw 'Missing x64 VCLibs' }
     Invoke-Checked python (@($script, $package[0].FullName, '--verify') + $wine)
     Copy-Item -LiteralPath $dep.FullName -Destination $out
-    Copy-Item -LiteralPath $package[0].FullName -Destination "$out\KotorSagaUWP_0.2.2.0_x64.msix"
+    Copy-Item -LiteralPath $package[0].FullName -Destination "$out\KotorSagaUWP_0.2.3.0_x64.msix"
 } finally {
     if ($cert) { Remove-Item -Path "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force }
     Stop-Transcript | Out-Null

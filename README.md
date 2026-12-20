@@ -1,12 +1,14 @@
 # KOTOR I on Xbox Series X Developer Mode
 
-## 0.2.2.0 • x64 UWP
+## 0.2.3.0 • x64 UWP
 
 This branch runs the original English GOG 1.03 Windows executable under Boxedwine. The game handles character creation, dialogue, scripts, combat, movies and saves. The earlier first-person demo and its quest code are bypassed.
 
 [Install and play](docs/KOTOR1-PC.md) · [Build and verification](docs/DX11.md) · [Runtime workflow](.github/workflows/pc-wine.yml)
 
-This update fixes an exit crash and improves save replacement, interrupted installation recovery, audio device changes, controller reconnection and graphics state handling. It keeps a recovery copy of a previous complete quicksave and autosave when space allows. It also adds local validation for campaign data and movie and audio decoding. For an update over a private 0.2.1.0 bundle, let the game finish importing first. Back up saves and install over the existing package.
+This update fixes a startup race that left the menu drawing into a minimized window. It also restores held movement after controller focus changes. A local 100 ms movement step limit prevents the player from accelerating backwards through walls on long frames. At speeds below 10 FPS the player may move more slowly. The host now checks for interrupted saves and recovers missing parts from a verified matching backup.
+
+The runtime fixes an exit crash and improves save replacement, interrupted installation recovery, audio device changes, controller reconnection and graphics state handling. It keeps a recovery copy of a previous complete quicksave and autosave when space allows. It also adds local validation for campaign data and movie and audio decoding. For an update over a private 0.2.1.0 bundle, let the game finish importing first. Back up saves and install over the existing package.
 
 The turret now accepts either stick for aiming. On slow frames, the original keyboard-style steering could send invalid camera coordinates and leave a black screen. The graphics host also corrects the dark ending’s undersized credits window.
 

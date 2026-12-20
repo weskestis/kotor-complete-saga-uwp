@@ -1,4 +1,4 @@
-# KOTOR I • 0.2.2.0
+# KOTOR I • 0.2.3.0
 
 ## Updating from the private 0.2.1.0 package
 
@@ -63,11 +63,19 @@ In Device Portal go to File Explorer → LocalAppData → KOTOR I → LocalState
 
 The first-person prologue checkpoints are separate from the original game's saves. If an installation stops, check K1-boot.log and retain the files already written. If the graphics pass cannot initialize, it falls back to Classic. If performance is low, switch back to Classic manually.
 
+## Startup and movement
+
+The movie player keeps focus during the opening logos even when a delayed request arrives for the covered game window. Controller movement resumes after a focus change if the same connected controller still reports a held stick. Action buttons are never replayed. The game sees 60 Hz and the host limits gameplay presentation to 60 FPS, including on 120 Hz output.
+
+The host checks the original executable and uses a smaller maximum time step for the local movement calculation in translated code. It leaves the executable on disk and the game clocks unchanged. Below 10 FPS movement slows. If you already saved outside a room, load the preceding save.
+
 ## Restoring a save after an interruption
 
 Before replacing an existing quicksave or autosave, the host tries to copy the previous complete slot into `K1-SaveBackups/QUICKSAVE.zip` or `K1-SaveBackups/AUTOSAVE.zip`. It keeps one previous version of each. A first save, low storage, an incomplete slot or a save above 256 MiB can leave you without a fresh backup. Keep separate manual saves.
 
-To restore a slot, close the game and copy your current saves somewhere safe. Download the corresponding ZIP from LocalState, extract it on your phone and replace only the matching numbered folder in `KOTOR1_PC/saves`. Check that the five files are directly in that numbered folder. Launch the game and choose Load Game.
+If an overwrite was interrupted, start the app normally first. The launcher can fill in missing quicksave and autosave files when every surviving file matches a validated backup and enough data remains to identify the slot. It preserves the originals and keeps a copy under `K1-SaveBackups` with `-interrupted-` in the folder name. Check `K1-boot.log` for a recovery entry. It skips deleted slots, mixed generations, modified files and thumbnail-only loss. It cannot reconstruct progress from a save that has already been overwritten with reset values.
+
+To restore a slot manually, close the game and copy your current saves somewhere safe. Download the corresponding ZIP from LocalState, extract it on your phone and replace only the matching numbered folder in `KOTOR1_PC/saves`. Check that the five files are directly in that numbered folder. Launch the game and choose Load Game.
 
 ## Endar Spire boarding scene
 

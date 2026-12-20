@@ -273,8 +273,19 @@ int main(int argc, char** argv) {""")
     for first in ('nullptr','&seePrefetch'):
         row=first+', nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &decodeHintNop,'
         edit(decoder,row,row.replace('nullptr, &decodeHintNop,','&decodeHintNop, &decodeHintNop,'))
+    # Specialize the existing local movement timestep threshold at decode
+    # time. Keep the original executable and all guest data untouched.
+    data=src/'source/emulation/cpu/x64/x64Data.cpp'
+    edit(data, '#include "x64Data.h"', '#include "x64Data.h"\n#include "../../../../pc/k1_motion.hpp"')
+    edit(data, """    result |= ((U32)this->fetch16()) << 16;
+    return result;""", """    result |= ((U32)this->fetch16()) << 16;
+    if ((this->startOfOpIp == k1motion::compare || this->startOfOpIp == k1motion::assign) &&
+        this->cpu->isBig() && !this->cpu->seg[CS].address) {
+        return k1motion::operand(*this->cpu->memory, this->startOfOpIp, this->ip, result);
+    }
+    return result;""")
     patch_audio(src)
-    for tool in ('corewindow.py','controls.py','vertex.py','multitex.py','saves.py','uwpgl.py'):
+    for tool in ('corewindow.py','controls.py','vertex.py','multitex.py','saves.py','uwpgl.py','ownership.py'):
         subprocess.run([sys.executable,str(Path(__file__).with_name(tool)),str(src)],check=True)
 
     patch_dispatch(src)

@@ -16,10 +16,13 @@
 #define OF(args) args
 #if defined(_MSC_VER) || defined(K1_BUNDLED_MINIZIP)
 #include "zip.h"
+#include "unzip.h"
 #elif __has_include(<minizip/zip.h>)
 #include <minizip/zip.h>
+#include <minizip/unzip.h>
 #else
 #include "zip.h"
+#include "unzip.h"
 #endif
 #pragma pop_macro("OF")
 
@@ -68,7 +71,10 @@ inline bool complete(const fs::path& path, const char* type, Size size) {
 inline bool writeFile(zipFile zip,const fs::path& file,const std::string& entry,Size size) {
     std::ifstream in(file,std::ios::binary);
     std::array<char,32768> bytes;
-    if(!in || zipOpenNewFileInZip(zip,entry.c_str(),nullptr,nullptr,0,nullptr,0,nullptr,0,0)!=ZIP_OK)
+    // A null file info writes invalid month/day zero to the ZIP directory.
+    zip_fileinfo info{};
+    info.dosDate=0x00210000; // 1980-01-01 00:00, the DOS epoch
+    if(!in || zipOpenNewFileInZip(zip,entry.c_str(),&info,nullptr,0,nullptr,0,nullptr,0,0)!=ZIP_OK)
         return false;
     while(size) {
         auto n=static_cast<unsigned>(size<bytes.size()?size:bytes.size());
@@ -76,6 +82,13 @@ inline bool writeFile(zipFile zip,const fs::path& file,const std::string& entry,
         size-=n;
     }
     return in.peek()==std::char_traits<char>::eof() && zipCloseFileInZip(zip)==ZIP_OK;
+}
+
+struct Part { const char* name; const char* type; Size size{}; fs::file_time_type stamp{}; };
+inline std::array<Part,5> slotParts(bool automatic) {
+    return {{{"savenfo.res","NFO V3.2"},{"GLOBALVARS.res","GVT V3.2"},
+             {"PARTYTABLE.res","PT  V3.2"},{"SAVEGAME.sav","MOD V1.0"},
+             {automatic?"pifo.ifo":"Screen.tga",automatic?"IFO V3.2":nullptr}}};
 }
 
 inline bool snapshot(const fs::path& state,const fs::path& slot,bool automatic) {
@@ -87,10 +100,7 @@ inline bool snapshot(const fs::path& state,const fs::path& slot,bool automatic) 
     const auto pending=out/(automatic?"AUTOSAVE.tmp":"QUICKSAVE.tmp");
     if(!fs::is_directory(fs::symlink_status(slot)) ||
        !fs::is_directory(fs::symlink_status(slot.parent_path())))return false;
-    struct Part { const char* name; const char* type; Size size{}; fs::file_time_type stamp{}; };
-    Part parts[]={{"savenfo.res","NFO V3.2"},{"GLOBALVARS.res","GVT V3.2"},
-                  {"PARTYTABLE.res","PT  V3.2"},{"SAVEGAME.sav","MOD V1.0"},
-                  {automatic?"pifo.ifo":"Screen.tga",automatic?"IFO V3.2":nullptr}};
+    auto parts=slotParts(automatic);
     Size total=0;
     for(auto& item:parts) {
         const auto file=slot/item.name;

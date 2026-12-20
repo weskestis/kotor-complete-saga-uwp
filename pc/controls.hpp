@@ -45,6 +45,7 @@ struct Pad {
     int lx = 0, ly = 0, rx = 0, ry = 0;
     float fx = 0, fy = 0;
     std::uint32_t last = 0;
+    int resumeOwner = -1;
     static constexpr int movePress = 12000, triggerPress = 13200;
     static constexpr float deadzone = 0.18f;
 
@@ -172,10 +173,30 @@ struct Pad {
 
     template<typename Emit> void focus(bool active, Emit emit) {
         enabled = active && !background;
-        if (!enabled) reset(emit);
+        if (!enabled) {
+            if (owner >= 0) resumeOwner = owner;
+            reset(emit);
+        }
     }
-    template<typename Emit> void deviceChanged(int instance, Emit emit) {
-        if (instance == owner) releaseController(emit);
+    template<typename Emit> void deviceChanged(int instance, Emit emit, bool remapped=false) {
+        if (instance == owner) {
+            if (remapped) resumeOwner = owner;
+            releaseController(emit);
+        }
+        if (!remapped && instance == resumeOwner) resumeOwner = -1;
+    }
+    // The last physical tilt may be unchanged for many frames. SDL sends
+    // no new motion event for that case. Restore only live walking input,
+    // never cached directions or action buttons, and only for the owner.
+    template<typename Read, typename Emit> void resumeMovement(Read read, Emit emit) {
+        if (!enabled || resumeOwner < 0) return;
+        const int id = resumeOwner;
+        resumeOwner = -1;
+        if (owner >= 0 || turret) return;
+        int x=0, y=0;
+        if (!read(id,x,y)) return;
+        controllerAxis(id,LX,x,emit);
+        controllerAxis(id,LY,y,emit);
     }
     template<typename Emit> void controllerButton(int instance, int button, bool down, Emit emit) {
         // SDL's extra buttons overlap our synthetic trigger and movement indices.

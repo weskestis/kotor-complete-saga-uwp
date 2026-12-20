@@ -111,6 +111,48 @@ static void checkDevices() {
     pair(KeyM);
 }
 
+static void checkResumeMovement() {
+    Pad p;
+    std::vector<std::pair<Action, bool>> events;
+    auto emit=[&](Action key, bool down) { events.emplace_back(key,down); };
+    auto expect=[&](Action key, bool down) {
+        verify(!events.empty() && events.front()==std::make_pair(key,down));
+        events.erase(events.begin());
+    };
+    int reads=0;
+    auto read=[&](int id,int& x,int& y) {
+        verify(id==7); ++reads; x=18000; y=-32000; return true;
+    };
+    p.controllerAxis(7, LY, 32000, emit);
+    p.controllerButton(7, A, true, emit);
+    p.controllerButton(7, LS, true, emit);
+    p.controllerButton(7, Menu, true, emit);
+    expect(KeyS,true); expect(Primary,true); expect(F5,true);
+    p.background=true;
+    p.focus(false,emit); p.focus(false,emit); p.focus(true,emit);
+    expect(Primary,false); expect(F5,false); expect(KeyS,false);
+    p.resumeMovement(read,emit);
+    verify(reads==0 && events.empty() && p.owner==-1);
+    p.background=false;
+    p.focus(true,emit); p.resumeMovement(read,emit); p.resumeMovement(read,emit);
+    expect(KeyD,true); expect(KeyW,true);
+    verify(reads==1 && events.empty() && p.owner==7 && !p.shifted && p.buttons.load()==0);
+    p.deviceChanged(7,emit,true); p.resumeMovement(read,emit);
+    expect(KeyW,false); expect(KeyD,false); expect(KeyD,true); expect(KeyW,true);
+    p.focus(false,emit); p.deviceChanged(7,emit);
+    p.focus(true,emit); p.resumeMovement(read,emit);
+    expect(KeyW,false); expect(KeyD,false);
+    verify(reads==2 && events.empty() && p.owner==-1);
+    p.controllerAxis(7, LY, -32000, emit); p.focus(false,emit); p.focus(true,emit);
+    p.resumeMovement([](int, int& x, int& y){x=0; y=0; return true;},emit);
+    expect(KeyW,true); expect(KeyW,false);
+    verify(events.empty() && p.owner==-1);
+    p.controllerAxis(7, LY, -32000, emit); p.focus(false,emit); p.focus(true,emit);
+    p.resumeMovement([](int,int&,int&){return false;},emit); p.resumeMovement(read,emit);
+    expect(KeyW,true); expect(KeyW,false);
+    verify(events.empty() && p.owner==-1 && reads==2);
+}
+
 static void checkTurretTransitions() {
     Pad p;
     std::vector<std::pair<Action, bool>> events;
@@ -337,6 +379,7 @@ static void checkRandomTransitions() {
 
 int main() {
     checkDevices();
+    checkResumeMovement();
     checkTurretTransitions();
     checkTurretKeyboard();
     checkTurretMotion();
