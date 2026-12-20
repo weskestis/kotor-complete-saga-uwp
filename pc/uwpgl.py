@@ -410,7 +410,20 @@ extern std::mutex k1WindowLock;''')
 
 
 def patch(root):
+    common = root / 'source/opengl/glcommon.cpp'
+    c = common.read_text(encoding='utf-8')
+    mark = 'static Int99Callback gl_callback[GL_FUNC_COUNT];'
+    c = once(c,mark, """void k1BeforeClear(unsigned mask) noexcept;
+static void k1CaptureClear(CPU* cpu) {
+    k1BeforeClear(ARG1);
+    glcommon_glClear(cpu);
+}
+""" + mark)
+    mark = '    gl_callback[kXCreateContext] = gl_common_XCreateContext;'
+    c = once(c,mark,'    gl_callback[Clear] = k1CaptureClear;\n'+mark)
+    common.write_text(c,encoding='utf-8')
     header = root / 'platform/sdl/knativescreenSDL.h'
+
     screen = root / 'platform/sdl/knativescreenSDL.cpp'
     graphics = root / 'source/opengl/sdl/sdlgl.cpp'
     events = root / 'platform/sdl/knativeinputSDL.cpp'

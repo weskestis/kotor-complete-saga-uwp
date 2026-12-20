@@ -79,7 +79,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
     if (amount <= 0.0) return src;
 
     float occlusion = 0.0;
-    float coverage = 0.70;
+    float coverage = 0.82;
     [branch] if (hasDepth > 0.5)
     {
         float z = depthMap.Load(int3(pixel, 0));
@@ -101,7 +101,7 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
                     0.20 * (contact(b.x, b.y) + contact(b.z, b.w));
         float4 variation = max(abs(a), abs(b));
         float relief = max(max(variation.x, variation.y), max(variation.z, variation.w));
-        coverage = 0.18 + 0.82 * smoothstep(0.0002, 0.005, relief);
+        coverage = 0.50 + 0.50 * smoothstep(0.0002, 0.005, relief);
     }
 
     float2 uv = pos.xy * invSize;
@@ -132,13 +132,13 @@ float4 PSMain(float4 pos : SV_Position) : SV_Target
 
     // Recover fine detail on low-contrast textures, not on AA edges.
     float residual = y - 0.25 * (w + e + n + s);
-    float detail = clamp(residual * 0.29, -0.016, 0.016) *
+    float detail = clamp(residual * 0.38, -0.022, 0.022) *
                    (1.0 - smoothstep(0.10, 0.28, contrast));
     float toe = 1.0 - y;
-    float curve = toe * (0.24 * (y - 0.40) + 0.11 * toe * toe * toe * toe);
-    float gain = (1.0 + curve + detail / max(y, 0.12)) * (1.0 - 0.16 * occlusion);
+    float curve = toe * (0.32 * (y - 0.39) + 0.17 * toe * toe * toe * toe);
+    float gain = (1.0 + curve + detail / max(y, 0.12)) * (1.0 - 0.22 * occlusion);
     rgb *= min(gain, rcp(max(peak(rgb), 0.001)));
-    rgb += (1.0 - rgb) * glowAt(uv) * 0.16;
+    rgb += (1.0 - rgb) * glowAt(uv) * 0.26;
     return float4(lerp(src.rgb, saturate(rgb), saturate(amount) * coverage *
                        (1.0 - protect)), src.a);
 }
