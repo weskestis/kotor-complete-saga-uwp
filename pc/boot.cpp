@@ -5,6 +5,7 @@
 #include "launch.hpp"
 #include "k1_import.hpp"
 #include "k1_serum.hpp"
+#include "k1_boarding.hpp"
 #include "k1_visual.hpp"
 #include <thread>
 #include <chrono>
@@ -62,6 +63,7 @@ int k1Boot() {
            !digestMatches(game/"binkw32.dll","2d0ae23a6175dc7b635c402a5e7e9542e923c0d1c376a8c5ef876ca0d5959d23"))
             throw std::runtime_error("Check that swkotor.exe, Mss32.dll and binkw32.dll match your original GOG 1.03 copy.");
         k1pc::repairSerumHook(game,log,digestMatches);
+        k1pc::repairBoardingCutscene(game,log,digestMatches);
         auto args=k1pc::launch(state,installed,game);
         std::vector<const char*> ptrs;
         for(auto& arg:args)ptrs.push_back(arg.c_str());

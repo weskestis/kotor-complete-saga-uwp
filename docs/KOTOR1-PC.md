@@ -53,6 +53,7 @@ In Device Portal go to File Explorer → LocalAppData → KOTOR I → LocalState
 | K1-SaveBackups | Previous complete quicksave and autosave when available |
 | KOTOR1_PC/swkotor.ini | Original PC game settings |
 | KOTOR1_PC/Override/hasserum.ncs | Local copy of the original serum check for the infected outcasts |
+| KOTOR1_PC/Override/k_pend_cut2_2.ncs | Local timing correction for the Endar Spire boarding scene |
 | K1-graphics.txt | Remastered or Classic. Put Classic on the first line to disable the graphics pass before launch. |
 | K1-boot.log | Game import and initial checks |
 | K1-session.log | Runtime and graphics diagnostics |
@@ -64,6 +65,10 @@ The first-person prologue checkpoints are separate from the original game's save
 Before replacing an existing quicksave or autosave, the host tries to copy the previous complete slot into `K1-SaveBackups/QUICKSAVE.zip` or `K1-SaveBackups/AUTOSAVE.zip`. It keeps one previous version of each. A first save, low storage, an incomplete slot or a save above 256 MiB can leave you without a fresh backup. Keep separate manual saves.
 
 To restore a slot, close the game and copy your current saves somewhere safe. Download the corresponding ZIP from LocalState, extract it on your phone and replace only the matching numbered folder in `KOTOR1_PC/saves`. Check that the five files are directly in that numbered folder. Launch the game and choose Load Game.
+
+## Endar Spire boarding scene
+
+In one opening scene the game can wait indefinitely for a soldier to fall. A local script copy changes the delay before removing his scripted protection from 0.4 seconds to zero. The scheduled attack and the original conversation resume event are unchanged. The launcher verifies the original GOG 1.03 archives and the local copy. It skips other mods and existing custom overrides. If an earlier version stalled here, load a save before the encounter.
 
 ## Taris infected outcasts
 

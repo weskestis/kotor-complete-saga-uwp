@@ -18,6 +18,8 @@ done
 "$work/import" "$work/import-data"
 "${cxx[@]}" tests/serum_test.cpp -o "$work/serum"
 "$work/serum"
+"${cxx[@]}" tests/boarding_test.cpp -o "$work/boarding"
+"$work/boarding"
 "${cxx[@]}" tests/k1_dispatch_test.cpp -o "$work/dispatch"
 "$work/dispatch"
 "${cxx[@]}" tests/k1_audio_test.cpp "${sdlflags[@]}" "${sdllibs[@]}" -o "$work/audio"
