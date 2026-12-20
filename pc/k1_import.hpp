@@ -2,7 +2,9 @@
 #pragma once
 #include "launch.hpp"
 #include <array>
+#include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <ostream>
 #include <set>
@@ -153,13 +155,13 @@ public:
         Cursor c{index.data(),index.size()};
         U64 entries = c.read(4);
         require(entries && entries <= 100000, "Invalid game file count.");
-        std::set<std::string> paths;
+        std::map<std::string,U64> paths;
         for (U64 i = 0; i < entries; ++i) {
             U64 length = c.read(8), compressed = c.read(8);
             auto check = static_cast<U32>(c.read(4));
             auto name = c.text(static_cast<size_t>(c.read(2)));
             safeName(name);
-            require(paths.insert(lower(name)).second, "Duplicate game file " + name);
+            require(paths.emplace(lower(name),length).second, "Duplicate game file " + name);
             require(length <= 2048 * MiB && length <= maxData - total &&
                     compressed && compressed <= stored, "Invalid lengths in game index.");
             total += length;
@@ -168,16 +170,21 @@ public:
         }
         require(!stored && !c.left && total && items.back().name == "swkotor.exe",
                 "Incomplete KOTOR1 index.");
-        for (const char* s : {"dialog.tlk","chitin.key","mss32.dll","binkw32.dll",
+        for (const char* s : {"swkotor.exe","dialog.tlk","chitin.key","mss32.dll","binkw32.dll",
              "data/models.bif","data/scripts.bif","data/2da.bif","data/templates.bif",
              "modules/end_m01aa.rim","modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim",
              "texturepacks/swpc_tex_gui.erf","texturepacks/swpc_tex_tpa.erf","data/sounds.bif",
-             "streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik","movies/01a.bik"})
-            require(paths.count(s) != 0, std::string("Incomplete KOTOR1 pack, missing ") + s);
+             "streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik","movies/01a.bik"}) {
+            auto entry = paths.find(s);
+            require(entry != paths.end() && entry->second != 0,
+                    std::string("Incomplete KOTOR1 pack, missing or empty ") + s);
+        }
         // Reject file/directory collisions before creating any paths.
-        for (const auto& path : paths)
+        for (const auto& entry : paths) {
+            const auto& path = entry.first;
             for (auto p = path.find('/'); p != std::string::npos; p = path.find('/',p+1))
                 require(!paths.count(path.substr(0,p)), "Invalid directory in game index.");
+        }
     }
 
     void take(Byte* output, U64 n) {
@@ -217,33 +224,51 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
         std::error_code ec;
         auto disk = fs::space(dest.parent_path(),ec);
         if (!ec && disk.available < reader.total + 128 * MiB)
-            throw std::runtime_error("Insufficient space for the game. Free at least 4 GB.");
+            throw std::runtime_error("Insufficient space for the game. Allow at least " +
+                std::to_string((reader.total + 128 * MiB + MiB - 1) / MiB) + " MiB free.");
     }
     makeFolder(dest);
-    if (!existsHere(marker)) {
-        require(!existsHere(temp), "Existing .k1-unpacking file, refusing to replace it.");
-        std::ofstream m(marker,std::ios::binary);
-        m << "K1PACK01\n";
-        m.close();
-        require(bool(m), "Cannot start game installation. Check free space.");
-    } else {
-        require(plain(marker), "Invalid import marker.");
+    const std::string signature = "K1PACK01\n";
+    if (existsHere(marker)) {
+        require(fs::is_regular_file(fs::symlink_status(marker)), "Invalid import marker.");
+        const auto length = fs::file_size(marker);
+        require(length <= signature.size(), "Unexpected import marker.");
+        std::string saved(static_cast<size_t>(length),'\0');
         std::ifstream f(marker,std::ios::binary);
-        std::string line;
-        require(bool(std::getline(f,line)) && line == "K1PACK01", "Unexpected import marker.");
-        if (existsHere(temp)) {
+        require(f.read(saved.data(),static_cast<std::streamsize>(length)) &&
+                signature.compare(0,saved.size(),saved) == 0, "Unexpected import marker.");
+        f.close();
+        // An interruption while creating the marker leaves a short prefix.
+        // It cannot authorize deleting a temporary file from another install.
+        if (saved.size() < signature.size()-1) {
+            require(!existsHere(temp), "Incomplete import marker with an existing temporary file.");
+            fs::remove(marker);
+        } else if (existsHere(temp)) {
             require(fs::is_regular_file(fs::symlink_status(temp)), "Invalid import temporary file.");
             fs::remove(temp);
         }
+    }
+    if (!existsHere(marker)) {
+        require(!existsHere(temp), "Existing .k1-unpacking file, refusing to replace it.");
+        std::ofstream m(marker,std::ios::binary);
+        m << signature;
+        m.close();
+        require(bool(m), "Cannot start game installation. Check free space.");
     }
     auto input = std::make_unique<Byte[]>(block);
     auto output = std::make_unique<Byte[]>(block);
     U64 done = 0, nextNotice = 0;
     int logged = -1;
+    using Clock = std::chrono::steady_clock;
+    auto nextRefresh = Clock::now();
     auto tick = [&](size_t n, const std::string& name) {
         done += n;
-        if (done < nextNotice) return;
+        // The progress callback also pumps CoreWindow events. Many small
+        // files on slow storage can take seconds to reach the byte threshold.
+        auto now = Clock::now();
+        if (done < nextNotice && now < nextRefresh) return;
         nextNotice = done + 2 * MiB;
+        nextRefresh = now + std::chrono::milliseconds(150);
         int pct = (std::min)(99,static_cast<int>(done * 100 / reader.total));
         if (pct / 5 != logged) {
             logged = pct / 5;
@@ -259,6 +284,7 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
             dir /= parent;
             if (dirs.insert(dir).second) makeFolder(dir);
         }
+        if (!item.length) tick(0,item.name);
         if (existsHere(path)) {
             // A resume only skips files that have been verified on disk.
             const auto conflict = "Different file already installed: " + item.name +
@@ -266,6 +292,7 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
             require(fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path) == item.length,
                     conflict);
             std::ifstream f(path,std::ios::binary);
+            require(bool(f),conflict);
             U64 left = item.length;
             U32 sum = 0;
             while (left) {
@@ -324,10 +351,9 @@ inline bool importIfPresent(const fs::path& state, const fs::path& installed,
                             std::ostream& log, Progress progress = {}) {
     const auto dest = state / "KOTOR1_PC";
     const bool unfinished = isFolder(dest) && bundle::existsHere(dest / ".k1-importing");
-    if (!unfinished) {
-        // Existing manual installs keep their saves, settings and any mods.
-        try { (void)locate(state); return false; } catch (const std::runtime_error&) {}
-    }
+    // A complete manual install takes priority even if an unrelated import
+    // was interrupted. locate() ignores folders with an active import marker.
+    try { (void)locate(state); return false; } catch (const std::runtime_error&) {}
     for (const auto& base : {state,installed}) {
         if (base.empty() || !isFolder(base)) continue;
         bool single = bundle::existsHere(base / bundle::partName(1,true));

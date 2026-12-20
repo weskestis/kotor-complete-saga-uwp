@@ -93,17 +93,45 @@ static_assert(SDL_CONTROLLER_BUTTON_A == int(k1pad::A) &&
     KNativeSystem::warpMouse(xToScreen(x), yToScreen(y));
 #endif""")
     c = replace(c, "        y = (int)height;", "        y = (int)height-1;")
+    c = replace(c, "if (mods & KMOD_ALT) {\n        modifiers |= NATIVE_CONTROL_MASK;",
+                "if (mods & KMOD_ALT) {\n        modifiers |= NATIVE_ALT_MASK;")
     c = replace(c, "    U32 modifiers = 0;", """    U32 modifiers = 0;
     const unsigned pressed = pad.buttons.load();
     if (pressed & 1) modifiers |= NATIVE_LEFT_BUTTON_MASK;
     if (pressed & 2) modifiers |= NATIVE_RIGHT_BUTTON_MASK;""")
     c = replace(c, "    if (SDL_WaitEventTimeout(&e, ms) == 1) {", """    tickVirtualMouse();
     if (SDL_WaitEventTimeout(&e, ms > 8 ? 8 : ms) == 1) {""")
-    c = replace(c, "    for (int i = 0; i < connected; i++) {",
-                "    for (int i = 0; i < connected && i < NUM_CONTROLLERS; i++) {")
+    c = section(c, "void KNativeInputSDL::refreshControllers()", "#ifndef SDLK_NUMLOCK", """
+void KNativeInputSDL::refreshControllers() {
+    // Closing a live controller discards its held state. SDL may then omit
+    // the release when another gamepad is plugged in during a drag or walk.
+    for (auto& padHandle : _gameControllers) {
+        if (padHandle && !SDL_GameControllerGetAttached(padHandle)) {
+            SDL_GameControllerClose(padHandle);
+            padHandle = nullptr;
+        }
+    }
+    const int connected = SDL_NumJoysticks();
+    for (int i = 0; i < connected; ++i) {
+        const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        if (id < 0 || !SDL_IsGameController(i) || SDL_GameControllerFromInstanceID(id)) continue;
+        for (auto& padHandle : _gameControllers) {
+            if (!padHandle) {
+                padHandle = SDL_GameControllerOpen(i);
+                break;
+            }
+        }
+    }
+}
+
+""")
     c = replace(c, "bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {", """
 bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
     auto emit = [this](k1pad::Action action, bool down) {
+        if (action == k1pad::ToggleGraphics) {
+            if (down) k1video::toggle();
+            return;
+        }
         // Use guest coordinates directly. Rounding through a fractional
         // host display transform would move clicks away from menu items.
         if (action < k1pad::Primary) {
@@ -122,40 +150,37 @@ bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
             server->mouseButton(b, px, py, false);
         }
     };
-    const bool lost = e->type == SDL_APP_WILLENTERBACKGROUND ||
-        (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_LOST);
-    const bool gained = e->type == SDL_APP_DIDENTERFOREGROUND ||
-        (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
-                                        e->window.event == SDL_WINDOWEVENT_SHOWN));
-    if (lost || e->type == SDL_QUIT) {
-        pad.reset(emit);
-        pad.enabled = false;
+    if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND) {
+        pad.background = true;
+        pad.focus(false, emit);
+    } else if (e->type == SDL_APP_DIDENTERFOREGROUND) {
+        pad.background = false;
+        pad.focus(true, emit);
+    } else if (e->type == SDL_QUIT ||
+               (e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
+        pad.focus(false, emit);
+    } else if (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                                               e->window.event == SDL_WINDOWEVENT_SHOWN)) {
+        pad.focus(true, emit);
     }
-    if (gained) pad.enabled = true;
+    if ((e->type == SDL_KEYDOWN || e->type == SDL_KEYUP) &&
+        !pad.keyboard(e->key.keysym.scancode, e->type == SDL_KEYDOWN, e->key.repeat != 0)) return true;
 """)
     c = replace(c, "        BOXEDWINE_RECORDER_HANDLE_MOUSE_MOVE(e->motion.x, e->motion.y);",
                 """        k1pad::Motion physical(e->motion.xrel, e->motion.yrel);
         pad.warp(xFromScreen(e->motion.x), yFromScreen(e->motion.y), width, height);
         BOXEDWINE_RECORDER_HANDLE_MOUSE_MOVE(e->motion.x, e->motion.y);""")
     c = c[:c.index("    // Basic gamepad mapping")] + """
-    } else if (e->type == SDL_CONTROLLERDEVICEADDED || e->type == SDL_CONTROLLERDEVICEREMOVED) {
-        if (e->type == SDL_CONTROLLERDEVICEREMOVED && e->cdevice.which == pad.owner)
-            pad.reset(emit);
+    } else if (e->type == SDL_CONTROLLERDEVICEADDED || e->type == SDL_CONTROLLERDEVICEREMOVED ||
+               e->type == SDL_CONTROLLERDEVICEREMAPPED) {
+        // Only ADDED uses the current device index. The other events carry
+        // the stable instance ID that owns the buttons and axes.
+        if (e->type != SDL_CONTROLLERDEVICEADDED) pad.deviceChanged(e->cdevice.which, emit);
         refreshControllers();
-    } else if (pad.enabled && (e->type == SDL_CONTROLLERBUTTONDOWN || e->type == SDL_CONTROLLERBUTTONUP)) {
-        if (pad.owner < 0 && e->type == SDL_CONTROLLERBUTTONDOWN) pad.owner=e->cbutton.which;
-        if (pad.owner == e->cbutton.which && pad.shifted &&
-            e->cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK && e->type == SDL_CONTROLLERBUTTONDOWN) {
-            k1video::toggle();
-            return true;
-        }
-        if (pad.owner == e->cbutton.which && e->cbutton.button <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT)
-            pad.change(e->cbutton.button, e->type == SDL_CONTROLLERBUTTONDOWN, emit);
-    } else if (pad.enabled && e->type == SDL_CONTROLLERAXISMOTION) {
-        if (pad.owner < 0 && (e->caxis.value < -7000 || e->caxis.value > 7000))
-            pad.owner=e->caxis.which;
-        if (pad.owner == e->caxis.which)
-            pad.axis(e->caxis.axis, e->caxis.value, emit);
+    } else if (e->type == SDL_CONTROLLERBUTTONDOWN || e->type == SDL_CONTROLLERBUTTONUP) {
+        pad.controllerButton(e->cbutton.which, e->cbutton.button, e->type == SDL_CONTROLLERBUTTONDOWN, emit);
+    } else if (e->type == SDL_CONTROLLERAXISMOTION) {
+        pad.controllerAxis(e->caxis.which, e->caxis.axis, e->caxis.value, emit);
     }
     return true;
 }

@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Offline structural check of an extracted English GOG KOTOR I installation.
 
-Run python tools/verify_game.py GAME_DIRECTORY. Reads the base files without using
-mods, executing game code, or emitting dialogue. A pass is not a playthrough.
+Reads the base files without using mods, executing code or emitting dialogue.
+A pass is not a playthrough. Unresolved names can occur in unused stock data,
+other modules or conditionally executed scripts. Review them in context.
 """
 import argparse
 from collections import Counter, deque
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -78,7 +80,7 @@ def check_binaries(root):
         require(sha256(load(root / fn, 8 * MIB)).hexdigest() == expected, f'Wrong build of {fn}')
 
 
-def read_key(root):
+def read_key(root, records_by_name):
     data = load(root / 'chitin.key', 8 * MIB)
     magic, count, nkeys, table, index = struct.unpack_from('<8s4I', data)
     require(magic == b'KEY V1  ' and 26 <= count <= 128 and 25836 <= nkeys <= 100000,
@@ -119,6 +121,8 @@ def read_key(root):
         typ, path, start, n = records.pop(rid)
         res = name(key)
         require(res and kind == typ, 'Invalid KEY type or name')
+        require((res, kind) not in records_by_name, 'Duplicate KEY resource name and type')
+        records_by_name[res, kind] = (path, start, n)
         kinds[kind] += 1
         if kind == NCS:
             scripts.add(res)
@@ -209,60 +213,102 @@ def read_rim(path, counts):
     return resources
 
 
-def trask_dialogue(record, script_names, strings):
-    """Read the actual DLG graph. Edges are structural, not evaluated checks."""
-    structs, fields, labels, payload, offsets, links = sections(record, DLG)
-    require(len(record) <= MIB and len(structs) <= 12000, 'Unexpected Trask dialogue size')
-    seen_fields = set()
-    rows = []
+DLG_FIELDS = {'entrylist': 15, 'replylist': 15, 'startinglist': 15, 'entrieslist': 15,
+              'replieslist': 15, 'script': 11, 'active': 11, 'endconversation': 11,
+              'endconverabort': 11, 'index': 4, 'text': 12}
+
+
+def rows_of(data, kind, strings):
+    """Validate every struct, including disconnected dialogue nodes."""
+    structs, fields, labels, payload, offsets, links = sections(data, kind)
+    nrows = len(structs) // 12
+    require(nrows <= 100000 and len(fields) <= 12 * 500000, 'Excessive GFF table')
+    keys = [name(k) for k, in struct.iter_unpack('<16s', labels)]
+    rows, seen, links_left = [], bytearray(len(fields) // 12), len(links) // 4
     for _, pos, n in struct.iter_unpack('<III', structs):
-        require(0 <= n <= 128, 'Invalid GFF field count')
-        ids = [pos] if n == 1 else struct.unpack_from(f'<{n}I', offsets, pos)
+        require(n <= min(len(seen), 4096), 'Invalid GFF field count')
+        ids = () if not n else (pos,) if n == 1 else struct.unpack_from(f'<{n}I', offsets, pos)
         row = {}
         for idx in ids:
-            require(idx not in seen_fields, 'Duplicate GFF field')
-            seen_fields.add(idx)
+            require(idx < len(seen) and not seen[idx], 'Duplicate or invalid GFF field')
+            seen[idx] = 1
             typ, label, val = struct.unpack_from('<III', fields, 12 * idx)
-            key = name(struct.unpack_from('<16s', labels, 16 * label)[0])
-            require(key and key not in row, 'Duplicate GFF label')
-            if key in ('entrylist', 'replylist', 'startinglist', 'entrieslist', 'replieslist'):
-                require(typ == 15, 'Invalid DLG list type')
+            key = keys[label]
+            if kind == DLG:
+                require(DLG_FIELDS.get(key, typ) == typ, 'Invalid DLG field type')
+            # Several global GOG conversations repeat an identical sound flag.
+            duplicate_flag = kind == DLG and typ == 0 and key == 'soundexists' and row.get(key) == val
+            require(key and (key not in row or duplicate_flag), 'Invalid or duplicate GFF label')
+            if typ == 15:  # list of struct indices
                 size, = struct.unpack_from('<I', links, val)
-                require(size <= len(structs) // 12, 'Excessive DLG link count')
-                row[key] = struct.unpack_from(f'<{size}I', links, val + 4)
-                require(all(i < len(structs)//12 for i in row[key]), 'Invalid DLG struct reference')
-            elif key in ('script', 'active', 'endconversation', 'endconverabort'):
-                require(typ == 11, 'Invalid DLG script field')
+                require(size <= nrows and size < links_left, 'Excessive GFF link count')
+                links_left -= size + 1
+                val = struct.unpack_from(f'<{size}I', links, val + 4)
+                require(all(i < nrows for i in val), 'Invalid GFF list reference')
+            elif typ == 14:
+                require(val < nrows, 'Invalid GFF struct reference')
+            elif typ == 11:  # ResRef
                 size = payload[val]
-                require(size <= 16, 'Excessive script reference length')
-                end = span(len(payload), val + 1, size, 'script reference')
-                res = name(bytes(payload[val + 1:end]))
-                row[key] = res
-            elif key == 'index':
-                require(typ == 4, 'Invalid DLG link')
-                row[key] = val
-            elif key == 'text':
-                require(typ == 12, 'Invalid DLG text field')
-                size, string_id, _ = struct.unpack_from('<III', payload, val)
-                span(len(payload), val+4, size, 'localized string')
-                require(size >= 8 and (string_id == 0xffffffff or string_id < strings),
-                        'Invalid TLK reference')
-                row[key] = string_id
+                require(size <= 16, 'Excessive resource reference length')
+                end = span(len(payload), val + 1, size, 'resource reference')
+                val = name(bytes(payload[val+1:end]))
+            elif typ == 12:  # localized string, possibly with inline translations
+                size, string_id, count = struct.unpack_from('<III', payload, val)
+                end = span(len(payload), val + 4, size, 'localized string')
+                require(size >= 8 and count <= (size - 8) // 8, 'Invalid localized string')
+                start = val + 12
+                for _ in range(count):
+                    length, = struct.unpack_from('<I', payload, start + 4)
+                    start = span(end, start + 8, length, 'inline string')
+                require(start == end, 'Invalid localized string size')
+                require(string_id == 0xffffffff or string_id < strings, 'Invalid TLK reference')
+                val = string_id
+            elif typ in (10, 13):
+                size, = struct.unpack_from('<I', payload, val)
+                end = span(len(payload), val + 4, size, 'string or blob')
+                val = (bytes(payload[val+4:end]).decode('latin1').lower()
+                       if key in ('tag', 'linkedto') and size <= 1024 else None)
+            elif typ in (6, 7, 9, 16, 17):
+                span(len(payload), val, {16: 16, 17: 12}.get(typ, 8), 'numeric field')
+            else:
+                require(typ <= 5 or typ == 8, f'Unknown GFF field type {typ}')
+            row[key] = val
         rows.append(row)
+    return rows
+
+
+def dialogue_graph(rows):
+    """Resolve entry/reply links, then walk from all starting conditions."""
     root = rows[0]
-    entries, replies = root['entrylist'], root['replylist']
-    queue = deque((False, rows[s]['index']) for s in root['startinglist'])
-    visited, choices = set(), []
+    groups = root['entrylist'], root['replylist']
+    require(len(set(groups[0] + groups[1])) == len(groups[0]) + len(groups[1]),
+            'Duplicate dialogue node')
+    edges = {}
+    for reply, group in enumerate(groups):
+        edge = 'entrieslist' if reply else 'replieslist'
+        for i, node in enumerate(group):
+            children = [rows[x]['index'] for x in rows[node][edge]]
+            require(all(isinstance(x, int) and 0 <= x < len(groups[1-reply]) for x in children),
+                    'Invalid dialogue node link')
+            edges[reply, i] = [(1-reply, child) for child in children]
+    queue = deque((0, rows[s]['index']) for s in root['startinglist'])
+    visited = set()
     while queue:
-        reply, i = queue.popleft()
-        if (reply, i) in visited:
-            continue
-        visited.add((reply, i))
-        group, edge = (replies, 'entrieslist') if reply else (entries, 'replieslist')
-        node = rows[group[i]]
-        if reply and node['script'] == 'k_pend_traskdl29':
-            choices.append((i, node['text']))
-        queue.extend((not reply, rows[link]['index']) for link in node[edge])
+        node = queue.popleft()
+        require(node in edges, 'Invalid dialogue starting link')
+        if node not in visited:
+            visited.add(node)
+            queue.extend(edges[node])
+    return visited, sum(map(len, edges.values())) + len(root['startinglist'])
+
+
+def trask_dialogue(record, script_names, strings):
+    require(len(record) <= MIB, 'Unexpected Trask dialogue size')
+    rows = rows_of(record, DLG, strings)
+    entries, replies = rows[0]['entrylist'], rows[0]['replylist']
+    visited, _ = dialogue_graph(rows)
+    choices = [(i, rows[replies[i]]['text']) for reply, i in visited
+               if reply and rows[replies[i]]['script'] == 'k_pend_traskdl29']
     require((59, 48349) in choices, 'Missing party reply or action link')
     refs = {v for row in rows for k, v in row.items() if k in ('active', 'script') and v}
     # Stock reply 45 also names a hook that exists only in the second
@@ -273,41 +319,41 @@ def trask_dialogue(record, script_names, strings):
                 linked_replies=sorted(i for i, _ in choices), party_reply=59, tlk=48349)
 
 
-def decode_hooks(data, actions):
-    """Linear instruction decoding for the two opening scripts, not a VM.
+# Operand bytes after opcode + qualifier, excluding variable strings and
+# comparisons of two structs. Offsets are relative to the opcode itself.
+OPERANDS = {1: 6, 3: 6, 4: 4, 5: 3, 27: 4, 29: 4, 30: 4, 31: 4, 33: 6, 35: 4,
+            36: 4, 37: 4, 38: 6, 39: 6, 40: 4, 41: 4, 44: 8}
 
-    Restrict fixed operand widths to the opcode/qualifier pairs present in
-    these scripts. This prevents mistaking a constant or string for ACTION.
-    """
+
+def decode_hooks(data, actions):
+    """Walk instructions, verify branch targets and identify API calls. No VM."""
     check_ncs(data)
-    widths = {
-        (1, 1): 6, (2, 3): 0, (2, 5): 0, (2, 6): 0, (3, 1): 6,
-        (4, 3): 4, (4, 4): 4, (4, 6): 4, (5, 0): 3, (11, 32): 0,
-        (25, 3): 0, (27, 0): 4, (29, 0): 4, (30, 0): 4, (31, 0): 4,
-        (32, 0): 0, (39, 1): 6, (42, 0): 0, (43, 0): 0, (44, 16): 8,
-    }
-    require(len(data) < 65536, 'Unexpected opening script size')
+    require(len(data) <= MIB, 'Unexpected NCS size')
     at, program, targets = 13, {}, set()
     while at < len(data):
         op, typ = struct.unpack_from('BB', data, at)
-        if (op, typ) == (4, 5):
+        if not 1 <= op <= 45:
+            raise ValueError(f'Unknown NCS opcode {op} at {at}')
+        if op == 4 and typ == 5:
             size, = struct.unpack_from('>H', data, at + 2)
             end = span(len(data), at + 4, size, 'NCS literal')
-            val = data[at + 4:end].decode('ascii')
+            val = data[at + 4:end].decode('latin1')
         else:
-            require((op, typ) in widths, 'Unexpected instruction in opening script')
-            end = span(len(data), at + 2, widths[op, typ], 'NCS operand')
+            n = 2 if op in (11, 12) and typ == 36 else OPERANDS.get(op, 0)
+            end = span(len(data), at + 2, n, 'NCS operand')
             val = None
             if op == 5:
                 idx, argc = struct.unpack_from('>HB', data, at + 2)
-                require(idx < len(actions), 'Out-of-range NCS action')
+                require(typ == 0 and idx < len(actions), 'Invalid NCS action')
                 val = (actions[idx], argc)
-            elif op == 4 and typ == 3:
-                val, = struct.unpack_from('>i', data, at + 2)
-            elif op in (29, 30, 31):
+            elif op == 4:
+                require(typ in (3, 4, 6), 'Invalid NCS constant type')
+                if typ == 3:
+                    val, = struct.unpack_from('>i', data, at + 2)
+            elif op in (29, 30, 31, 37):
                 val = at + struct.unpack_from('>i', data, at + 2)[0]
                 targets.add(val)
-            elif op == 44:
+            elif op in (28, 44):
                 targets.add(at + typ)
         program[at] = (op, val)
         at = end
@@ -338,13 +384,195 @@ def check_opening(module, scripts, actions, strings):
     return result
 
 
-def verify(root):
+def walkmesh(data):
+    """Validate room collision arrays. A valid triangle need not be walkable."""
+    require(len(data) >= 136 and data[:12] == b'BWM V1.0\x01\0\0\0', 'Invalid WOK header')
+    verts, vo, faces, fo, mo = struct.unpack_from('<5I', data, 72)
+    cursor = 136
+    for off, n in sorted(((vo, verts * 12), (fo, faces * 12), (mo, faces * 4))):
+        require(off >= cursor, 'Overlapping WOK tables')
+        cursor = span(len(data), off, n, 'WOK table')
+    points = memoryview(data)[vo:vo + verts * 12]
+    triangles = memoryview(data)[fo:fo + faces * 12]
+    require(all(math.isfinite(v) for v, in struct.iter_unpack('<f', points)), 'Invalid WOK vertex')
+    require(all(v < verts for v, in struct.iter_unpack('<I', triangles)), 'Invalid WOK face index')
+    return faces
+
+
+def layout(data):
+    lines = [row.split() for row in data.decode('latin1').lower().splitlines() if row.strip()]
+    for i, tokens in enumerate(lines):
+        if tokens[0] == 'roomcount':
+            count = int(tokens[1])
+            require(0 <= count < len(lines)-i, 'Invalid LYT room count')
+            rooms = []
+            for row in lines[i+1:i+1+count]:
+                require(len(row) == 4 and all(math.isfinite(float(v)) for v in row[1:]),
+                        'Invalid LYT room placement')
+                rooms.append(row[0])
+            return rooms
+    raise ValueError('LYT room list missing')
+
+
+def check_geometry(index):
+    counts = Counter()
+    for (ref, typ), (path, start, n) in index.items():
+        if typ not in (2002, 2016, 3000):
+            continue
+        with path.open('rb') as f:
+            record = read(f, start, min(12, n) if typ == 2002 else n, path.stat().st_size)
+        try:
+            if typ == 2002:
+                marker, size, geometry = struct.unpack('<III', record)
+                require(not marker and size >= 196 and (size <= n - 12 or size == n),
+                        'Invalid MDL header')
+                require((ref, 3008) in index and geometry <= index[ref, 3008][2], 'Incomplete MDX')
+                counts['paired_models'] += 1
+            elif typ == 2016:
+                counts['triangles'] += walkmesh(record)
+                counts['walkmeshes'] += 1
+            elif typ == 3000:
+                counts['layouts'] += 1
+                for room in layout(record):
+                    if room == '****':  # unused slots in cinematic layouts
+                        continue
+                    require((room, 2002) in index, f'Missing room model {room}')
+                    counts['room_placements'] += 1
+        except (LookupError, ValueError, struct.error) as exc:
+            raise ValueError(f'{path.name}/{ref}: {exc}') from exc
+    return dict(counts)
+
+
+# World instances reference templates by resource type. A name alone is
+# ambiguous, e.g. the same resref can identify both a creature and a script.
+INSTANCES = {'creature list': UTC, 'door list': 2042, 'placeable list': 2044,
+             'encounter list': 2040, 'soundlist': 2035, 'triggerlist': 2032,
+             'storelist': 2051, 'waypointlist': 2058, 'list': 2025}
+
+
+class Campaign:
+    """Check data references without assuming a particular quest state."""
+
+    def __init__(self, modules, globals_, strings, actions):
+        self.modules, self.globals = modules, globals_
+        self.strings, self.actions = strings, actions
+        self.totals, self.unresolved = Counter(), Counter()
+        self.tags, self.transitions = {}, []
+        self.calls = Counter()
+
+    def resource(self, module, local, label, res, typ):
+        if not res:
+            return
+        self.totals[label] += 1
+        if (res, typ) not in local and (res, typ) not in self.globals:
+            self.unresolved[module, label, res] += 1
+
+    def check_script(self, module, data, ref=''):
+        code = decode_hooks(data, self.actions)
+        self.totals['instructions'] += len(code)
+        self.totals['scripts'] += 1
+        previous = None
+        for op, val in code.values():
+            if op == 5:
+                self.calls[val[0]] += 1
+                # Only resolved literals immediately preceding the call.
+                # Module names computed at runtime cannot be inferred here.
+                if val[0] == 'StartNewModule' and isinstance(previous, str) and previous:
+                    self.transitions.append((module, previous.lower(), ref, 'script'))
+            previous = val if op == 4 else None
+
+    def check_area(self, module, rows, local):
+        self.tags[module] = {r['tag'] for r in rows if r.get('tag')}
+        for group, typ in INSTANCES.items():
+            for entry in rows[0].get(group, ()):
+                row = rows[entry]
+                field = 'resref' if group == 'storelist' else 'templateresref'
+                ref = row[field]
+                require(ref and ((ref, typ) in local or (ref, typ) in self.globals),
+                        f'Missing instance template {ref}.{GFF[typ]}')
+                self.totals['instance_templates'] += 1
+                if row.get('linkedtomodule') and row.get('linkedtoflags'):
+                    self.transitions.append((module, row['linkedtomodule'], row.get('linkedto', ''), 'area'))
+
+    def check(self, module, local, ref, kind, data):
+        if kind == NCS:
+            self.check_script(module, data, ref)
+            return
+        if kind not in GFF:
+            return
+        rows = rows_of(data, kind, self.strings)
+        self.totals['structured_files'] += 1
+        if kind == 2014:
+            entry = rows[0]['mod_entry_area']
+            require((entry, 2012) in local and (entry, 2023) in local and (entry, 3000) in self.globals,
+                    'Missing entry area, object list or layout')
+        if kind == 2023:
+            self.check_area(module, rows, local)
+        if kind == DLG:
+            visited, links = dialogue_graph(rows)
+            self.totals['dialogues'] += 1
+            self.totals['dialogue_links'] += links
+            self.totals['dialogue_nodes'] += len(rows[0]['entrylist']) + len(rows[0]['replylist'])
+            self.totals['structurally_linked_nodes'] += len(visited)
+        for row in rows:
+            for key, val in row.items():
+                if not isinstance(val, str) or not val or key in ('tag', 'linkedto'):
+                    continue
+                if key in ('active', 'endconversation', 'endconverabort') or key.startswith(
+                        ('on', 'script', 'mod_on')):
+                    self.resource(module, local, 'script_hooks', val, NCS)
+                elif key in ('inventoryres', 'equippedres'):
+                    self.resource(module, local, 'item_refs', val, 2025)
+                elif key == 'resref' and kind == 2040:
+                    self.resource(module, local, 'encounter_creatures', val, UTC)
+                elif key == 'conversation':
+                    self.resource(module, local, 'conversation_refs', val, DLG)
+
+    def scan(self, module, resources, local=()):
+        for (ref, typ), data in resources:
+            try:
+                self.check(module, local, ref, typ, data)
+            except (LookupError, TypeError, ValueError, struct.error) as exc:
+                raise ValueError(f'{module}/{ref}.{GFF.get(typ, "NCS")}: {exc}') from exc
+
+    def result(self, details=False):
+        totals, review = self.totals.copy(), self.unresolved.copy()
+        for source, dest, ref, origin in self.transitions:
+            totals[origin + '_transitions'] += 1
+            if origin == 'area':
+                require(dest in self.modules and (not ref or ref in self.tags[dest]),
+                        f'Unresolved area transition from {source} to {dest}/{ref}')
+            elif dest not in self.modules:
+                review[source, 'module_literals', dest] += 1
+        result = dict(counts=dict(sorted(totals.items())), action_calls=sum(self.calls.values()),
+                      unique_actions=len(self.calls), module_calls=self.calls['StartNewModule'],
+                      unresolved_by_type=dict(Counter(k for _, k, _ in review)),
+                      unresolved_scope='Distinct module, kind and name. Static matches only. '
+                                       'Stock scripts and templates can include unused references.')
+        if details:
+            result['unresolved'] = [dict(module=m, kind=k, resource=r, count=n)
+                                    for (m, k, r), n in sorted(review.items())]
+            result['transitions'] = [dict(source=s, destination=d, kind=k, reference=r)
+                                     for s, d, r, k in self.transitions]
+        return result
+
+
+def global_records(index):
+    for key, (path, start, n) in index.items():
+        if key[1] in GFF or key[1] == NCS:
+            with path.open('rb') as f:
+                yield key, read(f, start, n, path.stat().st_size)
+
+
+def verify(root, details=False):
     root = Path(root)
     for f in ('dialog.tlk', 'chitin.key', 'swkotor.exe', 'Mss32.dll', 'binkw32.dll'):
         require(not (root / f).is_symlink() and (root / f).is_file(), f'Missing {f}')
     check_binaries(root)
-    index, scripts, actions = read_key(root)
+    index_by_name = {}
+    index, scripts, actions = read_key(root, index_by_name)
     strings = read_tlk(root)
+    geometry = check_geometry(index_by_name)
     media = check_media(root)
     paths = directory(root, 'modules', '.rim')
     base = {nm for nm in paths if not nm.endswith('_s')}
@@ -352,12 +580,17 @@ def verify(root):
             'Incomplete module pairs')
     require({'end_m01aa', 'end_m01ab', 'tar_m02af', 'sta_m45aa', 'sta_m45ab', 'sta_m45ac',
              'sta_m45ad'} <= base, 'Missing opening, transition, or Star Forge module')
+    campaign = Campaign(base, index_by_name, strings, actions)
+    campaign.scan('global', global_records(index_by_name))
     counts = Counter()
     for nm in sorted(base):
         area = read_rim(paths[nm], counts)
         require(len(area) == 3 and {typ for _, typ in area} == {2012, 2014, 2023},
                 f'Invalid ARE / IFO / GIT set for {nm}')
         mod = read_rim(paths[nm + '_s'], counts)
+        require(area.keys().isdisjoint(mod), f'Overlapping area and module resources in {nm}')
+        local = {**area, **mod}
+        campaign.scan(nm, local.items(), local)
         if nm == 'end_m01aa':
             opening = check_opening(mod, scripts, actions, strings)
         elif nm == 'end_m01ab':
@@ -368,16 +601,18 @@ def verify(root):
                     'Missing final encounter data')
     require(counts[NCS] >= 10863 and counts[DLG] >= 1135, 'Incomplete campaign resources')
     return dict(scope='Static base-data checks only. No gameplay or script execution.',
-                key=index, talk_table=strings, media=media, module_pairs=len(base),
+                key=index, geometry=geometry, talk_table=strings, media=media, module_pairs=len(base),
                 module_resources=sum(counts.values()), module_scripts=counts[NCS],
-                module_dialogues=counts[DLG], trask=opening)
+                module_dialogues=counts[DLG], trask=opening, campaign=campaign.result(details))
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('game', type=Path, help='folder containing chitin.key and swkotor.exe')
+    cli.add_argument('--details', action='store_true', help='include transitions and unmatched resource names')
+    args = cli.parse_args()
     try:
-        result = verify(cli.parse_args().game)
+        result = verify(args.game, args.details)
     except (OSError, ValueError, LookupError, struct.error) as exc:
         print(f'Validation failed: {exc}', file=sys.stderr)
         return 1

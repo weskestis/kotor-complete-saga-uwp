@@ -48,7 +48,8 @@ static void refused(F f, const std::string& test) {
     throw std::runtime_error("Incorrectly accepted " + test);
 }
 static void fixture(const fs::path& base, const std::string& noisy, bool single,
-                    const std::string& name = "data/test.bin", int badSize = 0) {
+                    const std::string& name = "data/test.bin", int badSize = 0,
+                    const std::string& empty = "Override/empty.bin") {
     std::vector<std::string> entries = {
         "Mss32.dll", name, "chitin.key","binkw32.dll","dialog.tlk","modules/end_m01aa.rim",
         "modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim","data/models.bif","data/2da.bif",
@@ -59,7 +60,7 @@ static void fixture(const fs::path& base, const std::string& noisy, bool single,
     Bytes index, payload;
     number(index,entries.size(),4);
     for (const auto& path : entries) {
-        const Bytes raw = path == name ? noisy : path == "Override/empty.bin" ? "" : path;
+        const Bytes raw = path == name ? noisy : path == empty ? "" : path;
         const auto compressed = deflated(raw);
         number(index,path == name && badSize ? 1 : raw.size(),8);
         number(index,compressed.size(),8);
@@ -78,6 +79,52 @@ static void fixture(const fs::path& base, const std::string& noisy, bool single,
         vol.append(payload,from,to-from);
         emit(base/k1pc::bundle::partName(i,single),vol);
     }
+}
+
+static void recovery(const fs::path& root) {
+    std::ostringstream log;
+    const auto pkg = root/"update", state = root/"resume", game = state/"KOTOR1_PC";
+    const auto marker = game/".k1-importing", temp = game/".k1-unpacking";
+    auto attempt = [&]() { return importIfPresent(state,pkg,log); };
+    for (const auto* empty : {"swkotor.exe","chitin.key","data/models.bif"}) {
+        fixture(pkg,"payload",true,"data/test.bin",0,empty);
+        refused(attempt,std::string("empty required file ") + empty);
+        require(!fs::exists(game),"Faulty index created a game folder.");
+    }
+    fixture(pkg,"payload",true);
+    emit(temp,"unrelated");
+    refused(attempt,"unowned temporary file");
+    emit(marker,"K1PA");
+    refused(attempt,"partial marker with an unowned temporary file");
+    emit(marker,"K1PACK01\nwrong");
+    refused(attempt,"invalid import marker");
+    require(readFile(temp) == "unrelated","Unowned temporary file was removed.");
+    fs::remove(temp);
+    for (const auto* prefix : {"","K1PA"}) {
+        emit(marker,prefix);
+        require(attempt() && !fs::exists(marker) && readFile(game/"data/test.bin") == "payload",
+                "Interrupted marker creation was not recoverable.");
+    }
+    // Simulate a valid install without shipping game data. An app update must
+    // skip unpacking even if a different bundled pack is now present.
+    for (auto part : k1pc::gameParts) fs::resize_file(game/part.path,part.size);
+    emit(game/"saves/Slot1.sav","save");
+    emit(game/"swkotor.ini","user settings");
+    emit(game/"Override/empty.bin","mod");
+    fixture(pkg,"changed",true);
+    require(!attempt() && readFile(game/"saves/Slot1.sav") == "save" &&
+            readFile(game/"swkotor.ini") == "user settings" &&
+            readFile(game/"Override/empty.bin") == "mod" &&
+            readFile(game/"data/test.bin") == "payload","Update modified an existing install.");
+    fs::remove(pkg/"KOTOR1.k1pack");
+    emit(marker,"K1PACK01\n");
+    refused(attempt,"unfinished install with no pack");
+    const auto other = state/"game";
+    fs::rename(game,other);
+    fs::remove(other/".k1-importing");
+    emit(marker,"K1PACK01\n");
+    require(!attempt() && k1pc::locate(state) == other && fs::exists(marker),
+            "Interrupted import blocked a complete manual install.");
 }
 
 static void tests(const fs::path& root) {
@@ -131,6 +178,12 @@ static void tests(const fs::path& root) {
             readFile(target/"saves/Keep.sav") == "save" && readFile(target/"swkotor.ini") == "settings" &&
             readFile(target/"Override/empty.bin").empty() && !fs::exists(target/".k1-importing") &&
             !fs::exists(target/".k1-unpacking"),"Resume failed validation.");
+    // Verify skipping a completed file spanning all three volumes on resume.
+    fs::remove(target/"swkotor.exe");
+    emit(target/".k1-importing","K1PACK01\n");
+    emit(target/".k1-unpacking","partial exe");
+    require(importIfPresent(state,pkg,log) && readFile(target/"swkotor.exe") == "swkotor.exe" &&
+            !fs::exists(target/".k1-unpacking"),"Resume across multiple volumes failed.");
     auto local = root/"local";
     fixture(local,noisy,true);
     auto disk = local/"KOTOR1.k1pack";
@@ -150,6 +203,7 @@ static void tests(const fs::path& root) {
     }
     fixture(local,"test",true,"data/chunk",1);
     refused([&]() { importIfPresent(local,pkg,log); },"overflowing output");
+    recovery(root);
 #ifndef _WIN32
     auto linkstate = root/"links";
     fs::create_directories(linkstate/"KOTOR1_PC");
@@ -174,7 +228,7 @@ int main(int argc, char** argv) {
         require(fs::create_directory(root),"Use a fresh test directory");
         tests(root);
         fs::remove_all(root);
-        std::cout << "Single, split, missing parts, CRC, resume, existing files and path tests passed.\n";
+        std::cout << "Single, split, missing parts, CRC, resume, updates and path tests passed.\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

@@ -170,77 +170,8 @@ void KNativeScreenSDL::recreateMainWindow() {
     return header, cpp
 
 
-# Each context owns its scratch surface. Blitting a framebuffer onto itself
-# with overlapping source and destination rectangles has undefined results.
+# Keep the scaler in the same header used by the offscreen GL regression test.
 SCALE = """#include "../../../pc/k1_bridge.hpp"
-struct K1Scale {
-    K1Effects effects;
-    GLuint fbo = 0;
-    GLuint color = 0;
-    int width = 0, height = 0;
-
-    void present(SDL_Window* host, int w, int h) {
-        int dw = 0, dh = 0;
-        SDL_GL_GetDrawableSize(host, &dw, &dh);
-        if (w <= 0 || h <= 0 || dw < w || dh < h) return;
-        effects.apply(w, h);
-        if (dw == w && dh == h) return;
-        if (!ext_glBindFramebuffer || !ext_glBlitFramebuffer || !ext_glGenFramebuffers ||
-            !ext_glGenRenderbuffers || !ext_glBindRenderbuffer || !ext_glRenderbufferStorage ||
-            !ext_glFramebufferRenderbuffer || !ext_glCheckFramebufferStatus) return;
-        GLint oldDraw = 0, oldRead = 0, oldRB = 0;
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDraw);
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldRead);
-        glGetIntegerv(GL_RENDERBUFFER_BINDING, &oldRB);
-        if (!fbo) ext_glGenFramebuffers(1, &fbo);
-        if (!color) ext_glGenRenderbuffers(1, &color);
-        if (!fbo || !color) return;
-        ext_glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-        if (w != width || h != height) {
-            ext_glBindRenderbuffer(GL_RENDERBUFFER, color);
-            ext_glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, w, h);
-            ext_glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
-            ext_glBindRenderbuffer(GL_RENDERBUFFER, oldRB);
-            if (ext_glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-                ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
-                ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, oldRead);
-                return;
-            }
-            width = w;
-            height = h;
-        }
-        GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
-        GLboolean mask[4];
-        GLfloat clear[4];
-        glGetBooleanv(GL_COLOR_WRITEMASK, mask);
-        glGetFloatv(GL_COLOR_CLEAR_VALUE, clear);
-        glDisable(GL_SCISSOR_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-        GLint read = 0, draw = 0;
-        glGetIntegerv(GL_READ_BUFFER, &read);
-        glReadBuffer(GL_BACK);
-        ext_glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glReadBuffer(read);
-        ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-        glGetIntegerv(GL_DRAW_BUFFER, &draw);
-        glDrawBuffer(GL_BACK);
-        ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-        const int outW = dw * h <= dh * w ? dw : dh * w / h;
-        const int outH = dw * h <= dh * w ? dw * h / w : dh;
-        const int x = (dw - outW) / 2;
-        const int y = (dh - outH) / 2;
-        ext_glBlitFramebuffer(0, 0, w, h, x, y, x + outW, y + outH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-        glDrawBuffer(draw);
-        glClearColor(clear[0], clear[1], clear[2], clear[3]);
-        glColorMask(mask[0], mask[1], mask[2], mask[3]);
-        if (scissor) glEnable(GL_SCISSOR_TEST);
-        ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER, oldDraw);
-        ext_glBindFramebuffer(GL_READ_FRAMEBUFFER, oldRead);
-    }
-};
 
 """
 

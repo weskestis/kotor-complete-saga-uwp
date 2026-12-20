@@ -1,4 +1,8 @@
-# KOTOR I • 0.2.1.0
+# KOTOR I • 0.2.2.0
+
+## Updating from the private 0.2.1.0 package
+
+Back up `LocalState/KOTOR1_PC/saves`. If you are installing the smaller runtime update, finish the original package’s first import and reach the main menu **before** updating. Install over the existing app using Device Portal. Keep LocalState. Uninstalling can delete the imported game and saves. A clean install of the smaller runtime alone requires your game files.
 
 ## Install in Dev Mode
 
@@ -20,16 +24,18 @@
 | Y | Switch party leader |
 | LB or RB | Cycle targets |
 | D-pad left, up, right | Action or conversation choice 1, 2, 3 |
-| D-pad down | PC shortcut 5 |
-| Menu | Pause or resume |
-| B or View | Escape or back |
+| D-pad down | Medical item or fifth choice |
+| Click right stick | Toggle stealth if available |
+| Menu | Pause or resume, fire or accelerate in minigames |
+| B or View | Escape, back or pause a minigame |
 | Hold left stick button and press right stick | Toggle Classic and Remastered graphics |
 | Hold left stick button and press View | Quicksave |
 | Hold left stick button and press Menu | Quickload during gameplay |
 | Hold left stick button and move right stick | Fine pointer movement |
 | Hold left stick button and press LB or RB | Scroll up or down |
 | Hold left stick button and press A or B | Enter or Backspace |
-| Hold left stick button and press up, down, left or right | PC shortcuts I, U, L or M |
+| Hold left stick button and press X or Y | Cancel combat or toggle solo mode |
+| Hold left stick button and press up, down, left or right | Inventory, U shortcut, journal or map |
 
 Use the pointer for additional dialogue choices and other PC interface controls. The default guest resolution is 1024 × 768. The renderer preserves its 4:3 proportions on a larger display.
 

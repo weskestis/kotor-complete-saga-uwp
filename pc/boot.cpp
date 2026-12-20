@@ -42,9 +42,8 @@ int k1Boot() {
     try {
         if(!k1Locations(folder,package,1024))throw std::runtime_error("Xbox storage is unavailable.");
         const fs::path state(folder),installed(package);
-        fs::create_directories(state/"KOTOR1");
         log.open(state/"K1-boot.log",std::ios::app);
-        log<<"KOTOR I 0.2.1.0 / startup"<<std::endl;
+        log<<"KOTOR I 0.2.2.0 / startup"<<std::endl;
         k1Progress(-3,"Checking the installed copy of Knights of the Old Republic.");
         k1pc::importIfPresent(state,installed,log,[](int pct,const std::string& status){
             k1Progress(pct,status.c_str());
@@ -66,6 +65,9 @@ int k1Boot() {
         k1Progress(-1,"");
         const int rc=boxedmain(static_cast<int>(args.size()),ptrs.data());
         log<<"Boxedwine returned "<<rc<<std::endl;
+        if(rc!=0)throw std::runtime_error(
+            "The game runtime could not start (code "+std::to_string(rc)+"). "
+            "Check LocalState / K1-session.log for details.");
         return rc;
     } catch(const std::exception& ex) {
         log<<"Launch stopped. "<<ex.what()<<std::endl;

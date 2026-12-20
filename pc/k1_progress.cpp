@@ -263,7 +263,9 @@ extern "C" __declspec(dllexport) void k1Progress(int pct, const char* message) n
         if (!window) return;
         window.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
         if (!screen) {
-            if (GetTickCount64() < retryAfter && pct != -2) return;
+            // A lost device can also prevent the error screen from drawing.
+            // Keep pumping events, but rate-limit failed device creation.
+            if (GetTickCount64() < retryAfter) return;
             screen = std::make_unique<StartupScreen>();
             screen->initialize(window);
         }

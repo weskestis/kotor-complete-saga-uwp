@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <atomic>
+#include <bitset>
 #include <cmath>
 #include <cstdint>
 
@@ -14,7 +15,7 @@ enum Action {
     Empty=0, KeyA=4, KeyD=7, KeyE=8, KeyF=9, KeyG=10, KeyI=12, KeyL=15, KeyM=16,
     KeyQ=20, KeyR=21, KeyS=22, KeyU=24, KeyV=25, KeyW=26, One=30, Two=31, Three=32,
     Five=34, Enter=40, Escape=41, Backspace=42, Tab=43, Space=44, F4=61, F5=62,
-    Primary=256, Secondary, WheelUp, WheelDown
+    Primary=256, Secondary, WheelUp, WheelDown, ToggleGraphics
 };
 
 // The X11 bridge delivers the same movement to both absolute motion handlers
@@ -37,11 +38,14 @@ struct Pad {
     std::atomic<unsigned> position{0};
     std::atomic<unsigned> buttons{0};
     Action held[Count]{};
+    std::bitset<Primary> physicalKeys;
     int owner = -1;
-    bool enabled = true, shifted = false;
+    bool enabled = true, background = false, shifted = false;
     int rx = 0, ry = 0;
     float fx = 0, fy = 0;
     std::uint32_t last = 0;
+    static constexpr int movePress = 12000, triggerPress = 13200;
+    static constexpr float deadzone = 0.18f;
 
     static unsigned pack(int x, int y, int w, int h) {
         if (w < 1 || h < 1) return 0;
@@ -56,11 +60,11 @@ struct Pad {
 
     static Action mapping(int button, bool alternate) {
         static const Action regular[Count] = {
-            Primary, Escape, KeyR, Tab, Escape, Empty, Space, Empty, KeyM, KeyQ, KeyE,
+            Primary, Escape, KeyR, Tab, Escape, Empty, Space, Empty, KeyG, KeyQ, KeyE,
             Two, Five, One, Three, Secondary, Primary, KeyW, KeyS, KeyA, KeyD
         };
         static const Action layer[Count] = {
-            Enter, Backspace, KeyF, KeyV, F4, Empty, F5, Empty, KeyG, WheelUp, WheelDown,
+            Enter, Backspace, KeyF, KeyV, F4, Empty, F5, Empty, ToggleGraphics, WheelUp, WheelDown,
             KeyI, KeyU, KeyL, KeyM, Secondary, Primary, KeyW, KeyS, KeyA, KeyD
         };
         return alternate ? layer[button] : regular[button];
@@ -76,6 +80,7 @@ struct Pad {
         for (int i=0;i<Count;++i) {
             if (i!=button && held[i]==a) return; // e.g. overlapping A + RT clicks
         }
+        if (a<Primary && physicalKeys[a]) return;
         if (a==Primary || a==Secondary) {
             const unsigned mask=(a==Primary ? 1u : 2u);
             if (down) buttons.fetch_or(mask); else buttons.fetch_and(~mask);
@@ -88,14 +93,14 @@ struct Pad {
         case RY: ry=value; return;
         case LTrigger: case RTrigger: {
             const int button=axisId==LTrigger ? LT : RT;
-            change(button,value>(held[button]!=Empty ? 6800 : 13200),emit);
+            change(button,value>(held[button]!=Empty ? 6800 : triggerPress),emit);
             return;
         }
         case LX: case LY: {
             const int neg=axisId==LX ? TurnLeft : Forward;
             const int pos=axisId==LX ? TurnRight : Backward;
-            const bool negative=value<-(held[neg]!=Empty ? 7500 : 12000);
-            const bool positive=value> (held[pos]!=Empty ? 7500 : 12000);
+            const bool negative=value<-(held[neg]!=Empty ? 7500 : movePress);
+            const bool positive=value> (held[pos]!=Empty ? 7500 : movePress);
             // A fast direction change can jump over neutral in one event.
             if (!negative) change(neg,false,emit);
             if (!positive) change(pos,false,emit);
@@ -105,9 +110,67 @@ struct Pad {
         }
         }
     }
-    template<typename Emit> void reset(Emit emit) {
+    // Return true only if the physical event should reach the guest. A
+    // keyboard release must not end movement still held on the gamepad.
+    bool keyboard(unsigned code, bool down, bool repeat) {
+        if (!enabled) return false;
+        if (!code || code>=Primary) return true;
+        if ((!down || repeat) && !physicalKeys[code]) return false;
+        physicalKeys[code]=down;
+        for (Action a : held) if (unsigned(a)==code) return false;
+        return true;
+    }
+    template<typename Emit> void releaseController(Emit emit) {
         for (int i=0;i<Count;++i) change(i,false,emit);
         rx=ry=0; fx=fy=0; last=0; owner=-1;
+    }
+    template<typename Emit> void reset(Emit emit) {
+        releaseController(emit);
+        for (unsigned i=1; i<Primary; ++i) {
+            if (physicalKeys[i]) emit(static_cast<Action>(i), false);
+        }
+        physicalKeys.reset();
+    }
+
+    template<typename Emit> void focus(bool active, Emit emit) {
+        enabled = active && !background;
+        if (!enabled) reset(emit);
+    }
+    template<typename Emit> void deviceChanged(int instance, Emit emit) {
+        if (instance == owner) releaseController(emit);
+    }
+    template<typename Emit> void controllerButton(int instance, int button, bool down, Emit emit) {
+        // SDL's extra buttons overlap our synthetic trigger and movement indices.
+        if (!enabled || instance < 0 || button < A || button > Right || button == Guide) return;
+        if (instance != owner) {
+            // Allow a different gamepad to take over on a deliberate press when
+            // the first one is idle, never halfway through a drag or a chord.
+            if (!down || shifted) return;
+            for (Action a : held) if (a != Empty) return;
+            rx=ry=0; fx=fy=0; owner=instance;
+        }
+        change(button, down, emit);
+    }
+    template<typename Emit> void controllerAxis(int instance, int axisId, int value, Emit emit) {
+        if (!enabled || instance < 0) return;
+        if (owner < 0) {
+            // A trigger at rest, stick drift or an unrecognized axis must not
+            // reserve the controller slot before any real input.
+            switch (axisId) {
+            case LX: case LY:
+                if (value >= -movePress && value <= movePress) return;
+                break;
+            case RX: case RY:
+                if (std::fabs(float(value)) <= deadzone * 32768.f) return;
+                break;
+            case LTrigger: case RTrigger:
+                if (value <= triggerPress) return;
+                break;
+            default: return;
+            }
+            owner=instance;
+        }
+        if (owner == instance) axis(axisId, value, emit);
     }
 
     // Travel in guest pixels. The small initial slope preserves precision on
@@ -118,8 +181,8 @@ struct Pad {
         if (w<1 || h<1 || !elapsed) return false;
         const float x=rx/32768.f, y=ry/32768.f;
         const float len=std::sqrt(x*x+y*y);
-        if (len<=0.18f) { fx=fy=0; return false; }
-        const float a=((len>1.f ? 1.f : len)-0.18f)/0.82f;
+        if (len<=deadzone) { fx=fy=0; return false; }
+        const float a=((len>1.f ? 1.f : len)-deadzone)/(1.f-deadzone);
         const float travel=(0.1f+0.9f*a)*a*(shifted?0.32f:1.34f)*
                            float(w)*float(elapsed>35 ? 35 : elapsed)/1000.f;
         fx+=x*travel/len; fy+=y*travel/len;

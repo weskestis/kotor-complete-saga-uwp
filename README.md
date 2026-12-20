@@ -1,12 +1,14 @@
 # KOTOR I on Xbox Series X Developer Mode
 
-## 0.2.1.0 • x64 UWP
+## 0.2.2.0 • x64 UWP
 
 This branch runs the original English GOG 1.03 Windows executable under Boxedwine. The game handles character creation, dialogue, scripts, combat, movies and saves. The earlier first-person demo and its quest code are bypassed.
 
 [Install and play](docs/KOTOR1-PC.md) · [Build and verification](docs/DX11.md) · [Runtime workflow](.github/workflows/pc-wine.yml)
 
-The new Direct3D 11 pass adds depth-aware contact shading, edge smoothing, local contrast and glow. Hold the left stick button and click the right stick to switch between **Classic** and **Remastered**. Classic skips both the filter and the frame transfers after the mode label fades. The setting persists.
+This update improves save replacement, interrupted installation recovery, audio device changes, controller reconnection and graphics state handling. It also adds local validation for campaign data and movie and audio decoding. For an update over a private 0.2.1.0 bundle, let the game finish importing first. Back up saves and install over the existing package.
+
+The Direct3D 11 pass adds depth-aware contact shading, edge smoothing, local contrast and glow. Hold the left stick button and click the right stick to switch between **Classic** and **Remastered**. Classic skips both the filter and the frame transfers after the mode label fades. The setting persists.
 
 A first-run importer reads private game packs from the app or LocalState, validates the files and expands them into the writable game directory. The public build contains the host alone. Keep game data out of Git, Actions and releases.
 

@@ -78,6 +78,13 @@ def gather(root):
     missing = sorted(NEEDED.difference(rows))
     check(not missing, 'Missing PC files: ' + ', '.join(missing))
     check(all(rows[name][1] for name in NEEDED), 'Required game file is empty')
+    # A case-sensitive source can have data/Foo and data/foo/child. These
+    # cannot both exist on Xbox and the importer rejects the entire index.
+    for name in seen:
+        parent = name.rpartition('/')[0]
+        while parent:
+            check(parent not in seen, f'File used as a directory: {parent}')
+            parent = parent.rpartition('/')[0]
     check(len(rows) <= 100000 and sum(size for _, size in rows.values()) <= MAX_BYTES,
           'Too many files or total size exceeds 8 GiB')
     # Publish the executable last, even if installation is interrupted.
@@ -133,6 +140,11 @@ class Volumes:
             dest = self.folder / filename(pos + 1, count)
             check(not dest.exists(), f'Output already exists: {dest}')
             path.rename(dest)
+            # On failure, clean up earlier renames as well as .packing files.
+            self.parts[pos] = dest
+        completed, self.parts = self.parts, []
+        for dest in completed:
+            size = dest.stat().st_size
             print(f'{dest.name}   {size:,} bytes', flush=True)
 
     def cleanup(self):
@@ -177,15 +189,21 @@ def pack(src, folder, limit, level):
 
 def split(src, folder, limit):
     with src.open('rb') as f, ExitStack() as stack:
-        magic, number, count, size, crc, stored = HEAD.unpack(f.read(HEAD.size))
-        check(magic == MAGIC and number == count == 1 and size <= 16 * MIB and
+        header = f.read(HEAD.size)
+        check(len(header) == HEAD.size, 'Truncated pack header')
+        magic, number, count, size, crc, stored = HEAD.unpack(header)
+        check(magic == MAGIC and number == count == 1 and 4 < size <= 16 * MIB and
+              0 < stored <= MAX_BYTES + 256 * MIB and
               stored + size + HEAD.size == src.stat().st_size, 'Invalid single pack')
         index = f.read(size)
-        check(zlib.crc32(index) == crc, 'Index CRC mismatch')
+        check(len(index) == size and zlib.crc32(index) == crc, 'Index CRC mismatch')
         dst = Volumes(folder, limit, size)
         stack.callback(dst.cleanup)
         while chunk := f.read(BLOCK):
+            stored -= len(chunk)
+            check(stored >= 0, f'Input changed: {src}')
             dst.append(chunk)
+        check(stored == 0, f'Input changed: {src}')
         dst.finish(index)
 
 
