@@ -49,7 +49,17 @@ inline constexpr Change changes[]={
     {"k_ptar_vulkspica.ncs","modules/tar_m10ab_s.rim",80740,111,
      "9652300b45fdcffe79a16cb60b7d7fbfe70c950ca6c919af79380ca1e9c3ae94"},
     {"k_ptat_daysogone.ncs","modules/tat_m17aa_s.rim",57900,168,
-     "666694ea5eacf9da878ac2245dfd929b61dc791e113f0b513eb61dcf57cc0f7f"}
+     "666694ea5eacf9da878ac2245dfd929b61dc791e113f0b513eb61dcf57cc0f7f"},
+    {"k_pkas_givehilt.ncs","modules/kas_m23ad_s.rim",585184,94,
+     "cbd4cd03f9f64be3c09fb55de95a055e7ec5a16f2c2d28f307086fc7032d10ee"},
+    {"k_pkas_fixsword.ncs","modules/kas_m25aa_s.rim",727740,173,
+     "1ff1e0a42fdc4fe278ac2d917240104bdb97f51b1791417e698ed9c39a10435c"},
+    {"g_i_gauntlet006.uti","data/templates.bif",714090,974,
+     "138b6f3d661520053093403005894b4593ae795c52f0391d5b9569b16b032785"},
+    {"g_w_sonicrfl003.uti","data/templates.bif",1406792,1152,
+     "4dc58c864d665b0b29311e48a573f6c4b763e5450aa5b6004d94c88c36cb3b7f"},
+    {"k_pebo_hawkhit.ncs","modules/M12ab_s.rim",2704,981,
+     "4e3643c459373c631904b25cc541f4cf9a7be8d8e216c4c43c6809dddee11a23"}
 };
 inline constexpr struct Asset { const char* file; const char* hash; } existing[]={
     {"hasserum.ncs","8f01c6dd1c042300130d6e804ff508513946be3ca1d4e892a827b0df60fdf766"},
@@ -71,7 +81,16 @@ inline constexpr struct Asset { const char* file; const char* hash; } existing[]
     {"modules/danm14ac.rim","28580f1f7ba943eb72c16b5d1ea4bfd84de88d3d37d3aa4403f2f7d771764810"},
     {"modules/danm14ac_s.rim","5bf79be59f3aa1ed74c55e909dd7ab03e9c6a7ed84b2131d71865f77d277d768"},
     {"modules/tar_m02ab.rim","52acbe52d135169c9bf38813d2b5c6ebc459b7fec4fa46a5ef2630cfd2752a53"},
-    {"modules/tar_m02ab_s.rim","fb87161c2f09ddde6089197fc5cd8b9fb87ba8217cf67795843c2b8a5286a5e0"}
+    {"modules/tar_m02ab_s.rim","fb87161c2f09ddde6089197fc5cd8b9fb87ba8217cf67795843c2b8a5286a5e0"},
+    {"data/templates.bif","815c3499773fd83c5fb0a6630166dc4aadab8484b73778ff6f875abacb43bd2b"},
+    {"modules/kas_m23ad.rim","7128bb54659381b81a770be9717663a7b0de09252402a39254bd99e35fb1a15c"},
+    {"modules/kas_m23ad_s.rim","0303410a80c08a8eed41c2ecbafca3bf5d11bb234ca058d0135cb31d89225d17"},
+    {"modules/kas_m25aa.rim","78628bd3d4c58eda9001a9b50eeb93f3dd60a81c3c0335a62cc45ea72de9344f"},
+    {"modules/kas_m25aa_s.rim","39af39665628dad563188fc6d6a8c78f892f18988df84d83bb755f0403916799"},
+    {"modules/manm26ae.rim","962ea783d79902246aff42bdb6feed538b9373b502e4aaf8f3a31d605bacb9ff"},
+    {"modules/manm26ae_s.rim","cec22041c9a03d39a91f6c65e47154ed25f5b4725539bf72bcf638508a2c92a2"},
+    {"modules/M12ab.rim","17014c8041e2e06cd1c0039ed94f879b0deeb641e79cd7931f0ac03bbc1a8836"},
+    {"modules/M12ab_s.rim","2959b4ce6443ece5e2cdc9d7817fa10f411d421863d236c4f65aa43d0f0e7478"}
 };
 inline bool fix(size_t index,std::string& data) {
     if (index>=std::size(changes) || data.size()!=changes[index].bytes) return false;
@@ -141,6 +160,55 @@ inline bool fix(size_t index,std::string& data) {
         // conversation resume, normal exit and quest cleanup in place.
         if (data.compare(101,6,"\x04\x04\x3f\x80\0\0",6)!=0) return false;
         data.replace(101,6,"\x1d\0\0\0\0\x19",6);
+    } else if (index==14) {
+        // Chuundar's own archive contains only the kas25 version. It is
+        // also the tag looked up by the beast's assembly conversation.
+        if (data.compare(60,15,"kas23_swordhilt")!=0) return false;
+        data[64]='5';
+    } else if (index==15) {
+        // When assembling at the beast the blade is still in the beast.
+        // Consume the carried hilt. No branch spans the shorter string.
+        if (data[47]!=16 || data.compare(48,16,"kas25_swordblade")!=0 ||
+            static_cast<unsigned char>(data[12])!=173) return false;
+        data.replace(48,16,"kas25_swordhilt");
+        data[47]=15;
+        data[12]=static_cast<char>(data.size());
+    } else if (index==16 || index==17) {
+        // Permit only the stock item bytes, verified again before publish.
+        // A global k_pman_temp01 override would mask three unrelated actions.
+        if (data.compare(0,8,"UTI V3.2")!=0) return false;
+    } else if (index==18) {
+        // The regular turret defeat could fade permanently while waiting for
+        // the deferred death panel. Request it directly, leaving its own timer,
+        // the damage effects and the entire simulation return path intact.
+        if (data[468]!=1 || data[499]!=16 ||
+            data.compare(444,5,"\x05\0\x02\x64\0",5)!=0 ||
+            data.compare(910,5,"\x05\0\x02\x34\x01",5)!=0) return false;
+        auto offset=[](int value) {
+            const auto v=static_cast<unsigned>(value);
+            std::string word(4,'\0');
+            for (unsigned i=0;i<4;++i) word[3-i]=static_cast<char>((v>>(8*i))&255u);
+            return word;
+        };
+        // Check simulation mode before the fade. Simulation takes the old
+        // fade and travel script. Story takes the warning and EndGame(1).
+        std::string code=data.substr(0,791)+data.substr(831,34);
+        code.append("\x1f\0",2).append(offset(870-825));
+        code+=data.substr(826,5)+data.substr(871,17)+data.substr(904,11);
+        code.append("\x1d\0",2).append(offset(943-864));
+        code+=data.substr(791,40)+data.substr(934);
+        if (code.size()!=957) return false;
+        code.replace(54,4,offset(955-52));
+        code.replace(407,4,offset(949-405));
+        // Fighters occupy [0,count), with the last survivor at zero.
+        // Protect every surviving fighter against shots in flight. If the
+        // final fighter was already destroyed, let victory finish instead.
+        code[468]=0;
+        code[499]=15;
+        code.replace(79,4,offset(957-77));
+        code.append(data,444,5).append("\x25\0",2).append(offset(411-962)).append("\x20\0",2);
+        code.replace(9,4,offset(static_cast<int>(code.size())));
+        data.swap(code);
     } else return false;
     return true;
 }

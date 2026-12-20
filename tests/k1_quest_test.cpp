@@ -100,7 +100,9 @@ int main(int argc,char** argv) {
     fs::create_directory(dir);
     for (const auto& a:stock) writeFile(game/a.file,"base");
     for (const auto& a:existing) writeFile(dir/a.file,a.hash);
-    for (int i=0;i<112;++i) {
+    const auto baseCount=std::distance(fs::directory_iterator(game/"modules"),fs::directory_iterator{});
+    check(baseCount<=234 && baseCount%2==0,"invalid module count");
+    for (int i=0;i<(234-baseCount)/2;++i) {
         auto name="synthetic"+std::to_string(i);
         writeFile(game/"modules"/(name+".rim"),"");
         writeFile(game/"modules"/(name+"_s.rim"),"");
@@ -123,6 +125,19 @@ int main(int argc,char** argv) {
             if (i==8 || i==12) { code[47+(i==8?7:5)]=1; code[48+(i==8?7:5)]=11; }
         } else if (i==13) {
             code.replace(101,6,"\x04\x04\x3f\x80\0\0",6);
+        } else if (i==14) {
+            code.replace(60,15,"kas23_swordhilt");
+        } else if (i==15) {
+            code[12]=static_cast<char>(code.size());
+            code[47]=16;
+            code.replace(48,16,"kas25_swordblade");
+        } else if (i==16 || i==17) {
+            code.replace(0,8,"UTI V3.2");
+        } else if (i==18) {
+            code[468]=1; code[499]=16;
+            code.replace(444,5,"\x05\0\x02\x64\0",5);
+            code.replace(910,5,"\x05\0\x02\x34\x01",5);
+            code[791]='F'; code[826]='D'; code[831]='S'; code[871]='W'; code[934]='T';
         } else {
             code.replace(71,13,"tar_janicesmb");
             code[12]=static_cast<char>(155);
@@ -135,7 +150,7 @@ int main(int argc,char** argv) {
     }
     auto match=[&](const fs::path& path,const char* hash) {
         if (path.filename()=="scripts.bif") return fs::file_size(path)>2065000;
-        if (path.extension()!=".ncs" && path.extension()!=".dlg") return fs::file_size(path)>0;
+        if (path.extension()!=".ncs" && path.extension()!=".dlg" && path.extension()!=".uti") return fs::file_size(path)>0;
         auto data=readFile(path);
         for (size_t i=0;i<std::size(changes);++i) {
             auto& c=changes[i];
@@ -158,6 +173,17 @@ int main(int argc,char** argv) {
                        data[p+16]==(set ? 3 : 2) && (i!=11 || data[26]==0) &&
                        ((i!=8 && i!=12) || (data[47]==0 && data[48]==14));
             }
+            if (i==14) return data.size()==94 && data.substr(60,15)=="kas25_swordhilt";
+            if (i==15) return data.size()==172 && static_cast<unsigned char>(data[12])==172 &&
+                data[47]==15 && data.substr(48,15)=="kas25_swordhilt";
+            if (i==16 || i==17) return data.size()==changes[i].bytes && data.substr(0,8)=="UTI V3.2";
+            if (i==18) return data.size()==970 && data[468]==0 && data[499]==15 &&
+                data[791]=='S' && data[831]=='D' && data[836]=='W' && data[870]=='F' && data[910]=='T' &&
+                data.compare(9,4,"\0\0\x03\xca",4)==0 && data.compare(79,4,"\0\0\x03\x70",4)==0 &&
+                data.compare(825,6,"\x1f\0\0\0\0\x2d",6)==0 &&
+                data.compare(859,5,"\x05\0\x02\x34\x01",5)==0 &&
+                data.compare(864,6,"\x1d\0\0\0\0\x4f",6)==0 &&
+                data.compare(957,13,"\x05\0\x02\x64\0\x25\0\xff\xff\xfd\xd9\x20\0",13)==0;
             if (i==13) return data.size()==168 && data.compare(101,6,"\x1d\0\0\0\0\x19",6)==0;
             if (i==4) return data.size()==154 && data.substr(71,12)=="tar_janicemb" &&
                 static_cast<unsigned char>(data[12])==154 && data[66]==37 && data[70]==12;
