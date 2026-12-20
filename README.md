@@ -1,14 +1,16 @@
-# KOTOR I PC on Xbox UWP
+# KOTOR I on Xbox Series X Developer Mode
 
-## Version 0.2.0.0 · Xbox Developer Mode · x64
+## 0.2.1.0 • x64 UWP
 
-This branch starts the original KOTOR I Windows executable with Boxedwine inside a UWP app. It uses the English GOG 1.03 installation, including the original campaign scripts and assets. The signed package contains the compatibility runtime. Players supply their own game separately through Device Portal.
+This branch runs the original English GOG 1.03 Windows executable under Boxedwine. The game handles character creation, dialogue, scripts, combat, movies and saves. The earlier first-person demo and its quest code are bypassed.
 
-[Setup and controller guide](docs/KOTOR1-PC.md) · [PC runtime build](https://github.com/weskestis/kotor-complete-saga-uwp/actions/runs/49981037817) · [x64 VC framework](https://github.com/weskestis/kotor-complete-saga-uwp/raw/c55dbd0236b1690897084b431aec0ce91e49bea2/downloads/Microsoft.VCLibs.x64.14.00.appx)
+[Install and play](docs/KOTOR1-PC.md) · [Build and verification](docs/DX11.md) · [Runtime workflow](.github/workflows/pc-wine.yml)
 
-The original executable reached the first Endar Spire battle and reloaded a post-battle save in a Linux test environment. Physical Xbox startup, performance and a complete campaign playthrough remain unverified. This branch targets KOTOR I with internal storage. KOTOR II and USB gameplay are outside this build.
+The new Direct3D 11 pass adds depth-aware contact shading, edge smoothing, local contrast and glow. Hold the left stick button and click the right stick to switch between **Classic** and **Remastered**. Classic skips both the filter and the frame transfers after the mode label fades. The setting persists.
 
-The [PC runtime workflow](.github/workflows/pc-wine.yml) builds the guest libraries and the Windows package. The earlier C++ tests and UWP workflows cover separate historical projects.
+A first-run importer reads private game packs from the app or LocalState, validates the files and expands them into the writable game directory. The public build contains the host alone. Keep game data out of Git, Actions and releases.
+
+The Windows build, a Linux gameplay test and validation on a physical Xbox are separate checks. The hardware test and full campaign playthrough remain open.
 
 ## Archived builds
 
