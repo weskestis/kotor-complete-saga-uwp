@@ -150,10 +150,11 @@ struct K1Effects {
             ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER,drawFbo);
         }
     };
-    void disable(const char* why,long hr=0) {
-        k1video::enhanced.store(false);
+    void disable(const char* why,long hr=0,bool badge=false) {
+        show=false;
+        if(!k1video::fallback(seen))return;
         klog("K1: Direct3D 11 unavailable (%s, %x), retaining Classic",why,(unsigned)hr);
-        badgeAt=SDL_GetTicks();show=true;
+        badgeAt=SDL_GetTicks();show=badge;
     }
     // Return a readable, processed image for the final scale blit. Zero keeps
     // the untouched game back buffer as the source, including on DX failure.
@@ -186,7 +187,7 @@ struct K1Effects {
                     if(k1scene::populated(z))world=z.data();
                 }
                 long hr=k1Filter(w,h,rgba.data(),world,1.f);
-                if(hr<0){disable("D3D device or transfer",hr);enabled=false;}
+                if(hr<0){disable("D3D device or transfer",hr,true);enabled=false;}
             }
             if(show)k1video::badge(rgba.data(),w,h,enabled);
             if(!framebuffer)ext_glGenFramebuffers(1,&framebuffer);
@@ -194,13 +195,20 @@ struct K1Effects {
             if(!framebuffer||!texture){if(enabled)disable("texture allocation");return 0;}
             glBindTexture(GL_TEXTURE_2D,texture);
             if(w!=width||h!=height) {
+                // GL can retain the previous allocation on failure. A complete
+                // FBO alone does not prove the requested size was allocated.
+                width=height=0;
                 glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);
                 glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
                 glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+                GLint tw=0,th=0;
+                glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&tw);
+                glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&th);
+                if(tw!=w||th!=h){disable("texture resize");return 0;}
                 ext_glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);
                 ext_glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
                 if(ext_glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE){
-                    if(enabled)disable("unavailable framebuffer");
+                    disable("unavailable framebuffer");
                     return 0;
                 }
                 width=w;height=h;
@@ -212,7 +220,17 @@ struct K1Effects {
                 klog("K1 Direct3D 11 pass %ux%u, %u ms, frame %u, depth %u",unsigned(w),unsigned(h),unsigned(ms),frames,unsigned(world!=nullptr));
             }
             return framebuffer;
-        } catch(...) { disable("insufficient memory");return 0; }
+        } catch(...) {
+            // Drawing a badge here would retry the same failed allocation
+            // every frame and reset its timeout. Go straight to Classic.
+            std::vector<unsigned char>().swap(rgba);
+            std::vector<float>().swap(z);
+            auto& depth=k1scene::currentDepth();
+            depth.ready=false;
+            std::vector<float>().swap(depth.values);
+            disable("insufficient memory");
+            return 0;
+        }
     }
 };
 
@@ -225,19 +243,25 @@ struct K1Scale {
     int width=0,height=0;
     bool allocateClassic(int w,int h) {
         if(!ext_glGenFramebuffers||!ext_glGenRenderbuffers||!ext_glBindRenderbuffer||
-           !ext_glRenderbufferStorage||!ext_glFramebufferRenderbuffer||!ext_glCheckFramebufferStatus)
+           !ext_glRenderbufferStorage||!ext_glGetRenderbufferParameteriv||
+           !ext_glFramebufferRenderbuffer||!ext_glCheckFramebufferStatus)
             return false;
         if(!fbo)ext_glGenFramebuffers(1,&fbo);
         if(!color)ext_glGenRenderbuffers(1,&color);
         if(!fbo||!color)return false;
         ext_glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo);
         if(w==width&&h==height)return true;
+        width=height=0;
         GLint oldRB=0;
         glGetIntegerv(GL_RENDERBUFFER_BINDING,&oldRB);
         ext_glBindRenderbuffer(GL_RENDERBUFFER,color);
         ext_glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,w,h);
-        ext_glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,color);
+        GLint rw=0,rh=0;
+        ext_glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_WIDTH,&rw);
+        ext_glGetRenderbufferParameteriv(GL_RENDERBUFFER,GL_RENDERBUFFER_HEIGHT,&rh);
         ext_glBindRenderbuffer(GL_RENDERBUFFER,oldRB);
+        if(rw!=w||rh!=h)return false;
+        ext_glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,color);
         if(ext_glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)return false;
         width=w;height=h;
         return true;

@@ -15,6 +15,15 @@ int main() {
     std::array<Uint8, 32768> block{};
     block.fill(58);
     Output voice, next;
+    auto waitForPlayback = [&](Output& out, Uint32 tick) {
+        // Keep the simulated guest clock fixed. Only an actual SDL dequeue
+        // can free any room here, even on a busy shared build machine.
+        auto began = SDL_GetTicks();
+        while (out.write(block.data(), 4, tick) != 4) {
+            assert(SDL_GetTicks() - began < 3000);
+            SDL_Delay(5);
+        }
+    };
     voice.open(AUDIO_S16LSB, 44100, 2, true, start);
     assert(voice.isOpen());
     assert(voice.write(block.data(), block.size(), start) == budget);
@@ -27,8 +36,7 @@ int main() {
     assert(SDL_Init(SDL_INIT_AUDIO) == 0);
     // The same handle recovers automatically after a failed device open.
     assert(voice.write(block.data(), block.size(), start + 1001) == budget);
-    SDL_Delay(80);
-    assert(voice.write(block.data(), 4, start + 1001) == 4);
+    waitForPlayback(voice, start + 1001);
 
     // A second stream can take over without depending on a stale first
     // stream to finish playback or pending-close state to clear.
@@ -38,8 +46,7 @@ int main() {
         assert(!voice.isOpen());
         assert(voice.write(block.data(), 4, 0) == 0);
         assert(next.write(block.data(), block.size(), 0) == 24000);
-        SDL_Delay(80);
-        assert(next.write(block.data(), 4, 0) == 4);
+        waitForPlayback(next, 0);
         next.close();
         next.open(AUDIO_U8, 22050, 1, true, 0);
         assert(next.write(block.data(), block.size(), 0) == 2757);
@@ -58,7 +65,11 @@ int main() {
     producer.join();
     assert(!voice.isOpen());
     assert(voice.write(block.data(), 4, SDL_GetTicks()) == 0);
+    voice.open(AUDIO_U8, 22050, 1, true, 0);
+    next.open(AUDIO_S16LSB, 44100, 2, true, 0);
     Output::shutdown();
+    assert(!voice.isOpen() && !next.isOpen());
+    assert(voice.write(block.data(), 4, 3000) == 0);
     SDL_Quit();
     std::cout << "SDL audio: absent device, retry, wrapped clock, 24 format changes, "
                  "overlapping handles and concurrent shutdown passed\n";

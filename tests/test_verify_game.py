@@ -81,6 +81,16 @@ class CampaignTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Missing instance template'):
             scan.check_area('a', rows, {})
 
+    def test_journal_stage(self):
+        scan = v.Campaign({'a'}, {}, 1, ['AddJournalQuestEntry'])
+        body = b'\x04\x03\x00\x00\x00\x02\x04\x05\0\x01X\x05\0\0\0\x02\x20\0'
+        scan.check_script('a', ncs(body))
+        scan.stages['x'] = {1}
+        with self.assertRaisesRegex(ValueError, 'Unknown journal entry'):
+            scan.result()
+        scan.stages['x'].add(2)
+        self.assertEqual(scan.result()['counts']['script_journal_updates'], 1)
+
     def test_walkmesh_rejects_bad_vertex_index(self):
         wok = bytearray(188)
         struct.pack_into('<8sI', wok, 0, b'BWM V1.0', 1)

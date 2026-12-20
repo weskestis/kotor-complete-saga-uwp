@@ -4,6 +4,7 @@
 #include <cassert>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -54,12 +55,12 @@ int main() {
     std::vector<std::future<unsigned>> blocked;
     std::vector<Id> pending;
     for (int i=0; i<16; ++i) {
-        std::promise<Id> posted;
-        blocked.emplace_back(std::async(std::launch::async, [&] {
+        auto posted = std::make_shared<std::promise<Id>>();
+        blocked.emplace_back(std::async(std::launch::async, [&, posted] {
             return queue.send([&] { ++unexpected; return 1; },
-                              [&](Id id) { posted.set_value(id); return true; });
+                              [&](Id id) { posted->set_value(id); return true; });
         }));
-        pending.push_back(posted.get_future().get());
+        pending.push_back(posted->get_future().get());
     }
     queue.stop();
     assert(queue.closing());

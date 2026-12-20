@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdarg>
+#include <new>
 auto ext_glBindBuffer=&glBindBuffer;
 auto ext_glGenFramebuffers=&glGenFramebuffers;
 auto ext_glBindFramebuffer=&glBindFramebuffer;
@@ -16,6 +17,7 @@ auto ext_glCheckFramebufferStatus=&glCheckFramebufferStatus;
 auto ext_glGenRenderbuffers=&glGenRenderbuffers;
 auto ext_glBindRenderbuffer=&glBindRenderbuffer;
 auto ext_glRenderbufferStorage=&glRenderbufferStorage;
+auto ext_glGetRenderbufferParameteriv=&glGetRenderbufferParameteriv;
 auto ext_glFramebufferRenderbuffer=&glFramebufferRenderbuffer;
 int blits=0;
 auto ext_glBlitFramebuffer=+[](GLint a,GLint b,GLint c,GLint d,GLint x,GLint y,GLint z,GLint w,
@@ -62,6 +64,75 @@ GLfloat scalar(GLenum field) {
     glGetFloatv(field,&value);
     return value;
 }
+void checkFallback(const std::filesystem::path& state) {
+    const auto pref=state/"K1-graphics.txt";
+    // Default, interrupted setup, malformed preference, and a stale DX
+    // failure racing with a later successful controller selection.
+    k1video::start(state);
+    assert(k1video::enhanced.load());
+    for(const std::string& text:std::initializer_list<std::string>{
+            "","Bogus","Remastered-but-truncated","Classic\r\n",
+            "Remastered\nClassic",std::string("Remastered\0!",12)}) {
+        std::ofstream(pref,std::ios::binary)<<text;
+        k1video::start(state);
+        assert(!k1video::enhanced.load());
+    }
+    std::ofstream(pref,std::ios::binary)<<"Remastered\r\n";
+    k1video::start(state);
+    assert(k1video::enhanced.load());
+    unsigned stale=k1video::revision.load();
+    k1video::toggle();
+    k1video::toggle();
+    assert(!k1video::fallback(stale));
+    k1video::start(state);
+    assert(k1video::enhanced.load());
+
+    // Fail after the frame readback. Badge rendering must not keep allocating
+    // and retrying while in Classic, even if the switch happened this frame.
+    K1Effects fx;
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    ext_glGenFramebuffers=+[](GLsizei,GLuint*){throw std::bad_alloc();};
+    assert(!fx.prepare(640,480));
+    int after=calls;
+    assert(!fx.show&&fx.rgba.empty()&&fx.z.empty()&&!k1video::enhanced.load());
+    assert(!fx.prepare(640,480)&&calls==after&&fx.rgba.empty());
+    ext_glGenFramebuffers=&glGenFramebuffers;
+    k1video::start(state);
+    assert(!k1video::enhanced.load());
+    k1video::toggle();
+    assert(fx.prepare(640,480));
+
+    // Resize succeeds, then attaching the target fails. Returning to the
+    // previous dimensions has to rebuild the target before a blit.
+    auto incomplete=+[](GLenum)->GLenum{return GL_FRAMEBUFFER_UNSUPPORTED;};
+    ext_glCheckFramebufferStatus=incomplete;
+    assert(!fx.prepare(800,600)&&!fx.width&&!fx.height);
+    ext_glCheckFramebufferStatus=&glCheckFramebufferStatus;
+    k1video::start(state);
+    assert(!k1video::enhanced.load());
+    k1video::toggle();
+    assert(fx.prepare(640,480));
+    glBindTexture(GL_TEXTURE_2D,fx.texture);
+    GLint actual=0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&actual);
+    assert(actual==640);
+    glBindTexture(GL_TEXTURE_2D,0);
+
+    K1Scale classic;
+    assert(classic.allocateClassic(640,480));
+    ext_glCheckFramebufferStatus=incomplete;
+    assert(!classic.allocateClassic(800,600)&&!classic.width&&!classic.height);
+    ext_glCheckFramebufferStatus=&glCheckFramebufferStatus;
+    assert(classic.allocateClassic(640,480));
+    // Simulate a driver retaining the previous renderbuffer after a failed
+    // allocation. Framebuffer status would still report COMPLETE.
+    ext_glRenderbufferStorage=+[](GLenum,GLenum,GLsizei,GLsizei){};
+    assert(!classic.allocateClassic(800,600)&&!classic.width&&!classic.height);
+    ext_glRenderbufferStorage=&glRenderbufferStorage;
+    assert(classic.allocateClassic(800,600));
+    glBindFramebuffer(GL_FRAMEBUFFER,0);
+    assert(glGetError()==GL_NO_ERROR);
+}
 int main(){
     if(SDL_Init(SDL_INIT_VIDEO))return 1;
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE,24);
@@ -70,6 +141,10 @@ int main(){
     if(!w)return 2;
     auto ctx=SDL_GL_CreateContext(w);
     if(!ctx)return 3;
+    const auto state=std::filesystem::temp_directory_path()/
+        ("k1-bridge-"+std::to_string(SDL_GetPerformanceCounter()));
+    assert(std::filesystem::create_directory(state));
+    k1video::start(state);
     std::puts((const char*)glGetString(GL_VERSION));
     GLuint tex=0,pbo[2]{},offscreen[2]{},rb=0;
     glGenTextures(1,&tex);
@@ -186,6 +261,8 @@ int main(){
     glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
     scale.present(w,640,480);
     assert(!k1video::enhanced.load()&&calls==5);
+    k1video::start(state);
+    assert(!k1video::enhanced.load());
     pixel(500,100,255,0,0);
     k1video::toggle();
     fail=false;
@@ -194,8 +271,13 @@ int main(){
     assert(k1video::enhanced.load()&&calls==6);
     pixel(500,100,0,255,0);
     assert(glGetError()==GL_NO_ERROR);
+    std::filesystem::remove(state/"K1-graphics.txt");
+    checkFallback(state);
+    std::filesystem::remove(state/"K1-graphics.txt");
+    std::filesystem::remove(state);
     SDL_GL_DeleteContext(ctx);
     SDL_DestroyWindow(w);
     SDL_Quit();
-    std::puts("Color, depth, state isolation, orientation, scaling, Classic and DX fallback passed.");
+    std::puts("Color, depth, scaling, state isolation, failed resizes, low memory and DX recovery passed.");
+    return 0;
 }

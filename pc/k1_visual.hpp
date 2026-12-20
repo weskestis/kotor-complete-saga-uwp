@@ -4,25 +4,57 @@
 #include <filesystem>
 #include <fstream>
 #include <cstdint>
+#include <mutex>
 #include <string>
+#include <string_view>
 
 namespace k1video {
-// Set up by the launcher. Only the controller thread writes user preferences.
+// Preference changes are infrequent. Serialize controller writes and graphics
+// fallback, while keeping per-frame reads independent of file I/O.
+inline std::mutex changes;
 inline std::filesystem::path preference;
 inline std::atomic<bool> enhanced{true};
 inline std::atomic<unsigned> revision{0};
 inline void start(const std::filesystem::path& state) {
+    std::lock_guard<std::mutex> lock(changes);
     preference=state/"K1-graphics.txt";
-    std::string setting;
-    std::ifstream(preference)>>setting;
-    enhanced.store(setting!="Classic");
+    std::error_code error;
+    const bool missing=!std::filesystem::exists(preference,error)&&!error;
+    // First run retains Remastered. An interrupted, unreadable or invalid
+    // setting must not reactivate a pass that may have failed last time.
+    bool enabled=missing;
+    if(!missing) {
+        std::ifstream input(preference,std::ios::binary);
+        char bytes[16]{};
+        if(input.read(bytes,sizeof bytes).eof()&&!input.bad()) {
+            const std::string_view value(bytes,static_cast<size_t>(input.gcount()));
+            enabled=value=="Remastered"||value=="Remastered\n"||value=="Remastered\r\n";
+        }
+    }
+    enhanced.store(enabled);
+}
+inline void saveMode(bool enabled) noexcept {
+    if(preference.empty())return;
+    try {
+        std::ofstream(preference)<<(enabled?"Remastered":"Classic")<<"\n";
+    } catch(...) {
+        // Graphics can still switch with low memory or unavailable storage.
+    }
 }
 inline void toggle() {
+    std::lock_guard<std::mutex> lock(changes);
     bool next=!enhanced.load();
     enhanced.store(next);
     revision.fetch_add(1);
-    if(!preference.empty())
-        std::ofstream(preference)<<(next?"Remastered":"Classic")<<"\n";
+    saveMode(next);
+}
+inline bool fallback(unsigned failedRevision) {
+    std::lock_guard<std::mutex> lock(changes);
+    // A late result from an earlier frame cannot override a new selection.
+    if(revision.load()!=failedRevision||!enhanced.load())return false;
+    enhanced.store(false);
+    saveMode(false);
+    return true;
 }
 // Minimal fixed glyphs for a transient status indicator on a controller change.
 // The native game frame has its origin at bottom left.

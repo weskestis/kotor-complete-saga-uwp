@@ -300,8 +300,18 @@ void KOpenGLSdl::hideCurrentWindow() {
 }
 
 """)
+    # Only a null handle requests release. An invalid nonzero context must
+    # leave the current binding intact, as must failure of the native unbind.
+    gl = once(gl, """    if (!context) {
+        BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(contextMutex);
+        context = contextsById.get(thread->currentContext);""", """    if (!context) {
+        if (contextId) return false;
+        BOXEDWINE_CRITICAL_SECTION_WITH_MUTEX(contextMutex);
+        std::lock_guard<std::mutex> guard(k1WindowLock);
+        if (SDL_GL_MakeCurrent(nullptr, nullptr) != 0) return false;
+        context = contextsById.get(thread->currentContext);""")
     gl = once(gl, "        SDL_GL_MakeCurrent(nullptr, 0);\n        return true;",
-              "        return SDL_GL_MakeCurrent(nullptr, nullptr) == 0;")
+              "        return true;")
     gl = once(gl, "        SDLGlWindowPtr window;\n\n        {",
               "        if (!d) return false;\n        SDLGlWindowPtr window;\n\n        {")
     gl = once(gl, "                SDL_DestroyWindow(window->window);\n", "")

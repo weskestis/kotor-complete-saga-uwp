@@ -13,8 +13,9 @@ class Output {
     inline static std::mutex host;
     inline static SDL_AudioDeviceID device = 0;
     inline static Output* owner = nullptr;
+    inline static std::uint64_t session = 1;
+    std::uint64_t openedSession = 0;
     SDL_AudioSpec spec{};
-    bool opened = false;
     bool enabled = false;
     Uint32 lastAttempt = 0;
     Uint32 lastTick = 0;
@@ -49,7 +50,7 @@ public:
         spec.channels = channels == 1 ? 1 : 2;
         spec.freq = rate > 0 && rate <= 384000 ? static_cast<int>(rate) : 44100;
         spec.samples = 1024;
-        opened = true;
+        openedSession = session;
         enabled = sound;
         lastTick = now;
         silentBytes = remainder = 0;
@@ -59,7 +60,7 @@ public:
 
     bool isOpen() const {
         std::lock_guard<std::mutex> guard(host);
-        return opened;
+        return openedSession == session;
     }
 
     void close() {
@@ -67,24 +68,29 @@ public:
         // Let the last queued samples drain. A stale handle must never shut
         // down the current device. A new stream starts with a fresh queue.
         if (owner == this) owner = nullptr;
-        opened = false;
+        openedSession = 0;
     }
 
     static void shutdown() {
         std::lock_guard<std::mutex> guard(host);
-        if (owner) owner->opened = false;
+        // Invalidate every stream, including displaced handles that would
+        // otherwise reopen the device after the last owner's shutdown.
+        ++session;
         disconnect();
     }
 
     Uint32 write(const Uint8* data, Uint32 size, Uint32 now) {
         std::lock_guard<std::mutex> guard(host);
-        if (!opened || !size || !data) return 0;
+        if (openedSession != session || !size || !data) return 0;
         const Uint32 frame = spec.channels * (SDL_AUDIO_BITSIZE(spec.format) / 8);
         if (!frame) return 0;
         const Uint32 bytesPerSecond = static_cast<Uint32>(spec.freq) * frame;
         const Uint32 limit = ((static_cast<Uint32>(spec.freq) + 7) / 8) * frame;
-        if (owner == this && device && SDL_GetAudioDeviceStatus(device) == SDL_AUDIO_STOPPED)
+        if (owner == this && device && SDL_GetAudioDeviceStatus(device) == SDL_AUDIO_STOPPED) {
             disconnect();
+            owner = this;
+            lastAttempt = now;
+        }
         if (enabled && (!owner || (owner == this && !device && now - lastAttempt >= 1000)))
             connect(now);
         if (owner == this && device) {

@@ -22,22 +22,26 @@ Back up `LocalState/KOTOR1_PC/saves`. If you are installing the smaller runtime 
 | Hold LT and move right stick | Right mouse drag |
 | X | Default action on the selected target |
 | Y | Switch party leader |
-| LB or RB | Cycle targets |
+| LB or RB | Cycle targets or menu tabs |
 | D-pad left, up, right | Action or conversation choice 1, 2, 3 |
 | D-pad down | Medical item or fifth choice |
 | Click right stick | Toggle stealth if available |
-| Menu | Pause or resume, fire or accelerate in minigames |
+| Menu | Pause or resume, fire the turret or shift gears in a swoop race |
 | B or View | Escape, back or pause a minigame |
 | Hold left stick button and press right stick | Toggle Classic and Remastered graphics |
 | Hold left stick button and press View | Quicksave |
 | Hold left stick button and press Menu | Quickload during gameplay |
-| Hold left stick button and move right stick | Fine pointer movement |
+| Hold left stick button and move right stick | Fine pointer movement. Use RT for a precise click |
 | Hold left stick button and press LB or RB | Scroll up or down |
 | Hold left stick button and press A or B | Enter or Backspace |
 | Hold left stick button and press X or Y | Cancel combat or toggle solo mode |
-| Hold left stick button and press up, down, left or right | Inventory, U shortcut, journal or map |
+| Hold left stick button and press up, down, left or right | Inventory, equipment, journal or map |
 
-Use the pointer for additional dialogue choices and other PC interface controls. The default guest resolution is 1024 × 768. The renderer preserves its 4:3 proportions on a larger display.
+Release the left stick button before pressing Menu to pause. Holding it while pressing Menu loads your quicksave. For Pazaak, use the right stick to point, then double-click or hold RT while moving a card. Use the pointer for additional dialogue choices and other PC interface controls. The default guest resolution is 1024 × 768. The renderer preserves its 4:3 proportions on a larger display.
+
+## Naming a manual save with the controller
+
+Open Options → Save Game → New Slot → Save. In the empty name field, the D-pad types **1** with left, **2** with up, **3** with right and **5** with down. Hold the left stick button and press B to erase a character. Point to OK and press RT. Use a keyboard for unrestricted text.
 
 ## Storage and diagnostics
 
@@ -46,9 +50,21 @@ In Device Portal go to File Explorer → LocalAppData → KOTOR I → LocalState
 | Path | Contents |
 | --- | --- |
 | KOTOR1_PC/saves | Original PC saved games |
+| K1-SaveBackups | Previous complete quicksave and autosave when available |
 | KOTOR1_PC/swkotor.ini | Original PC game settings |
+| KOTOR1_PC/Override/hasserum.ncs | Local copy of the original serum check for the infected outcasts |
 | K1-graphics.txt | Remastered or Classic. Put Classic on the first line to disable the graphics pass before launch. |
 | K1-boot.log | Game import and initial checks |
 | K1-session.log | Runtime and graphics diagnostics |
 
 The first-person prologue checkpoints are separate from the original game's saves. If an installation stops, check K1-boot.log and retain the files already written. If the graphics pass cannot initialize, it falls back to Classic. If performance is low, switch back to Classic manually.
+
+## Restoring a save after an interruption
+
+Before replacing an existing quicksave or autosave, the host tries to copy the previous complete slot into `K1-SaveBackups/QUICKSAVE.zip` or `K1-SaveBackups/AUTOSAVE.zip`. It keeps one previous version of each. A first save, low storage, an incomplete slot or a save above 256 MiB can leave you without a fresh backup. Keep separate manual saves.
+
+To restore a slot, close the game and copy your current saves somewhere safe. Download the corresponding ZIP from LocalState, extract it on your phone and replace only the matching numbered folder in `KOTOR1_PC/saves`. Check that the five files are directly in that numbered folder. Launch the game and choose Load Game.
+
+## Taris infected outcasts
+
+After initially refusing to help, the original game can omit the cure reply even when you have the serum. At launch the host checks the English GOG 1.03 file hashes and creates a local alias for the original inventory check. It skips existing Override folders and custom MOD files. The game still controls the inventory, journal and dialogue. The original archives and existing saves stay untouched. Check K1-boot.log for the result.

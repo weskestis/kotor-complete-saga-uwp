@@ -267,7 +267,7 @@ def rows_of(data, kind, strings):
                 size, = struct.unpack_from('<I', payload, val)
                 end = span(len(payload), val + 4, size, 'string or blob')
                 val = (bytes(payload[val+4:end]).decode('latin1').lower()
-                       if key in ('tag', 'linkedto') and size <= 1024 else None)
+                       if key in ('tag', 'linkedto', 'quest') and size <= 1024 else None)
             elif typ in (6, 7, 9, 16, 17):
                 span(len(payload), val, {16: 16, 17: 12}.get(typ, 8), 'numeric field')
             else:
@@ -459,6 +459,7 @@ class Campaign:
         self.totals, self.unresolved = Counter(), Counter()
         self.tags, self.transitions = {}, []
         self.calls = Counter()
+        self.stages, self.journal = {}, []
 
     def resource(self, module, local, label, res, typ):
         if not res:
@@ -471,7 +472,7 @@ class Campaign:
         code = decode_hooks(data, self.actions)
         self.totals['instructions'] += len(code)
         self.totals['scripts'] += 1
-        previous = None
+        previous = earlier = None
         for op, val in code.values():
             if op == 5:
                 self.calls[val[0]] += 1
@@ -479,7 +480,9 @@ class Campaign:
                 # Module names computed at runtime cannot be inferred here.
                 if val[0] == 'StartNewModule' and isinstance(previous, str) and previous:
                     self.transitions.append((module, previous.lower(), ref, 'script'))
-            previous = val if op == 4 else None
+                if val[0] == 'AddJournalQuestEntry' and isinstance(previous, str) and isinstance(earlier, int):
+                    self.journal.append((module, previous.lower(), earlier, 'script'))
+            earlier, previous = previous, val if op == 4 else None
 
     def check_area(self, module, rows, local):
         self.tags[module] = {r['tag'] for r in rows if r.get('tag')}
@@ -508,7 +511,14 @@ class Campaign:
                     'Missing entry area, object list or layout')
         if kind == 2023:
             self.check_area(module, rows, local)
+        if kind == 2056:  # Journal categories can be supplied globally or by a module.
+            for idx in rows[0]['categories']:
+                tag = rows[idx]['tag']
+                self.stages.setdefault(tag, set()).update(rows[j]['id'] for j in rows[idx]['entrylist'])
         if kind == DLG:
+            for row in rows:
+                if row.get('quest'):
+                    self.journal.append((module, row['quest'], row['questentry'], 'dialogue'))
             visited, links = dialogue_graph(rows)
             self.totals['dialogues'] += 1
             self.totals['dialogue_links'] += links
@@ -537,6 +547,12 @@ class Campaign:
 
     def result(self, details=False):
         totals, review = self.totals.copy(), self.unresolved.copy()
+        for module, tag, stage, origin in self.journal:
+            require(tag in self.stages and stage in self.stages[tag],
+                    f'Unknown journal entry {tag} {stage} in {module}')
+            totals[origin + '_journal_updates'] += 1
+        totals['journal_categories'] = len(self.stages)
+        totals['journal_stages'] = sum(map(len, self.stages.values()))
         for source, dest, ref, origin in self.transitions:
             totals[origin + '_transitions'] += 1
             if origin == 'area':

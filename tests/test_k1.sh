@@ -16,6 +16,8 @@ done
 "$work/controls"
 "$work/launch" "$work/launch-data"
 "$work/import" "$work/import-data"
+"${cxx[@]}" tests/serum_test.cpp -o "$work/serum"
+"$work/serum"
 "${cxx[@]}" tests/k1_dispatch_test.cpp -o "$work/dispatch"
 "$work/dispatch"
 "${cxx[@]}" tests/k1_audio_test.cpp "${sdlflags[@]}" "${sdllibs[@]}" -o "$work/audio"
@@ -25,4 +27,6 @@ SDL_VIDEODRIVER=offscreen LIBGL_ALWAYS_SOFTWARE=1 "$work/bridge"
 python3 -B tests/test_verify_game.py
 if [[ -n "${1:-}" ]]; then
     bash pc/test_saves.sh "$1"
+    python3 -B tests/test_guest_gl.py "$1"
+    python3 -B tests/test_k1_workers.py "$1"
 fi

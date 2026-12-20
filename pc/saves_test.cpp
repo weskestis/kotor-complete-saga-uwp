@@ -116,5 +116,73 @@ int main(int argc, char** argv) {
         Fs::shutDown();
     }
     check(restored,"100 save replacements with fresh filesystem and DOS attributes");
+    // Use small synthetic GFF and MOD tables. The host must capture the
+    // previous complete generation before any of these files disappear.
+    const auto backups=root.parent_path()/"K1-SaveBackups";
+    const auto wanted=root/"expected";
+    fs::create_directory(wanted);
+    auto write=[](const fs::path& p,const std::string& bytes) {
+        std::ofstream(p,std::ios::binary)<<bytes;
+    };
+    auto gff=[](const std::string& tag) {
+        std::string bytes=tag+"V3.2";
+        bytes.resize(68);
+        bytes[8]=56; bytes[12]=1;
+        for(int i=16;i<=48;i+=8)bytes[i]=68;
+        return bytes;
+    };
+    auto fixture=[&](const std::string& name,bool automatic) {
+        const auto slot=disk/"saves"/name;
+        fs::create_directory(slot);
+        write(slot/"savenfo.res",gff("NFO "));
+        write(slot/"GLOBALVARS.res",gff("GVT "));
+        write(slot/"PARTYTABLE.res",gff("PT  "));
+        std::string payload="MOD V1.0";
+        payload.resize(193);
+        payload[16]=1; payload[24]=char(160); payload[28]=char(184);
+        payload[184]=char(192); payload[188]=1; payload[192]='A';
+        write(slot/"SAVEGAME.sav",payload);
+        if(automatic)write(slot/"pifo.ifo",gff("IFO "));
+        else {
+            std::string image(18+256*256*3,0);
+            image[2]=2; image[13]=image[15]=1; image[16]=24;
+            write(slot/"Screen.tga",image);
+        }
+        return slot;
+    };
+    const auto quick=fixture("000000 - QUICKSAVE",false);
+    const auto automatic=fixture("000001 - AUTOSAVE",true);
+    fixture("000002 - MANUAL",false);
+    fs::copy(automatic,wanted/automatic.filename(),fs::copy_options::recursive);
+    init();
+    auto removeQuick=[&](){return node("/mnt/drive_k/saves/000000 - QUICKSAVE/Screen.tga")->remove();};
+    check(node("/mnt/drive_k/saves/000002 - MANUAL/Screen.tga")->remove() &&
+          !fs::exists(backups),"manual save stays outside backup scope");
+    check(removeQuick() && fs::is_regular_file(backups/"QUICKSAVE.zip"),"quicksave captured before deletion");
+    {
+        std::unique_ptr<FsOpenNode> out(node("/mnt/drive_k/saves/000001 - AUTOSAVE/savenfo.res")
+                                      ->open(K_O_WRONLY|K_O_TRUNC));
+        check(out && fs::file_size(automatic/"savenfo.res")==0 && fs::is_regular_file(backups/"AUTOSAVE.zip"),
+              "autosave captured before truncation");
+    }
+    const auto first=read(backups/"QUICKSAVE.zip");
+    Fs::shutDown();
+    fixture("000000 - QUICKSAVE",false);
+    auto bytes=read(quick/"SAVEGAME.sav");
+    bytes.back()='B';
+    write(quick/"SAVEGAME.sav",bytes);
+    fs::copy(quick,wanted/quick.filename(),fs::copy_options::recursive);
+    init();
+    check(removeQuick() && read(backups/"QUICKSAVE.zip")!=first,"new complete quicksave replaces backup");
+    Fs::shutDown();
+    const auto good=read(backups/"QUICKSAVE.zip");
+    for(const auto* file:{"SAVEGAME.sav","PARTYTABLE.res","GLOBALVARS.res","savenfo.res","Screen.tga"}) {
+        fixture("000000 - QUICKSAVE",false);
+        fs::resize_file(quick/file,fs::file_size(quick/file)-1);
+        init();
+        if(!removeQuick() || read(backups/"QUICKSAVE.zip")!=good)return 1;
+        Fs::shutDown();
+    }
+    check(true,"each truncated slot component leaves previous backup intact");
     return failed?1:0;
 }

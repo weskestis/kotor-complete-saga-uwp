@@ -78,7 +78,8 @@ U32 sdlDispatch(std::function<U32()> p) {
     # An invalid/unreadable Wine executable previously looked like a normal
     # game exit. Keep the cleanup path but surface the failure to k1Boot.
     edit(startup, '    x11_init();', '    x11_init();\n    bool k1Launched = false;')
-    edit(startup, '            result = thread != nullptr;', '''            result = thread != nullptr;
+    edit(startup, '            result = thread != nullptr;', '''            KThread::setCurrentThread(nullptr);
+            result = thread != nullptr;
             k1Launched = result;
             if (!result) kwarn("KOTOR I: guest process could not be started");''')
     edit(startup, '    return true;\n}\n\nbool StartUpArgs::loadDefaultResource(',
@@ -86,6 +87,98 @@ U32 sdlDispatch(std::function<U32()> p) {
     main = src / 'source/sdl/main.cpp'
     edit(main, '        if (!startupArgs.apply()) {\n            return 1;',
                '        if (!startupArgs.apply()) {\n            KNativeSystem::cleanup();\n            return 1;')
+
+
+def patch_workers(src):
+    # KThread::cleanup removes the guest thread from its process BEFORE the
+    # native worker releases code pages. Empty process lists alone cannot
+    # authorize freeing the global decoder caches, page memory or X server.
+    system = src / 'source/kernel/ksystem.cpp'
+    edit(system, '#include "boxedwine.h"', '#include "boxedwine.h"\n#include <chrono>\n#include <thread>')
+    edit(system, '''        if (!p) {
+            break;
+        }
+        p->killAllThreads();''', '''        if (!p) {
+#ifdef BOXEDWINE_BINARY_TRANSLATOR
+            extern std::atomic<int> platformThreadCount;
+            if (platformThreadCount.load() != 0) {
+                // No locks held. A worker may also finish creating another
+                // guest process, so recheck the process list on each pass.
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+#endif
+            break;
+        }
+        p->killAllThreads();''')
+    cpu = src / 'source/emulation/cpu/binaryTranslation/btCpu.cpp'
+    edit(cpu, '''    platformThreadCount--;
+    if (platformThreadCount == 0) {
+        KSystem::shutingDown = true;
+        KNativeSystem::postQuit();
+    }''', '''    // Publish completion last. The main loop polls this counter every
+    // 8 ms, so there is no need to access SDL after releasing the worker.
+    process.reset();
+    platformThreadCount--;''')
+    # Publish the owned Windows handle and affinity before the worker enters
+    # guest code. A suspended thread could be orphaned if ResumeThread failed.
+    # startThread deletes the CPU object, so retain the handle before entering.
+    win = src / 'platform/windows/platformThreads.cpp'
+    edit(win, '#include <windows.h>', '#include <windows.h>\n#include <mutex>')
+    edit(win, 'std::atomic<int> platformThreadCount = 0;', '''std::atomic<int> platformThreadCount = 0;
+static std::mutex k1WorkerStartup;''')
+    edit(win, '''    if (!pHandler) {
+        pHandler = AddVectoredExceptionHandler(1,seh_filter);
+    }
+    cpu->startThread();''', '''    HANDLE handle;
+    {
+        std::lock_guard<std::mutex> guard(k1WorkerStartup);
+        if (!pHandler) pHandler = AddVectoredExceptionHandler(1, seh_filter);
+        handle = reinterpret_cast<HANDLE>(cpu->nativeHandle);
+    }
+    cpu->startThread();
+    CloseHandle(handle);''')
+    edit(win, '''    platformThreadCount++;
+    BtCPU* cpu = (BtCPU*)thread->cpu;
+    cpu->nativeHandle = (U64)CreateThread(nullptr, 0, platformThreadProc, thread, CREATE_SUSPENDED, nullptr);
+    if (!cpu->nativeHandle) {''', '''    std::unique_lock<std::mutex> guard(k1WorkerStartup);
+    platformThreadCount++;
+    BtCPU* cpu = (BtCPU*)thread->cpu;
+    cpu->nativeHandle = (U64)CreateThread(nullptr, 0, platformThreadProc, thread, 0, nullptr);
+    if (!cpu->nativeHandle) {
+        platformThreadCount--;
+        guard.unlock();''')
+    edit(win, 'Platform::setCpuAffinityForThread(KThread::currentThread(),',
+              'Platform::setCpuAffinityForThread(thread,')
+    edit(win, '    ResumeThread((HANDLE)cpu->nativeHandle);', '')
+
+    # A failed ELF inspection/load leaves a registered but unscheduled thread.
+    # It has no host worker to receive termination or signal its removal.
+    process = src / 'source/kernel/kprocess.cpp'
+    inspect = '    FsOpenNode* openNode=ElfLoader::inspectNode(currentDirectory, node, loader, interpreter, interpreterArgs);'
+    edit(process, inspect + '''
+    if (!openNode) {
+        return nullptr;''', inspect + '''
+    if (!openNode) {
+        this->deleteThread(thread);
+        KThread::setCurrentThread(nullptr);
+        return nullptr;''')
+    edit(process, '''        scheduleThread(thread);
+    } else {
+        if (openNode) {
+            openNode->close();
+            delete openNode;
+        }
+    }
+    return thread;''', '''        scheduleThread(thread);
+    } else {
+        openNode->close();
+        delete openNode;
+        this->deleteThread(thread);
+        KThread::setCurrentThread(nullptr);
+        return nullptr;
+    }
+    return thread;''')
 
 
 def patch_audio(src):
@@ -185,6 +278,7 @@ int main(int argc, char** argv) {""")
         subprocess.run([sys.executable,str(Path(__file__).with_name(tool)),str(src)],check=True)
 
     patch_dispatch(src)
+    patch_workers(src)
 
 if __name__=='__main__':
     install(Path(sys.argv[1]).resolve())

@@ -4,6 +4,7 @@
 #endif
 #include "launch.hpp"
 #include "k1_import.hpp"
+#include "k1_serum.hpp"
 #include "k1_visual.hpp"
 #include <thread>
 #include <chrono>
@@ -40,6 +41,9 @@ int k1Boot() {
     char folder[1024]{},package[1024]{};
     std::ofstream log;
     try {
+        // Let B/View reach the game's Escape binding without also asking
+        // the WinRT shell to navigate away from the app.
+        SDL_SetHint(SDL_HINT_WINRT_HANDLE_BACK_BUTTON,"1");
         if(!k1Locations(folder,package,1024))throw std::runtime_error("Xbox storage is unavailable.");
         const fs::path state(folder),installed(package);
         log.open(state/"K1-boot.log",std::ios::app);
@@ -57,6 +61,7 @@ int k1Boot() {
            !digestMatches(game/"Mss32.dll","858d6066bab4445f56c2d1713f16bfa742fb43a149c6afcb83460efe5bdec7da") ||
            !digestMatches(game/"binkw32.dll","2d0ae23a6175dc7b635c402a5e7e9542e923c0d1c376a8c5ef876ca0d5959d23"))
             throw std::runtime_error("Check that swkotor.exe, Mss32.dll and binkw32.dll match your original GOG 1.03 copy.");
+        k1pc::repairSerumHook(game,log,digestMatches);
         auto args=k1pc::launch(state,installed,game);
         std::vector<const char*> ptrs;
         for(auto& arg:args)ptrs.push_back(arg.c_str());

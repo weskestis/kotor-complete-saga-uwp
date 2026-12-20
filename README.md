@@ -6,7 +6,9 @@ This branch runs the original English GOG 1.03 Windows executable under Boxedwin
 
 [Install and play](docs/KOTOR1-PC.md) · [Build and verification](docs/DX11.md) · [Runtime workflow](.github/workflows/pc-wine.yml)
 
-This update improves save replacement, interrupted installation recovery, audio device changes, controller reconnection and graphics state handling. It also adds local validation for campaign data and movie and audio decoding. For an update over a private 0.2.1.0 bundle, let the game finish importing first. Back up saves and install over the existing package.
+This update fixes an exit crash and improves save replacement, interrupted installation recovery, audio device changes, controller reconnection and graphics state handling. It keeps a recovery copy of a previous complete quicksave and autosave when space allows. It also adds local validation for campaign data and movie and audio decoding. For an update over a private 0.2.1.0 bundle, let the game finish importing first. Back up saves and install over the existing package.
+
+The Taris repair restores a missing cure option for players who previously refused to help the infected outcasts. It reuses the original inventory check on matching game data and skips existing Override folders.
 
 The Direct3D 11 pass adds depth-aware contact shading, edge smoothing, local contrast and glow. Hold the left stick button and click the right stick to switch between **Classic** and **Remastered**. Classic skips both the filter and the frame transfers after the mode label fades. The setting persists.
 
