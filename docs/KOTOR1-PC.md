@@ -53,7 +53,7 @@ In Device Portal go to File Explorer → LocalAppData → KOTOR I → LocalState
 | K1-SaveBackups | Previous complete quicksave and autosave when available |
 | KOTOR1_PC/swkotor.ini | Original PC game settings |
 | KOTOR1_PC/Override/hasserum.ncs | Local copy of the original serum check for the infected outcasts |
-| KOTOR1_PC/Override/k_pend_cut2_2.ncs | Local timing correction for the Endar Spire boarding scene |
+| KOTOR1_PC/Override/k_pend_cut2_1.ncs and k_pend_cut2_2.ncs | Two local copies for the Endar Spire boarding scene |
 | K1-graphics.txt | Remastered or Classic. Put Classic on the first line to disable the graphics pass before launch. |
 | K1-boot.log | Game import and initial checks |
 | K1-session.log | Runtime and graphics diagnostics |
@@ -68,7 +68,7 @@ To restore a slot, close the game and copy your current saves somewhere safe. Do
 
 ## Endar Spire boarding scene
 
-In one opening scene the game can wait indefinitely for a soldier to fall. A local script copy changes the delay before removing his scripted protection from 0.4 seconds to zero. The scheduled attack and the original conversation resume event are unchanged. The launcher verifies the original GOG 1.03 archives and the local copy. It skips other mods and existing custom overrides. If an earlier version stalled here, load a save before the encounter.
+Two shots after the second fight could wait indefinitely for scripted actors to fall. The update queues the removal of one actor’s protection before the scheduled attack. In each shot the script checks the intended actor after three seconds of game time and finishes the scripted hit only if the actor is still present and alive. The original death event advances the dialogue. The launcher verifies the GOG 1.03 archives and both resulting scripts. It preserves existing custom overrides. If an earlier version stalled here, load a save from before the door.
 
 ## Taris infected outcasts
 

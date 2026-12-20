@@ -33,14 +33,15 @@ inline constexpr GamePart gameParts[] = {
     {"movies/hspace.bik",43366768},
     {"movies/01a.bik",42101388}
 };
-inline fs::path locate(const fs::path& state) {
+template<class Approve>
+inline fs::path locate(const fs::path& state, Approve approve) {
     // Device Portal may expand the upload into an additional wrapper folder.
     std::vector<std::pair<fs::path,unsigned>> candidates;
     for(const auto* name:{"KOTOR1","KOTOR1_PC","game"})
         if(isFolder(state/name))candidates.emplace_back(state/name,0);
 
     std::string missing;
-    bool unfinished=false;
+    bool unfinished=false, rejected=false;
     for(std::size_t i=0;i<candidates.size();++i) {
         auto [p,depth]=candidates[i];
         // The executable may already exist if setup was interrupted during
@@ -66,16 +67,27 @@ inline fs::path locate(const fs::path& state) {
                     break;
                 }
             }
-            if(ok)return p;
+            if(ok) {
+                // A stale manual copy can precede the imported one. Only
+                // select a folder after its executable and DLLs pass.
+                if(approve(p))return p;
+                rejected=true;
+            }
         }
         if(depth>=3)continue;
         for(const auto* child:{"KOTOR1","KOTOR1_PC","game","app","swkotor",
                                 "Star Wars - Knights of the Old Republic"})
             if(isFolder(p/child))candidates.emplace_back(p/child,depth+1);
     }
+    if(rejected)throw std::runtime_error("Check that swkotor.exe, Mss32.dll and binkw32.dll match your original GOG 1.03 copy.");
     if(unfinished)throw std::runtime_error("Game import incomplete. Restore the KOTOR1 pack files and reopen the game.");
     if(!missing.empty())throw std::runtime_error("Missing or incomplete PC game file: "+missing+".");
     throw std::runtime_error("Game data not found. Install the bundled edition, or put all KOTOR1_XX.k1pack files in LocalState and reopen the game.");
+}
+// The importer only checks layout. It must not attempt to reinstall over
+// an existing copy solely because its executable or DLLs were modified.
+inline fs::path locate(const fs::path& state) {
+    return locate(state,[](const fs::path&){return true;});
 }
 inline void installSettings(const fs::path& game) {
     const auto file=game/"swkotor.ini";

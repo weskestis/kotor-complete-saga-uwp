@@ -17,14 +17,8 @@ std::string contents(const std::filesystem::path& file) {
     return {std::istreambuf_iterator<char>(in),{}};
 }
 
-int main(int argc, char** argv) {
-    if(argc!=2)return 2;
+void makeGame(const std::filesystem::path& expected) {
     namespace fs=std::filesystem;
-    auto root=fs::absolute(argv[1]);
-    if(!fs::create_directory(root))return 2; // Refuse any existing folder.
-    auto locate=[&]{return k1pc::locate(root);};
-    if(!rejected(locate,"Game data not found"))return 1;
-    auto expected=root/"KOTOR1"/"KOTOR1_PC";
     for(const auto* file:{"swkotor.exe","chitin.key","dialog.tlk","Mss32.dll","binkw32.dll",
         "data/scripts.bif","data/2da.bif","data/templates.bif","modules/end_m01aa.rim",
         "modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim"}) {
@@ -44,6 +38,17 @@ int main(int argc, char** argv) {
     sized("streammusic/57.wav",7516116);
     sized("movies/hspace.bik",43366768);
     sized("movies/01a.bik",42101388);
+}
+
+int main(int argc, char** argv) {
+    if(argc!=2)return 2;
+    namespace fs=std::filesystem;
+    auto root=fs::absolute(argv[1]);
+    if(!fs::create_directory(root))return 2; // Refuse any existing folder.
+    auto locate=[&]{return k1pc::locate(root);};
+    if(!rejected(locate,"Game data not found"))return 1;
+    auto expected=root/"KOTOR1"/"KOTOR1_PC";
+    makeGame(expected);
     auto game=locate();
     if(game!=expected)return 1;
     auto bin=root/"test-app";
@@ -96,5 +101,28 @@ int main(int argc, char** argv) {
         fs::resize_file(file,part.size);
     }
     if(start()!=a || contents(save)!="test-save")return 1;
-    std::cout<<"Launch, resume, all 8 missing/truncated parts, save and settings preservation passed.\n";
+    // A complete-looking copy at the root must not hide an approved
+    // wrapped installation, even when the wrapper is that same root.
+    const auto first=root/"KOTOR1";
+    makeGame(first);
+    auto approved=[](const fs::path& dir) {
+        for(const auto* file:{"swkotor.exe","Mss32.dll","binkw32.dll"})
+            if(contents(dir/file)!="dummy")return false;
+        return true;
+    };
+    auto selectGame=[&]{return k1pc::locate(root,approved);};
+    if(selectGame()!=first)return 1;
+    for(const auto* file:{"swkotor.exe","Mss32.dll","binkw32.dll"}) {
+        std::ofstream(first/file)<<"other";
+        if(locate()!=first || selectGame()!=game || k1pc::launch(root,bin,selectGame())!=a ||
+           contents(first/file)!="other" || fs::exists(first/"swkotor.ini") ||
+           fs::exists(first/"saves") || contents(save)!="test-save")return 1;
+        std::ofstream(first/file)<<"dummy";
+    }
+    std::ofstream(first/"swkotor.exe")<<"other";
+    std::ofstream(game/"Mss32.dll")<<"other";
+    if(!rejected(selectGame,"Check that swkotor.exe, Mss32.dll and binkw32.dll match your original GOG 1.03 copy.") ||
+       contents(first/"swkotor.exe")!="other" || contents(game/"Mss32.dll")!="other" ||
+       contents(save)!="test-save" || contents(ini)!=defaults)return 1;
+    std::cout<<"Launch, resume, all 8 missing/truncated parts, alternate installs, save and settings preservation passed.\n";
 }

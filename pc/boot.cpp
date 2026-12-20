@@ -36,6 +36,11 @@ bool digestMatches(const std::filesystem::path& p,const char* sha) {
         if(*sha++!=hex[b>>4] || *sha++!=hex[b&15])return false;
     return true;
 }
+bool approvedGame(const std::filesystem::path& game) {
+    return digestMatches(game/"swkotor.exe","9c10e0450a6eeca417e036e3cde7474fed1f0a92aab018446d156944dea91435") &&
+           digestMatches(game/"Mss32.dll","858d6066bab4445f56c2d1713f16bfa742fb43a149c6afcb83460efe5bdec7da") &&
+           digestMatches(game/"binkw32.dll","2d0ae23a6175dc7b635c402a5e7e9542e923c0d1c376a8c5ef876ca0d5959d23");
+}
 }
 int k1Boot() {
     namespace fs=std::filesystem;
@@ -56,12 +61,8 @@ int k1Boot() {
         k1video::start(state);
         log<<"Graphics: "<<(k1video::enhanced.load()?"Remastered":"Classic")<<std::endl;
         k1Progress(-3,"Hold the left stick button and click the right stick to switch graphics modes.");
-        auto game=k1pc::locate(state);
+        auto game=k1pc::locate(state,approvedGame);
         log<<"PC game folder "<<game.filename().string()<<std::endl;
-        if(!digestMatches(game/"swkotor.exe","9c10e0450a6eeca417e036e3cde7474fed1f0a92aab018446d156944dea91435") ||
-           !digestMatches(game/"Mss32.dll","858d6066bab4445f56c2d1713f16bfa742fb43a149c6afcb83460efe5bdec7da") ||
-           !digestMatches(game/"binkw32.dll","2d0ae23a6175dc7b635c402a5e7e9542e923c0d1c376a8c5ef876ca0d5959d23"))
-            throw std::runtime_error("Check that swkotor.exe, Mss32.dll and binkw32.dll match your original GOG 1.03 copy.");
         k1pc::repairSerumHook(game,log,digestMatches);
         k1pc::repairBoardingCutscene(game,log,digestMatches);
         auto args=k1pc::launch(state,installed,game);
