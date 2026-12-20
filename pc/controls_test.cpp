@@ -111,6 +111,204 @@ static void checkDevices() {
     pair(KeyM);
 }
 
+static void checkTurretTransitions() {
+    Pad p;
+    std::vector<std::pair<Action, bool>> events;
+    auto emit=[&](Action key, bool down) { events.emplace_back(key,down); };
+    auto expect=[&](Action key, bool down) {
+        verify(!events.empty() && events.front()==std::make_pair(key,down));
+        events.erase(events.begin());
+    };
+    auto stopped=[&]() {
+        int dx=1,dy=1;
+        verify(!p.lx && !p.ly && !p.rx && !p.ry && !p.fx && !p.fy && !p.last);
+        verify(!p.tick(10,1024,768,dx,dy) && !p.tick(40,1024,768,dx,dy));
+        verify(dx==0 && dy==0);
+    };
+    auto moving=[&](int device) {
+        p.controllerAxis(device,LX,30000,emit);
+        p.controllerAxis(device,RY,-24000,emit);
+        p.turretMode(true,emit); // Repeated module queries must not interrupt aiming.
+        int dx,dy;
+        p.tick(50,1024,768,dx,dy);
+        verify(p.tick(80,1024,768,dx,dy) && dx>0 && dy<0);
+    };
+
+    // A diagonal held across the module transition releases exactly once.
+    // The shared keyboard direction switches to aiming, while fire stays held.
+    p.controllerAxis(7,LY,-32768,emit);
+    p.controllerAxis(7,LX,32767,emit);
+    p.controllerAxis(7,RTrigger,32767,emit);
+    p.controllerAxis(7,RY,30000,emit);
+    expect(KeyW,true); expect(KeyD,true); expect(Primary,true);
+    verify(!p.keyboard(KeyW,true,false));
+    p.turretMode(true,emit);
+    p.turretMode(true,emit);
+    expect(KeyD,false); expect(KeyW,false);
+    verify(events.empty() && p.owner==7 && p.buttons.load()==1);
+    verify(p.aimKeys[KeyW] && !p.keyboard(KeyW,false,false));
+    stopped();
+    p.controllerAxis(7,RTrigger,0,emit);
+    expect(Primary,false);
+    for (int axis : {LX,LY}) {
+        for (int value : {-32768,32767,-21000,0}) p.controllerAxis(7,axis,value,emit);
+    }
+    verify(events.empty());
+    for (Action a : {KeyA,KeyD,KeyW,KeyS}) {
+        verify(!p.keyboard(a,true,false));
+        verify(!p.keyboard(a,true,true));
+        verify(!p.keyboard(a,false,false));
+    }
+    p.controllerButton(7,Menu,true,emit);
+    p.controllerButton(7,Menu,false,emit);
+    expect(Space,true); expect(Space,false);
+
+    moving(7);
+    p.deviceChanged(6,emit);
+    verify(p.lx && p.ry); // Unrelated controller removal.
+    p.deviceChanged(7,emit);
+    verify(p.owner==-1 && p.turret);
+    stopped();
+    p.controllerAxis(5,LX,5800,emit);
+    verify(p.owner==-1);
+    p.controllerAxis(5,LY,-6500,emit); // Same takeover threshold as the right stick.
+    verify(p.owner==5 && p.ly==-6500);
+    moving(5);
+    p.controllerButton(6,B,true,emit);
+    verify(p.owner==6);
+    stopped();
+    p.controllerAxis(5,LX,30000,emit);
+    verify(!p.lx);
+    p.controllerButton(6,B,false,emit);
+    expect(Escape,true); expect(Escape,false);
+    moving(6);
+    p.focus(false,emit);
+    p.controllerAxis(6,LY,32767,emit);
+    verify(!p.enabled && p.owner==-1 && p.turret);
+    stopped();
+    p.focus(true,emit);
+    moving(6);
+    p.turretMode(false,emit);
+    verify(!p.turret && p.owner==6 && events.empty());
+    stopped();
+    p.controllerAxis(6,LX,-30000,emit);
+    p.controllerAxis(6,LY,30000,emit);
+    p.turretMode(false,emit);
+    expect(KeyA,true); expect(KeyS,true);
+    verify(events.empty());
+    p.turretMode(true,emit);
+    expect(KeyS,false); expect(KeyA,false);
+    verify(events.empty());
+}
+
+static void checkTurretKeyboard() {
+    Pad p;
+    auto unexpected=[](Action, bool) { verify(false); };
+    int x,y;
+    std::uint32_t now=1;
+    auto tick=[&]() { now+=20; return p.tick(now,1024,768,x,y); };
+    auto aim=[&](Action key,bool down,bool repeat=false) {
+        verify(!p.keyboard(key,down,repeat));
+    };
+    // Actual keyboard-only turn held through entry, without an attached pad.
+    verify(p.keyboard(KeyD,true,false));
+    int releases=0;
+    p.turretMode(true,[&](Action key,bool down) {
+        verify(key==KeyD && !down); ++releases;
+    });
+    verify(releases==1 && p.owner==-1);
+    p.turretMode(true,unexpected);
+    verify(!tick() && tick() && x>0 && !y);
+    aim(KeyD,true,true);
+    aim(KeyA,true);
+    verify(!tick() && !x && !y);
+    aim(KeyD,false);
+    verify(tick() && x<0 && !y);
+    aim(KeyW,true);
+    verify(tick() && x<0 && y<0);
+    aim(KeyS,true);
+    verify(tick() && x<0 && !y);
+    aim(KeyA,false);
+    aim(KeyW,false);
+    verify(tick() && !x && y>0);
+    p.controllerAxis(4,LY,-32767,unexpected);
+    verify(!tick());
+    p.deviceChanged(4,unexpected);
+    verify(!tick() && tick() && !x && y>0);
+    aim(KeyS,false);
+    verify(!tick());
+    // Ordinary keyboard and fire events pass through. Focus loss releases only
+    // keys that were actually sent and rejects stale repeats on refocus.
+    verify(p.keyboard(Space,true,false) && p.keyboard(Space,false,false));
+    verify(p.keyboard(KeyI,true,false));
+    aim(KeyA,true);
+    p.focus(false,[&](Action key,bool down) {
+        verify(key==KeyI && !down); ++releases;
+    });
+    verify(releases==2 && p.aimKeys.none());
+    p.focus(true,unexpected);
+    aim(KeyA,true,true);
+    verify(!tick() && !tick());
+    aim(KeyW,true);
+    verify(tick() && y<0);
+    p.turretMode(false,unexpected);
+    verify(!tick() && !tick() && p.aimKeys.none());
+    verify(!p.keyboard(KeyW,true,true) && !p.keyboard(KeyW,false,false));
+    for (Action a : {KeyA,KeyD,KeyW,KeyS}) {
+        verify(p.keyboard(a,true,false));
+        verify(p.keyboard(a,true,true));
+        verify(p.keyboard(a,false,false));
+    }
+}
+
+static void checkTurretMotion() {
+    auto unexpected=[](Action, bool) { verify(false); };
+    // Compare the actual per-tick raw deltas against the normal pointer, even
+    // after reaching an edge, through precision mode and a timer wrap.
+    Pad left,right,normal;
+    left.turretMode(true,unexpected);
+    right.turretMode(true,unexpected);
+    std::uint32_t now=0xfffffff0u;
+    std::mt19937 rng(405);
+    for (int i=0;i<2000;++i) {
+        const int x=int(rng()%65536)-32768, y=int(rng()%65536)-32768;
+        now+=1+rng()%90;
+        for (Pad* p : {&left,&right,&normal}) {
+            p->change(LS,(i%5)==0,unexpected);
+            p->axis(p==&left ? LX : RX,x,unexpected);
+            p->axis(p==&left ? LY : RY,y,unexpected);
+        }
+        int nx,ny;
+        const bool moved=normal.tick(now,1024,768,nx,ny);
+        for (Pad* p : {&left,&right}) {
+            int dx,dy;
+            verify(p->tick(now,1024,768,dx,dy)==moved);
+            verify(dx==nx && dy==ny && p->position.load()==normal.position.load());
+        }
+    }
+    Pad p;
+    p.turretMode(true,unexpected);
+    int x,y;
+    p.warp(1023,767,1024,768);
+    verify(!p.tick(1,1024,768,x,y));
+    p.axis(LX,32767,unexpected);
+    p.axis(RX,32767,unexpected);
+    verify(p.tick(36,1024,768,x,y) && x>=47 && x<=49 && !y);
+    p.axis(RX,0,unexpected);
+    verify(p.tick(71,1024,768,x,y) && x>0 && !y);
+    p.axis(RX,-32767,unexpected);
+    verify(!p.tick(106,1024,768,x,y) && !x && !y);
+    p.axis(LX,0,unexpected);
+    verify(p.tick(141,1024,768,x,y) && x<0 && !y);
+    p.axis(LY,32767,unexpected);
+    verify(p.tick(176,1024,768,x,y) && x<0 && y>0 && x*x+y*y<=50*50);
+    p.axis(RX,0,unexpected);
+    p.axis(RY,5000,unexpected);
+    verify(p.tick(211,1024,768,x,y) && !x && y>0);
+    p.axis(LY,0,unexpected);
+    verify(!p.tick(246,1024,768,x,y) && !x && !y);
+}
+
 static void checkRandomTransitions() {
     Pad p;
     bool active[ToggleGraphics+1]{};
@@ -124,11 +322,14 @@ static void checkRandomTransitions() {
         const int action=int(rng()%100);
         if (action<45) p.controllerButton(device, int(rng()%18), (rng()&1)!=0, emit);
         else if (action<92) p.controllerAxis(device, int(rng()%7), int(rng()%65536)-32768, emit);
-        else if (action<97) p.deviceChanged(device, emit);
+        else if (action<95) p.deviceChanged(device, emit);
+        else if (action<98) p.turretMode((rng()&1)!=0, emit);
         else p.focus((rng()&1)!=0, emit);
         verify(!(active[KeyW] && active[KeyS]) && !(active[KeyA] && active[KeyD]));
+        if (p.turret) verify(!active[KeyW] && !active[KeyS] && !active[KeyA] && !active[KeyD]);
+        else verify(!p.lx && !p.ly);
         verify(p.buttons.load()==unsigned(active[Primary])+2u*unsigned(active[Secondary]));
-        if (!p.enabled) verify(p.owner==-1 && !p.shifted && !p.rx && !p.ry);
+        if (!p.enabled) verify(p.owner==-1 && !p.shifted && !p.rx && !p.ry && !p.lx && !p.ly);
     }
     p.reset(emit);
     for (bool down : active) verify(!down);
@@ -136,6 +337,9 @@ static void checkRandomTransitions() {
 
 int main() {
     checkDevices();
+    checkTurretTransitions();
+    checkTurretKeyboard();
+    checkTurretMotion();
     checkRandomTransitions();
     Pad p;
     std::vector<std::pair<Action, bool>> events;
@@ -189,5 +393,5 @@ int main() {
     p.tick(4000,800,600,dx,dy); verify(dy>0 && dy<40);
     p.reset(emit);
     verify(!p.tick(5000,800,600,dx,dy));
-    std::cout<<"KOTOR controller transitions, drag, focus, warp and cursor bounds passed\n";
+    std::cout<<"KOTOR controller transitions, turret aiming, drag, focus, warp and cursor bounds passed\n";
 }

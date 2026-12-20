@@ -16,7 +16,7 @@ Back up `LocalState/KOTOR1_PC/saves`. If you are installing the smaller runtime 
 
 | Input | Game action |
 | --- | --- |
-| Left stick | Move forward, back and turn |
+| Left stick | Move forward, back and turn. Aim in the Ebon Hawk turret |
 | Right stick | Point at menus, doors, characters or actions |
 | A or RT | Left click |
 | Hold LT and move right stick | Right mouse drag |
@@ -36,6 +36,8 @@ Back up `LocalState/KOTOR1_PC/saves`. If you are installing the smaller runtime 
 | Hold left stick button and press A or B | Enter or Backspace |
 | Hold left stick button and press X or Y | Cancel combat or toggle solo mode |
 | Hold left stick button and press up, down, left or right | Inventory, equipment, journal or map |
+
+In the Ebon Hawk turret, aim with either stick and tap Menu or RT to fire. Both sticks and physical WASD use pointer movement there. Click the left stick and hold to slow the pointer. The game switches back to walking controls when another area loads.
 
 Release the left stick button before pressing Menu to pause. Holding it while pressing Menu loads your quicksave. For Pazaak, use the right stick to point, then double-click or hold RT while moving a card. Use the pointer for additional dialogue choices and other PC interface controls. The default guest resolution is 1024 × 768. The renderer preserves its 4:3 proportions on a larger display.
 

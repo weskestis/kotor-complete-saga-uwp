@@ -45,6 +45,11 @@ def patch(root):
     # try to read the first element of an array or dereference the index list.
     path=path.with_name('glfunctions.h')
     src=path.read_text(encoding='utf-8')
+    # KOTOR sends the settings value 0 (disabled) to OpenGL, where
+    # GL_TEXTURE_MAX_ANISOTROPY_EXT uses 1 for no anisotropic filtering.
+    # Leave every other integer texture parameter and nonzero choice intact.
+    old='GL_FUNCTION(TexParameteri, void, (GLenum target, GLenum pname, GLint param), (ARG1, ARG2, ARG3),'
+    src=once(src,old,old.replace('ARG2, ARG3)', 'ARG2, (ARG1==GL_TEXTURE_2D && ARG2==0x84FE && ARG3==0 ? 1 : ARG3))'))
     src=once(src, 'updateVertexPointers(cpu, ARG1);', 'if (GLint(ARG1) >= 0) updateVertexPointers(cpu, ARG1 + 1);')
     src=once(src, 'updateVertexPointers(cpu, ARG2+ARG3);',
              'if (GLint(ARG2) >= 0 && GLsizei(ARG3) > 0) updateVertexPointers(cpu, ARG2 + ARG3);')

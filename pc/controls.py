@@ -49,6 +49,11 @@ def patch_x11(root):
 
 
 def patch(root):
+    fs = root / "source/io/fsfilenode.cpp"
+    f = fs.read_text(encoding="utf-8")
+    marker = "    return new FsFileOpenNode(std::dynamic_pointer_cast<FsFileNode>(shared_from_this()), flags, f);"
+    f = replace(f, marker, "    k1pad::areaOpened(this->path.c_str());\n" + marker)
+    fs.write_text('#include "../../pc/k1_turret.hpp"\n' + f, encoding="utf-8")
     sdl = root / "platform/sdl"
     header = sdl / "knativeinputSDL.h"
     source = sdl / "knativeinputSDL.cpp"
@@ -57,7 +62,7 @@ def patch(root):
     h, c, v, m = [p.read_text(encoding="utf-8") for p in (header, source, screen, loop)]
     if '#include "controls.hpp"' in h:
         raise RuntimeError("Apply KOTOR controls to a clean checkout")
-    c = '#include "../../pc/k1_visual.hpp"\n' + c
+    c = '#include "../../pc/k1_turret.hpp"\n#include "../../pc/k1_visual.hpp"\n' + c
     h = section(h, "typedef enum", "class KNativeInputSDL", '#include "controls.hpp"\n\n')
     h = section(h, "    float virtualMouseDX", "    U32 width", "    k1pad::Pad pad;\n\n")
     h = section(h, "    // maybe patch libuwp", "    bool handlSdlEvent", "")
@@ -150,6 +155,7 @@ bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
             server->mouseButton(b, px, py, false);
         }
     };
+    pad.turretMode(k1pad::inTurret.load(std::memory_order_relaxed), emit);
     if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND) {
         pad.background = true;
         pad.focus(false, emit);
@@ -186,6 +192,12 @@ bool KNativeInputSDL::handlSdlEvent(SDL_Event* e) {
 }
 
 void KNativeInputSDL::tickVirtualMouse() {
+    // A module load can finish before another controller event arrives.
+    // Flush held directions on the SDL thread even if the player is idle.
+    pad.turretMode(k1pad::inTurret.load(std::memory_order_relaxed),
+        [this](k1pad::Action action, bool down) {
+            key(static_cast<U32>(action), 0, down ? 1u : 0u);
+        });
     int dx, dy;
     if (!getVirtualMouseDelta(&dx, &dy)) return;
     XServer* server = XServer::getServer(true);

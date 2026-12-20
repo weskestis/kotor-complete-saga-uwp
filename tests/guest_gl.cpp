@@ -64,6 +64,24 @@ int main(){
     KThread thread;
     Memory memory;
     CPU data{&thread,&memory},*cpu=&data;
+    // The disabled setting must be legal on the host. Nonzero anisotropy
+    // and zero for unrelated parameters (including MAX_LEVEL) still pass.
+    ARG1=GL_TEXTURE_2D;
+    ARG2=0x84FE;
+    for (unsigned v:{2u,0u}) {
+        ARG3=v;
+        testTexParameteri(cpu);
+        GLint observed=-1;
+        glGetTexParameteriv(GL_TEXTURE_2D,0x84FE,&observed);
+        assert(observed==int(v?v:1)&&glGetError()==GL_NO_ERROR);
+    }
+    ARG2=GL_TEXTURE_MAX_LEVEL;
+    ARG3=0;
+    testTexParameteri(cpu);
+    GLint level=-1;
+    glGetTexParameteriv(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,&level);
+    assert(level==0&&glGetError()==GL_NO_ERROR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAX_LEVEL,1000);
     ARG2=1;ARG3=11;
     gl_common_XMakeCurrent(cpu);
     assert(EAX&&thread.currentContext==11);

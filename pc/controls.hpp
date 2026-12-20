@@ -39,9 +39,10 @@ struct Pad {
     std::atomic<unsigned> buttons{0};
     Action held[Count]{};
     std::bitset<Primary> physicalKeys;
+    std::bitset<Primary> aimKeys;
     int owner = -1;
-    bool enabled = true, background = false, shifted = false;
-    int rx = 0, ry = 0;
+    bool enabled = true, background = false, shifted = false, turret = false;
+    int lx = 0, ly = 0, rx = 0, ry = 0;
     float fx = 0, fy = 0;
     std::uint32_t last = 0;
     static constexpr int movePress = 12000, triggerPress = 13200;
@@ -72,6 +73,7 @@ struct Pad {
     template<typename Emit> void change(int button, bool down, Emit emit) {
         if (button<0 || button>=Count) return;
         if (button==LS) { shifted=down; return; }
+        if (turret && down && button>=Forward) return;
         if (down == (held[button]!=Empty)) return;
         // Keep the original binding until release, even if LS was released earlier.
         const Action a = down ? mapping(button,shifted) : held[button];
@@ -87,6 +89,32 @@ struct Pad {
         }
         emit(a,down);
     }
+    void clearMotion(bool restartClock=true) {
+        lx=ly=rx=ry=0;
+        fx=fy=0;
+        if (restartClock) last=0;
+    }
+    template<typename Emit> void turretMode(bool active, Emit emit) {
+        if (active==turret) return;
+        // KOTOR's keyboard turret rotation can diverge at low frame rates.
+        // Finish walking input, then aim both sticks and WASD through mouse motion.
+        if (active) {
+            for (int i=Forward; i<Count; ++i) change(i,false,emit);
+            // Shared keys are still down if the keyboard was also holding them.
+            for (int i=Forward; i<Count; ++i) {
+                const Action key=mapping(i,false);
+                if (!physicalKeys[key]) continue;
+                physicalKeys[key]=false;
+                aimKeys[key]=true;
+                emit(key,false);
+            }
+        } else {
+            // An autorepeat or late release must not start movement in the next area.
+            aimKeys.reset();
+        }
+        clearMotion();
+        turret=active;
+    }
     template<typename Emit> void axis(int axisId, int value, Emit emit) {
         switch (axisId) {
         case RX: rx=value; return;
@@ -97,6 +125,10 @@ struct Pad {
             return;
         }
         case LX: case LY: {
+            if (turret) {
+                (axisId==LX ? lx : ly)=value;
+                return;
+            }
             const int neg=axisId==LX ? TurnLeft : Forward;
             const int pos=axisId==LX ? TurnRight : Backward;
             const bool negative=value<-(held[neg]!=Empty ? 7500 : movePress);
@@ -115,6 +147,10 @@ struct Pad {
     bool keyboard(unsigned code, bool down, bool repeat) {
         if (!enabled) return false;
         if (!code || code>=Primary) return true;
+        if (turret && (code==KeyW || code==KeyA || code==KeyS || code==KeyD)) {
+            if (!repeat || !down) aimKeys[code]=down;
+            return false;
+        }
         if ((!down || repeat) && !physicalKeys[code]) return false;
         physicalKeys[code]=down;
         for (Action a : held) if (unsigned(a)==code) return false;
@@ -122,10 +158,12 @@ struct Pad {
     }
     template<typename Emit> void releaseController(Emit emit) {
         for (int i=0;i<Count;++i) change(i,false,emit);
-        rx=ry=0; fx=fy=0; last=0; owner=-1;
+        clearMotion();
+        owner=-1;
     }
     template<typename Emit> void reset(Emit emit) {
         releaseController(emit);
+        aimKeys.reset();
         for (unsigned i=1; i<Primary; ++i) {
             if (physicalKeys[i]) emit(static_cast<Action>(i), false);
         }
@@ -147,7 +185,8 @@ struct Pad {
             // the first one is idle, never halfway through a drag or a chord.
             if (!down || shifted) return;
             for (Action a : held) if (a != Empty) return;
-            rx=ry=0; fx=fy=0; owner=instance;
+            clearMotion(turret);
+            owner=instance;
         }
         change(button, down, emit);
     }
@@ -158,8 +197,11 @@ struct Pad {
             // reserve the controller slot before any real input.
             switch (axisId) {
             case LX: case LY:
-                if (value >= -movePress && value <= movePress) return;
-                break;
+                if (!turret) {
+                    if (value >= -movePress && value <= movePress) return;
+                    break;
+                }
+                [[fallthrough]];
             case RX: case RY:
                 if (std::fabs(float(value)) <= deadzone * 32768.f) return;
                 break;
@@ -179,13 +221,37 @@ struct Pad {
         const std::uint32_t elapsed = last ? now-last : 0;
         last=now; dx=dy=0;
         if (w<1 || h<1 || !elapsed) return false;
-        const float x=rx/32768.f, y=ry/32768.f;
-        const float len=std::sqrt(x*x+y*y);
-        if (len<=deadzone) { fx=fy=0; return false; }
-        const float a=((len>1.f ? 1.f : len)-deadzone)/(1.f-deadzone);
-        const float travel=(0.1f+0.9f*a)*a*(shifted?0.32f:1.34f)*
-                           float(w)*float(elapsed>35 ? 35 : elapsed)/1000.f;
-        fx+=x*travel/len; fy+=y*travel/len;
+        float vx=0, vy=0;
+        const float sensitivity=shifted?0.32f:1.34f;
+        const float ms=float(elapsed>35 ? 35 : elapsed);
+        auto addStick=[&](int sx, int sy) {
+            const float x=sx/32768.f, y=sy/32768.f;
+            const float len=std::sqrt(x*x+y*y);
+            if (len<=deadzone) return;
+            const float a=((len>1.f ? 1.f : len)-deadzone)/(1.f-deadzone);
+            const float travel=(0.1f+0.9f*a)*a*sensitivity*float(w)*ms/1000.f;
+            vx+=x*travel/len;
+            vy+=y*travel/len;
+        };
+        addStick(rx,ry);
+        if (turret) {
+            addStick(lx,ly);
+            if (aimKeys.any()) {
+                addStick((int(aimKeys[KeyD])-int(aimKeys[KeyA]))*32767,
+                         (int(aimKeys[KeyS])-int(aimKeys[KeyW]))*32767);
+            }
+        }
+        if (vx==0 && vy==0) { fx=fy=0; return false; }
+        if (turret) {
+            // Combining input sources must not increase the maximum aim speed.
+            const float speed2=vx*vx+vy*vy;
+            const float limit=sensitivity*float(w)*ms/1000.f;
+            if (speed2>limit*limit) {
+                const float scale=limit/std::sqrt(speed2);
+                vx*=scale; vy*=scale;
+            }
+        }
+        fx+=vx; fy+=vy;
         const int ix=int(fx), iy=int(fy);
         fx-=float(ix); fy-=float(iy);
         if (!(ix || iy)) return false;

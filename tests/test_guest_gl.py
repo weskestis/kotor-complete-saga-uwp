@@ -45,6 +45,8 @@ def generate(upstream, work):
     callbacks += function(common, 'U32 getLargestIndexInType(GLenum type')
     callbacks += '\n'.join(x for x in macros.splitlines() if x.startswith(
         ('GL_FUNCTION(ArrayElement,', 'GL_FUNCTION(DrawArrays,')))
+    callbacks += '\n#undef GL_FUNCTION\n#define GL_FUNCTION(name,ret,params,args,body,post,log) void test##name(CPU* cpu){gl##name args;}\n'
+    callbacks += next(x for x in macros.splitlines() if x.startswith('GL_FUNCTION(TexParameteri,'))+'\n'
     glnames = set(re.findall(r'\b(?:pgl|ext_gl)\w+', callbacks))
     dispatch = ''.join(f'auto {name}=&{name[name.index("gl"):]};\n' for name in sorted(glnames))
     (work / 'generated.inc').write_text(ptr + 'struct KThread {U32 currentContext=0;\n' +

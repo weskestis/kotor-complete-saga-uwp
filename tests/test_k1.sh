@@ -14,6 +14,8 @@ for part in controls launch import; do
     "${cxx[@]}" "pc/${part}_test.cpp" -lz -o "$work/$part"
 done
 "$work/controls"
+"${cxx[@]}" tests/turret_test.cpp -o "$work/turret"
+"$work/turret"
 "$work/launch" "$work/launch-data"
 "$work/import" "$work/import-data"
 "${cxx[@]}" tests/serum_test.cpp -o "$work/serum"
