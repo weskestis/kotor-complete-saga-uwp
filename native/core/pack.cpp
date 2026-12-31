@@ -10,7 +10,7 @@ std::vector<std::string> pack_names() {
     std::vector<std::string> files={"chitin.key","dialog.tlk","data/2da.bif","data/layouts.bif",
         "modules/end_m01aa.rim","modules/end_m01aa_s.rim"};
     for (auto room:{"01a","02a","03a","04a","05a","06a","06b","07a","07b","08a","08b","08c","08d","09","10"})
-        for (auto ext:{".mdl",".mdx"}) files.push_back(std::string("Override/m01aa_")+room+ext);
+        for (auto ext:{".mdl",".mdx",".wok"}) files.push_back(std::string("Override/m01aa_")+room+ext);
     return files;
 }
 namespace {
@@ -37,7 +37,7 @@ void unpack_pc(const fs::path& file,const fs::path& destination) {
     std::ifstream in(file,std::ios::binary);
     char header[8];
     const auto files=pack_names();
-    if(!in.read(header,8)||std::string(header,8)!="K1PC0001"||number(in)!=files.size())
+    if(!in.read(header,8)||std::string(header,8)!="K1PC0002"||number(in)!=files.size())
         throw std::runtime_error("Select the K1 PC native data pack");
     if(!fs::create_directory(destination)) throw std::runtime_error("Need an empty new import directory");
     try {

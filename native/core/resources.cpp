@@ -98,7 +98,7 @@ const fs::path& required(const Paths& paths, const std::string& name) {
 
 // Known loose resource types. Unknown numeric IDs can still be read from BIF.
 const char* extension(std::uint16_t type) {
-    static const std::map<std::uint16_t, const char*> names{
+    static const std::map<int, const char*> names{
         {3,"tga"}, {4,"wav"}, {10,"txt"}, {2002,"mdl"}, {2009,"nss"}, {2010,"ncs"},
         {2012,"are"}, {2014,"ifo"}, {2016,"wok"}, {tableType,"2da"}, {2022,"txi"},
         {2023,"git"}, {2025,"uti"}, {2027,"utc"}, {2029,"dlg"}, {2032,"utt"},

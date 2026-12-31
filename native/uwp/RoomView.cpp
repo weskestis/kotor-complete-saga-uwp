@@ -24,6 +24,7 @@ std::vector<char> shader(const std::filesystem::path& path) {
     const std::streamoff size = input.tellg();
     if (size < 32 || size > 1024 * 1024) throw std::runtime_error("Missing or invalid room shader");
     std::vector<char> bytes(static_cast<size_t>(size));
+    input.seekg(0, std::ios::beg);
     if (!input.read(bytes.data(), size)) throw std::runtime_error("Room shader read failed");
     return bytes;
 }

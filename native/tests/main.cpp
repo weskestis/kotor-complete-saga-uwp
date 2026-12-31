@@ -10,6 +10,8 @@ namespace fs=std::filesystem;
 void test_resources();
 void test_module();
 void test_geometry();
+void test_walk();
+void test_walk_pc(const fs::path&);
 void test_geometry_pc(const fs::path&);
 static void require(bool value, const char* msg) {
     if(!value) throw std::runtime_error(msg);
@@ -45,6 +47,10 @@ static void test_private(const fs::path& root) {
     auto s=k1::load_session(root);
     require(s.keys==25836 && s.rules.classes.size()==9 && s.rules.skills.size()==8,"GOG rules");
     require(s.area.rooms.size()==15 && s.area.creatures.size()==26 && s.area.doors==15 && s.area.placeables==60,"GOG module");
+    k1::Position player{s.area.entry.x,s.area.entry.y,s.area.entry.z};
+    require(s.walk.count()==540 && s.walk.snap(player),"GOG walkmesh or entry");
+    for(int frame=0;frame<600;++frame) s.walk.move(player,.10f,0);
+    require(player.x>48.f && player.x<49.1f,"Expected Endar Spire corridor wall");
     for(std::size_t i=0;i<6;++i) {
         s.choose(i);
         auto id=s.rules.choices[i].profession;
@@ -72,14 +78,14 @@ struct Temp {
 };
 int main(int argc,char** argv) {
     try {
-        test_resources(); test_module(); test_geometry(); test_rules();
+        test_resources(); test_module(); test_geometry(); test_rules(); test_walk();
         Temp tmp;
         auto bad=tmp.path/"invalid.pack";
-        std::ofstream(bad,std::ios::binary).write("K1PC0001\x24\x00\x00\x00\x01",13);
+        std::ofstream(bad,std::ios::binary).write("K1PC0002\x33\x00\x00\x00\x01",13);
         bool rejected=false;
         try {k1::unpack_pc(bad,tmp.path/"bad");}catch(const std::runtime_error&){rejected=true;}
         require(rejected && !fs::exists(tmp.path/"bad"),"Incomplete pack accepted or not cleaned");
-        if(argc>=2) {test_private(argv[1]);test_geometry_pc(argv[1]);}
+        if(argc>=2) {test_private(argv[1]);test_geometry_pc(argv[1]);test_walk_pc(argv[1]);}
         if(argc>=3) {
             k1::unpack_pc(argv[2],tmp.path/"small");
             test_private(tmp.path/"small");

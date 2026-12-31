@@ -122,7 +122,8 @@ struct Lab {
     string status;
     unsigned last=0;
     Clock::time_point tick=Clock::now();
-    bool explore=false, hide=false;
+    bool explore=false, hide=false, walking=false;
+    k1::Position feet{};
     k1::RoomCamera camera{};
     void import_pc() {
         if (pending.valid()) return;
@@ -142,16 +143,24 @@ struct Lab {
     }
     void reset_view() {
         const auto& e=state->area.entry;
-        camera={e.x,e.y,e.z+1.6f,std::atan2(e.dir_x,e.dir_y),0.f};
+        feet={e.x,e.y,e.z};
+        walking=state->walk.snap(feet);
+        camera={feet.x,feet.y,feet.z+1.62f,std::atan2(e.dir_x,e.dir_y),0.f};
     }
     void move(const GamepadReading& p, float dt) {
         auto axis=[](double a){return std::abs(a)>.18?float(a):0.f;};
         camera.yaw+=axis(p.RightThumbstickX)*dt*2.4f;
         camera.pitch=std::clamp(camera.pitch+axis(p.RightThumbstickY)*dt*1.8f,-1.5f,1.5f);
         const float f=axis(p.LeftThumbstickY)*dt*4.f, r=axis(p.LeftThumbstickX)*dt*4.f;
-        camera.x+=std::sin(camera.yaw)*f+std::cos(camera.yaw)*r;
-        camera.y+=std::cos(camera.yaw)*f-std::sin(camera.yaw)*r;
-        camera.z+=float(p.RightTrigger-p.LeftTrigger)*dt*3.5f;
+        const float dx=std::sin(camera.yaw)*f+std::cos(camera.yaw)*r;
+        const float dy=std::cos(camera.yaw)*f-std::sin(camera.yaw)*r;
+        if (walking) {
+            if (dx || dy) state->walk.move(feet,dx,dy);
+            camera.x=feet.x; camera.y=feet.y; camera.z=feet.z+1.62f;
+        } else {
+            camera.x+=dx; camera.y+=dy;
+            camera.z+=float(p.RightTrigger-p.LeftTrigger)*dt*3.5f;
+        }
     }
     void input() {
         auto now=Clock::now();
@@ -159,7 +168,9 @@ struct Lab {
         tick=now;
         auto pads=Gamepad::Gamepads;
         if(!pads->Size) {last=0;return;}
-        auto p=pads->GetAt(0)->GetCurrentReading();
+        GamepadReading p{};
+        try {p=pads->GetAt(0)->GetCurrentReading();}
+        catch (Platform::Exception^) {last=0;return;}
         unsigned bits=static_cast<unsigned>(p.Buttons);
         unsigned edge=bits&~last; last=bits;
         auto hit=[edge](GamepadButtons b){return (static_cast<unsigned>(b)&edge)!=0;};
@@ -168,6 +179,14 @@ struct Lab {
         if(hit(B::Menu)) {explore=!explore;hide=false;return;}
         if(explore) {
             if(hit(B::B)) explore=false;
+            if(hit(B::A)) {
+                if(walking) walking=false;
+                else {
+                    feet={camera.x,camera.y,camera.z-1.62f};
+                    walking=state->walk.snap(feet);
+                    if(!walking) reset_view();
+                }
+            }
             if(hit(B::Y)) reset_view();
             if(hit(B::X)) hide=!hide;
             move(p,dt); return;
@@ -217,7 +236,10 @@ struct Lab {
         g.label(295,795,36,paper,sign(k1::as_signed(b.fortitude)));
         g.label(526,795,36,paper,sign(k1::as_signed(b.reflex)));
         g.label(703,795,36,paper,sign(k1::as_signed(b.will)));
-        g.label(918,261,24,dim,"SKILL                                                  COST           RANK           TOTAL");
+        g.label(918,261,24,dim,"SKILL");
+        g.label(1378,261,24,dim,"COST");
+        g.label(1518,261,24,dim,"RANK");
+        g.label(1700,261,24,dim,"TOTAL");
         auto first=(s.selected/8)*8;
         for(auto i=first;i<std::min(first+8,s.rules.skills.size());++i) {
             float y=317.f+float(i-first)*68.f;
@@ -250,11 +272,13 @@ struct Lab {
         if(!explore) {g.d2->Clear(D2D1::ColorF(bg));panel(g);}
         else if (!hide) {
             g.fill(95,64,800,115,bg,.88f);
-            g.label(120,76,36,paper,"Endar Spire   /   Geometry inspection");
+            g.label(120,76,36,paper,walking?"Endar Spire   /   Walkmesh":"Endar Spire   /   Free camera");
             g.label(120,132,24,mint,to_string(state->geometry.rooms)+" rooms     "+to_string(state->geometry.indices.size()/3)+
                     " triangles     "+to_string(state->area.creatures.size())+" creature placements");
             g.fill(95,944,1730,70,bg,.88f);
-            g.label(117,959,26,paper,"Sticks   Fly and look       Triggers   Height       Y   Reset camera       X   Hide overlay       B   Character");
+            g.label(117,959,26,paper,walking?
+                "Sticks   Walk and look       A   Free camera       Y   Reset       X   Hide overlay       B   Character":
+                "Sticks   Fly and look       Triggers   Height       A   Walk       Y   Reset       X   Hide overlay       B   Character");
         }
         HRESULT hr=g.d2->EndDraw();
         if(hr==D2DERR_RECREATE_TARGET) return false;
@@ -272,30 +296,35 @@ public:
         CoreApplication::Suspending+=ref new EventHandler<SuspendingEventArgs^>(this,&K1View::suspend);
     }
     virtual void SetWindow(CoreWindow^ w) {
-        window_=w;
+        Windows::UI::Core::SystemNavigationManager::GetForCurrentView()->BackRequested+=
+            ref new TypedEventHandler<SystemNavigationManager^,BackRequestedEventArgs^>(this,&K1View::back);
         w->Closed+=ref new TypedEventHandler<CoreWindow^,CoreWindowEventArgs^>(this,&K1View::close);
         w->VisibilityChanged+=ref new TypedEventHandler<CoreWindow^,VisibilityChangedEventArgs^>(this,&K1View::visibility);
     }
     virtual void Load(Platform::String^) {}
     virtual void Run() {
         Lab lab;
-        lab.screen=std::make_unique<Screen>(window_);
+        auto window=CoreWindow::GetForCurrentThread();
+        lab.screen=std::make_unique<Screen>(window);
         lab.import_pc(); app_=&lab;
         while(!closed_) {
-            window_->Dispatcher->ProcessEvents(visible_?CoreProcessEventsOption::ProcessAllIfPresent:
+            window->Dispatcher->ProcessEvents(visible_?CoreProcessEventsOption::ProcessAllIfPresent:
                                                  CoreProcessEventsOption::ProcessOneAndAllPending);
             if(!visible_||closed_) continue;
-            if(!lab.frame()) {lab.screen.reset();lab.screen=std::make_unique<Screen>(window_);}
+            if(!lab.frame()) {lab.screen.reset();lab.screen=std::make_unique<Screen>(window);}
         }
         app_=nullptr;
     }
     virtual void Uninitialize() {}
 private:
-    void activate(CoreApplicationView^,IActivatedEventArgs^) {window_->Activate();}
+    void activate(CoreApplicationView^,IActivatedEventArgs^) {CoreWindow::GetForCurrentThread()->Activate();}
+    void back(SystemNavigationManager^,BackRequestedEventArgs^ e) {
+        // Gamepad B is handled by the input loop while a character is active.
+        if (app_ && app_->state) e->Handled=true;
+    }
     void suspend(Platform::Object^,SuspendingEventArgs^) {if(app_) app_->screen->trim();}
     void visibility(CoreWindow^,VisibilityChangedEventArgs^ e) {visible_=e->Visible;}
     void close(CoreWindow^,CoreWindowEventArgs^) {closed_=true;}
-    CoreWindow^ window_;
     Lab* app_=nullptr;
     bool visible_=true, closed_=false;
 };

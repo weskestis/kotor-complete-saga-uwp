@@ -1,4 +1,4 @@
-"""Make the private 36-file test input from an installed KOTOR I PC copy."""
+"""Make the private 51-file test input from an installed KOTOR I PC copy."""
 import argparse
 from pathlib import Path
 import struct
@@ -37,7 +37,7 @@ def get_files(root):
             raise ValueError("Expected PC BIFF V1")
         n, _, base = struct.unpack_from("<III", header, 8)
         for suffix in "01a 02a 03a 04a 05a 06a 06b 07a 07b 08a 08b 08c 08d 09 10".split():
-            for kind in (2002, 3008):
+            for kind in (2002, 3008, 2016):
                 rid = index[(("m01aa_"+suffix).encode(),kind)]
                 slot = rid & 0xfffff
                 if slot >= n:
@@ -59,10 +59,10 @@ def main():
     parser.add_argument("out", type=Path)
     args = parser.parse_args()
     files = list(get_files(args.game))
-    if len(files) != 36 or sum(map(len,files)) > 96*1024**2:
+    if len(files) != 51 or sum(map(len,files)) > 96*1024**2:
         raise ValueError("Wrong PC pack size")
     with args.out.open("xb") as f:
-        f.write(struct.pack("<8sI",b"K1PC0001",len(files)))
+        f.write(struct.pack("<8sI",b"K1PC0002",len(files)))
         for payload in files:
             if not 0 < len(payload) <= 32*1024**2:
                 raise ValueError("Invalid payload")

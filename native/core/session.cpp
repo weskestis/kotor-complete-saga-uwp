@@ -15,6 +15,7 @@ Session load_session(const std::filesystem::path& root) {
     s.rules=load_rules(db);
     s.area=load_module(root,"end_m01aa",&db);
     s.geometry=load_geometry(db,"m01aa");
+    s.walk=load_walk(db,"m01aa");
     if(s.geometry.indices.empty() || s.geometry.rooms!=s.area.rooms.size())
         throw std::runtime_error("Endar Spire layout does not match area");
     s.choose(2);
