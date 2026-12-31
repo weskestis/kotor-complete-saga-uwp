@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "campaign.hpp"
+#include <algorithm>
+#include <cmath>
+
+namespace k1 {
+void Campaign::damage(Id victim,int amount,Id by) {
+    auto target=get(victim);
+    if(!target||target->dying||amount<=0)return;
+    target->last_enemy=by;
+    if(target->plot&&target->kind!=ObjectKind::Creature)return;
+    const auto floor=target->min_one_hp?1:0;
+    target->hp=std::max(floor,target->hp-std::max(0,amount-target->hardness));
+    bool dead=target->hp<=0;
+    if(dead){target->dying=true;target->killed_by=by;target->target=0;}
+    run(target->on_damaged,victim,{by});
+    if(!dead||target->hp>0||target->removed)return;
+    queues[victim].clear();
+    target->animation=-2;target->anim_time=2;
+    run(target->on_death,victim,{by});
+    if(victim==player)run(module.on_player_death,module_id,{victim});
+    if(victim==leader)for(auto id:story.party)if(get(id)&&!get(id)->dying){leader=id;break;}
+    for(auto& [id,e]:entities)if(e.target==victim)e.target=0;
+}
+void Campaign::attack(Id source,Id target) {
+    auto a=get(source),b=get(target);
+    if(!a||!b||a==b||a->dying||b->dying||!a->active||!b->active)return;
+    if(a->target==target)return;
+    a->target=target;a->last_enemy=target;b->last_enemy=source;
+    if(!b->target&&b->kind==ObjectKind::Creature)b->target=source;
+    run(b->on_attacked,target,{source});
+}
+void Campaign::tick_combat(float dt) {
+    auto roll=[&](int sides){return std::uniform_int_distribution<int>(1,std::max(1,sides))(rng);};
+    auto mod=[](int score){return ability_mod(static_cast<Byte>(std::clamp(score,0,255)));};
+    auto limit=next_id;
+    for(auto& [id,e]:entities) {
+        if(id>=limit||busy())break;
+        if(e.removed||e.kind!=ObjectKind::Creature||!e.active||e.dying)continue;
+        e.anim_time=std::max(0.f,e.anim_time-dt);
+        e.cooldown=std::max(0.f,e.cooldown-dt);
+        if(!e.target)continue;
+        auto t=get(e.target);
+        if(!t||t->dying||!t->active){e.target=0;continue;}
+        if(e.cooldown>0)continue;
+        const auto buff=magic.stats(e.id),protection=magic.stats(t->id);
+        if(buff.disabled)continue;
+        const auto w=gear.stats(*this,e);
+        float dx=t->pose.x-e.pose.x,dy=t->pose.y-e.pose.y;
+        auto distance=std::hypot(dx,dy);
+        if(distance>.001f){e.pose.dir_x=dx/distance;e.pose.dir_y=dy/distance;}
+        if(distance>std::max(1.8f,w.main.range)) {
+            if(!party_member(id)&&!buff.rooted) {
+                const float step=std::min(3.4f*dt*buff.speed,distance-.5f);
+                e.pose.x+=e.pose.dir_x*step;e.pose.y+=e.pose.dir_y*step;
+            }
+            continue;
+        }
+        e.cooldown=3;e.anim_time=1.4f;e.animation=-3;
+        const auto defense=gear.stats(*this,*t);
+        int dex=mod(t->abilities[Dex]+defense.abilities[Dex]+protection.abilities[Dex]);
+        if(defense.dex_cap>=0)dex=std::min(dex,defense.dex_cap);
+        const int ac=10+t->natural_ac+defense.armor+protection.armor+dex;
+        int base=0;
+        for(const auto& cls:e.classes)
+            if(cls.id>=0&&static_cast<std::size_t>(cls.id)<rules.classes.size()&&cls.level>0)
+                base+=rules.classes[cls.id].bonuses(static_cast<unsigned>(cls.level)).attack;
+        auto strike=[&](const WeaponStats& weapon,bool offhand) {
+            if(!get(t->id)||t->dying)return;
+            const int str=mod(e.abilities[Str]+w.abilities[Str]+buff.abilities[Str]);
+            const int bonus=base+buff.attack+weapon.attack+(weapon.ranged?mod(e.abilities[Dex]+w.abilities[Dex]+buff.abilities[Dex]):str);
+            int d20=roll(20);
+            bool hit=(buff.assured_hit||d20==20||(d20>1&&d20+bonus>=ac))&&!protection.assured_deflection;
+            if(hit&&std::max(protection.concealment,buff.miss_chance)>0)
+                hit=roll(100)>std::max(protection.concealment,buff.miss_chance);
+            if(!hit) {notification=e.name+" missed";return;}
+            int amount=weapon.flat+buff.damage;
+            for(int i=0;i<weapon.dice;++i)amount+=roll(weapon.die);
+            if(!weapon.ranged)amount+=offhand?str/2:str;
+            if(d20>=weapon.critical && roll(20)+bonus>=ac)amount*=weapon.multiplier;
+            for(auto& [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)amount+=roll(sides);
+            amount=magic.absorb(t->id,std::max(1,amount));
+            notification=e.name+" hit "+t->name+" for "+std::to_string(amount);
+            damage(t->id,amount,id);
+        };
+        strike(w.main,false);
+        for(int extra=0;extra<std::min(5,buff.attacks);++extra)strike(w.main,false);
+        if(w.dual)strike(w.off,true);
+        run(e.on_end_round,id,{t->id});
+    }
+}
+}

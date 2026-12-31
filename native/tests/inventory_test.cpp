@@ -1,0 +1,106 @@
+#include "campaign.hpp"
+#include "catalog.hpp"
+#include "appearance.hpp"
+#include <stdexcept>
+#include <set>
+
+#include <algorithm>
+namespace {
+void require(bool ok) {
+ if(!ok) throw std::runtime_error("PC inventory or appearance mismatch");
+}
+}
+void test_inventory_pc(const std::filesystem::path& root){
+ using namespace k1;
+ auto db=std::make_shared<Resources>(root);
+ auto m=load_module(db->root(),"end_m01aa",db.get());
+ auto rules=load_rules(*db);
+ if(!db->has("nwscript",2009) || !db->has("g_w_blstrpstl001",2025))return;
+ Appearance looks(*db);
+ std::set<int> faces;
+ for(auto origin:rules.choices){
+  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+  Campaign g(db,m,actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto player=g.get(Campaign::player);
+  auto box=g.get(g.find("end_locker01"));
+  require(box);
+  require(box->inventory.size()==4);
+  auto bag=box->inventory;
+  for(auto item:bag)g.transfer(item,player->id);
+  require(box->inventory.empty() && player->inventory.size()==4);
+  for(auto item:player->inventory) {
+   auto t=g.get(item);
+   auto slot=g.gear.slot(*player,*t);if(slot)g.equip(player->id,item,slot);
+   require(t->equipped==slot);
+  }
+  auto sword=g.owned(player->id,"g_w_shortswrd01");
+  auto clothes=g.owned(player->id,"G_A_CLOTHES01");
+  require(sword && clothes && g.get(sword)->equipped==16 && g.get(clothes)->equipped==2);
+  auto stats=g.gear.stats(g,*player);
+  require(stats.main.base_item==4 && stats.main.min_damage==1 && stats.main.max_damage==6);
+  auto blaster=g.add_item(player->id,"g_w_blstrpstl001");require(blaster);
+  g.equip(player->id,blaster,32);
+  require(!g.get(blaster)->equipped); // mixed weapons
+  g.equip(player->id,blaster,16);
+  require(!g.get(sword)->equipped && g.get(blaster)->equipped==16);
+  auto pistol2=g.add_item(player->id,"g_w_blstrpstl001");
+  g.equip(player->id,pistol2,32);
+  require(g.get(pistol2)->equipped && g.gear.stats(g,*player).dual);
+  g.equip(player->id,sword,16);
+  require(!g.get(pistol2)->equipped && !g.get(blaster)->equipped);
+  auto saber=g.add_item(player->id,"g_w_lghtsbr01");
+  require(saber && !g.gear.allowed(*player,*g.get(saber)));
+  auto credits=g.add_item(box->id,"g_i_credits001");
+  require(credits && g.get(credits)->item.stack==5);
+  g.transfer(credits,player->id);
+  require(player->credits==5 && !g.get(credits));
+  auto coin=g.add_item(player->id,"g_i_credits001",60);
+  require(!coin && player->credits==65);
+  g.get(clothes)->item.plot=true;
+  g.transfer(clothes,box->id);
+  require(g.get(clothes)->owner==player->id);
+  g.transfer(sword,box->id);
+  require(g.get(sword)->owner==box->id && !g.get(sword)->equipped);
+  g.remove(box->id);
+  require(!g.get(sword) && !g.get(box->id));
+  require(looks.portraits(origin.gender)==15);
+  for(int i=0;i<looks.portraits(origin.gender);++i) {
+   player->appearance=looks.player(origin.profession,origin.gender,i);
+   require(faces.insert(player->appearance).second);
+   auto spec=looks.model(g,*player);
+   require(!spec.body.empty() && !spec.head.empty() && !spec.skin.empty());
+  }
+  require(looks.player(origin.profession,origin.gender,-1)==player->appearance);
+ }
+ require(faces.size()==90);
+ if(!std::filesystem::exists(root/"modules"))return;
+ std::size_t modules=0, placed=0, templates=0, resolved=0;
+ const auto origin=rules.choices.front();
+ auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ for(auto& f:std::filesystem::directory_iterator(root/"modules")) {
+  auto name=f.path().stem().string(), ext=f.path().extension().string();
+  if ((ext!=".rim" && ext!=".RIM") ||
+      (name.size()>=2 && (name.substr(name.size()-2)=="_s" || name.substr(name.size()-2)=="_S"))) continue;
+  Campaign g(db,load_module(root,name,db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  ++modules;
+  for(auto& [id,e]:g.entities) {
+   if(id<=3 || e.owner)continue;
+   if(e.kind==ObjectKind::Creature || e.kind==ObjectKind::Door ||
+      e.kind==ObjectKind::Item || (e.kind==ObjectKind::Placeable && e.appearance)) {
+    require(!looks.model(g,e).body.empty());
+    ++placed;
+   }
+  }
+  auto inspect=[&](ObjectSpawn npc) {
+   const auto id=g.add(std::move(npc));
+   const auto& e=g.entities.at(id);
+   ++templates;
+   if(!looks.model(g,e).body.empty())++resolved;
+   else require(e.resref=="c_sebulba"); // unused legacy asset, no PC model
+  };
+  for(auto& [key,bytes]:g.module.files)
+   if(key.second==2027)inspect(g.module.spawn(ObjectKind::Creature,key.first));
+  if(modules==1)for(auto& ref:db->names(2027))inspect(Module{}.spawn(ObjectKind::Creature,ref,db.get()));
+ }
+ if(modules==117)require(placed==5385 && templates==1958 && resolved==1957);
+}

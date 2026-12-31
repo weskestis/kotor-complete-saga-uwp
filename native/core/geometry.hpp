@@ -50,6 +50,7 @@ struct Geometry {
     struct Rig {
         std::uint32_t first;
         std::shared_ptr<const Motion> motion;
+        std::string body{};
     };
     std::vector<Rig> rigs;
     std::shared_ptr<AnimationCache> animations{};

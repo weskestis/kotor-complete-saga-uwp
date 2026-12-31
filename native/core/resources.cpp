@@ -218,6 +218,12 @@ std::string Resources::sound(std::uint32_t ref) const {
     return (le32(dialog_,pos)&2)?field(dialog_,pos+4,16):std::string{};
 }
 
+std::vector<std::string> Resources::names(std::uint16_t type) const {
+    std::vector<std::string> result;
+    for(const auto& it:index_)if(it.first.second==type)result.push_back(it.first.first);
+    return result;
+}
+
 bool Resources::has(std::string ref, std::uint16_t type) const {
     ref=lower(std::move(ref));
     if (const auto ext=extension(type))

@@ -4,6 +4,8 @@
 #include "resources.hpp"
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -93,6 +95,21 @@ void test_dialog_pc(const std::filesystem::path& root) {
     rejects([&]{parse_dialog(raw,&db);});
     if(!db.has("g_w_blstrpstl001",2025)) return; // 0.3.0 room-only fixture
     std::size_t areas=0, objects=0, dialogs=0, entries=0, replies=0, items=0;
+    std::size_t script_refs=0,empty_refs=0,cross_refs=0,unresolved=0;
+    std::set<std::string> mounted_elsewhere;
+    std::map<std::string,std::size_t> absent;
+    auto audit=[&](const Module& area,const Dialog& graph) {
+        auto check=[&](const std::string& script) {
+            if(script.empty())return;
+            ++script_refs;
+            if(!area.has(script,2010,&db))++absent[script];
+        };
+        for(const auto& link:graph.starts)check(link.active);
+        for(const auto* list:{&graph.entries,&graph.replies})for(const auto& n:*list){
+            check(n.script);
+            for(const auto& link:n.links)check(link.active);
+        }
+    };
     for (auto& f:std::filesystem::directory_iterator(root/"modules")) {
         auto name=f.path().stem().string();
         auto ext=f.path().extension().string();
@@ -106,11 +123,26 @@ void test_dialog_pc(const std::filesystem::path& root) {
                 ++items;
             }
         for (const auto& file:area.files) {
+            if (file.first.second==2010) mounted_elsewhere.insert(file.first.first);
             if (file.first.second!=2029) continue;
             auto graph=parse_dialog(file.second,&db);
             ++dialogs; entries+=graph.entries.size(); replies+=graph.replies.size();
+            audit(area,graph);
         }
     }
-    if (areas==117)
+    if (areas==117) {
         require(objects==11857 && dialogs==1135 && entries==21581 && replies==23854 && items==5147);
+        // A colliding name from another area's RIM is not a safe substitute.
+        for(const auto& pair:absent) {
+            if(pair.first=="0")empty_refs+=pair.second;
+            else if(mounted_elsewhere.count(pair.first))cross_refs+=pair.second;
+            else unresolved+=pair.second;
+        }
+        require(script_refs==17982 && empty_refs==11 && cross_refs==17 && unresolved==27);
+        for(const auto& ref:db.names(2029)) {
+            auto global=parse_dialog(db.read(ref,2029),&db);
+            ++dialogs; entries+=global.entries.size(); replies+=global.replies.size();
+        }
+        require(dialogs==1167 && entries==24339 && replies==27465);
+    }
 }

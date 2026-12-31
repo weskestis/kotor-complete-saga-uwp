@@ -359,7 +359,7 @@ struct Runner {
     const Bytes& bytes;
     std::shared_ptr<const Bytes> code;
     std::vector<Value> stack;
-    std::vector<Size> returns;
+    std::vector<Size> returns, frames;
     Size pc=code_start, base=0, storage=0;
     Continuation pending;
     bool closure=false;
@@ -622,12 +622,19 @@ struct Runner {
                         // Relative global offsets exclude the saved pointer cell.
                         const auto before=stack.size();
                         push(Value::integer(static_cast<I32>(base*4)));
+                        frames.push_back(base);
                         base=before;
                         break;
                     }
                     case RestoreBP:
+                        // Some PC switch arms jump past a local's MOVSP on
+                        // break. Unwind to the recorded frame cell, never
+                        // interpret a leftover event number as a pointer.
+                        need(!frames.empty() && base<stack.size(),"Missing saved base pointer");
+                        trim_to(base+1);
                         base=words(static_cast<U32>(pop(K::Int).i));
-                        need(base<=stack.size(),"Invalid restored base pointer");
+                        need(base==frames.back() && base<=stack.size(),"Invalid restored base pointer");
+                        frames.pop_back();
                         break;
                     case StoreState: case StoreAll: save(pos,op==StoreAll); break;
                     case Nop: break;
@@ -662,5 +669,74 @@ Result VM::resume(const Continuation& saved,Object self,const Handler& handler,c
     Runner runner(actions_,self,handler,options,*saved->code);
     runner.load(*saved);
     return runner.execute();
+}
+
+Bytes serialize(const Continuation& saved) {
+    if(!saved)return {};
+    Bytes out={'N','C','A',1};
+    auto number=[&](U32 n){
+        for(int shift=24;shift>=0;shift-=8)out.push_back(static_cast<U8>(n>>shift));
+    };
+    number(static_cast<U32>(saved->code->size()));
+    number(static_cast<U32>(saved->pc));
+    number(static_cast<U32>(saved->base));
+    number(static_cast<U32>(saved->stack.size()));
+    out.insert(out.end(),saved->code->begin(),saved->code->end());
+    for(const auto& v:saved->stack) {
+        out.push_back(static_cast<U8>(v.kind));
+        if(v.kind==K::String) {
+            number(static_cast<U32>(v.s.size()));
+            out.insert(out.end(),v.s.begin(),v.s.end());
+        } else if(v.kind==K::Int)number(static_cast<U32>(v.i));
+        else if(v.kind==K::Float) {
+            U32 bits;
+            std::memcpy(&bits,&v.f,4);
+            number(bits);
+        } else number(v.object);
+    }
+    return out;
+}
+
+Continuation deserialize(const Bytes& b,const Actions& actions) {
+    if(b.empty())return {};
+    need(b.size()>=20 && b.size()<=max_program+max_string_storage+20+5*max_words &&
+        !std::memcmp(b.data(),"NCA\1",4),"Bad stored action header");
+    Size size=u32(b,4), pc=u32(b,8), base=u32(b,12), count=u32(b,16);
+    need(size<=max_program && size<=b.size()-20 && count<=max_words && base<=count &&
+        count<=(b.size()-20-size)/5,"Invalid stored action bounds");
+    auto saved=std::make_shared<Saved>();
+    saved->pc=pc;
+    saved->base=base;
+    saved->code=std::make_shared<const Bytes>(b.begin()+20,b.begin()+20+size);
+    const auto& code=*saved->code;
+    validate(code,actions,nullptr);
+    bool found=false;
+    for(Size i=code_start;i<size;i=next(code,i)) {
+        if((code[i]==StoreState || code[i]==StoreAll) && target(code,i)==pc &&
+           (code[i]==StoreAll || (words(u32(code,i+2))==base && words(u32(code,i+6))==count-base))) {
+            found=true;
+            break;
+        }
+    }
+    need(found,"Stored action has no matching capture site");
+    Size at=20+size,storage=0;
+    saved->stack.reserve(count);
+    for(Size j=0;j<count;++j) {
+        need(b.size()-at>=5,"Truncated stored action");
+        auto kind=b[at++];
+        need(valid(Reserve,kind),"Invalid stored value type");
+        auto k=static_cast<K>(kind);
+        auto n=u32(b,at);at+=4;
+        if(k==K::String) {
+            need(n<=max_string && n<=b.size()-at && n<=max_string_storage-storage,"Invalid stored string");
+            storage+=n;
+            saved->stack.push_back(Value::string(Text(reinterpret_cast<const char*>(b.data()+at),n)));
+            at+=n;
+        } else if(k==K::Int)saved->stack.push_back(Value::integer(static_cast<I32>(n)));
+        else if(k==K::Float)saved->stack.push_back(Value::real(f32(b,at-4)));
+        else saved->stack.push_back(Value::handle(k,n));
+    }
+    need(at==b.size(),"Trailing stored action data");
+    return saved;
 }
 } // namespace k1::ncs

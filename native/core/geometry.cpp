@@ -291,7 +291,7 @@ void append_models(Geometry& scene,const Resources& db,
             auto motion=scene.indices.size()>first ?
                 load_motion(scene.animations,db,spec) : std::shared_ptr<const Motion>{};
             require(!motion || motion->influences().size()==scene.vertices.size()-base,"Rig does not match model");
-            scene.rigs.push_back({static_cast<std::uint32_t>(base),std::move(motion)});
+            scene.rigs.push_back({static_cast<std::uint32_t>(base),std::move(motion),spec.body});
             scene.instances.push_back(pair.second);
         }
         TextureSource source(db);

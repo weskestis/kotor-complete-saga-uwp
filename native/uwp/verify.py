@@ -49,7 +49,7 @@ def check(app_path, dep_path, cer_path):
             require(app.read(shader).startswith(b"DXBC"), "Invalid shader " + shader)
         for entry in app.namelist():
             name = entry.lower()
-            if entry in shaders or name in ("k1nativelab.exe", "assets/notice-reconstruction.txt"):
+            if entry in shaders or name in ("k1nativelab.exe", "assets/notice-reconstruction.txt", "assets/notice-media.txt", "assets/ffmpeg-lgpl.txt"):
                 continue
             require(name.endswith((".xml", ".pri", ".png", ".cat", ".winmd", ".p7x")),
                     "Unexpected package payload " + name)

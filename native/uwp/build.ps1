@@ -25,6 +25,8 @@ try {
     & powershell.exe -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'tiles.ps1')
     if ($LASTEXITCODE) { throw 'Could not generate the UWP tile images.' }
     Copy-Item -LiteralPath "$PSScriptRoot\..\NOTICE-reconstruction.txt" -Destination "$PSScriptRoot\Assets" -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\..\deps\media\COPYING.LGPLv2.1" -Destination "$PSScriptRoot\Assets\FFmpeg-LGPL.txt" -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\..\NOTICE-media.txt" -Destination "$PSScriptRoot\Assets" -Force
     $cert = New-SelfSignedCertificate -Subject $publisher -Type CodeSigningCert `
         -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 2048 `
         -HashAlgorithm SHA256 -NotAfter (Get-Date).AddDays(60) -KeyExportPolicy NonExportable

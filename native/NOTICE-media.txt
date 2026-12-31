@@ -1,0 +1,13 @@
+K1 Native Lab uses FFmpeg libraries for offline playback of the user's game audio and movies.
+
+FFmpeg is copyright its contributors and supplied under the GNU Lesser General Public License version 2.1 or later. A copy of that license is in FFmpeg-LGPL.txt. No endorsement by the FFmpeg project is implied.
+
+FFmpeg source revision
+https://github.com/FFmpeg/FFmpeg/tree/9abe92e3af7fa7becc8f7f742b1457b4c28220a6
+
+The public build scripts, compilation flags and application source needed to rebuild and relink are available at
+https://github.com/weskestis/kotor-complete-saga-uwp/tree/codex/k1-native-x64/native
+The build uses native/uwp/build-media.sh and the Windows build workflow. Replace native/deps/FFmpeg with the source you wish to use, rerun build-media.sh and then build.ps1.
+
+The DEFLATE reader uses zlib by Jean-loup Gailly and Mark Adler.
+https://github.com/madler/zlib/tree/da607da739fa6047df13e66a2af6b8bec7c2a498

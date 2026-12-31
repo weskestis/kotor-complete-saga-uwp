@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "ncs.hpp"
+#include <array>
+#include <map>
+#include <memory>
+#include <vector>
+
+namespace k1 {
+class Campaign;
+struct Entity;
+struct Task;
+struct EffectStats {
+    int attack=0, armor=0, damage=0, attacks=0, deflection=0, resistance=0;
+    int temporary_hp=0, temporary_force=0, concealment=0, miss_chance=0;
+    std::array<int,6> abilities{};
+    std::array<int,8> skills{};
+    std::array<int,3> saves{};
+    float speed=1;
+    bool disabled=false, rooted=false, invisible=false, see_invisible=false;
+    bool assured_hit=false, assured_deflection=false, poisoned=false;
+};
+
+class Effects {
+public:
+    using Id=ncs::Object;
+    Effects();
+    ~Effects();
+    Effects(const Effects&)=delete;
+    Effects& operator=(const Effects&)=delete;
+    bool dispatch(Campaign& game,const ncs::Call& call,ncs::Value& result);
+    void tick(Campaign& game,float seconds);
+    // Call once at the start of the queued action, before generic movement.
+    bool task(Campaign& game,const Task& task);
+    EffectStats stats(Id target) const;
+    // Returns damage remaining after immunities, resistance pools and temporary HP.
+    int absorb(Id victim,int amount,int damage_type=7,int damage_power=0);
+    void clear(Id target);
+    bool cast(Campaign& game,Id caster,Id target,int spell,bool cheat=false,Id location=0,int meta=0,Id item=0);
+    std::size_t count(Id target) const;
+    ncs::Bytes serialize() const;
+    void deserialize(const ncs::Bytes&,const ncs::Actions&);
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+} // namespace k1

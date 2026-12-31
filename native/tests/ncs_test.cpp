@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ncs.hpp"
+#include "ncs_util.hpp"
 #include "resources.hpp"
 
 #include <algorithm>
@@ -86,6 +87,15 @@ void synthetic() {
             return Value{};
         });
     }
+    auto record=serialize(task);
+    check(!deserialize({},actions) && serialize({}).empty(),"Empty closure save");
+    task=deserialize(record,actions);
+    check(serialize(task)==record,"Closure save round trip");
+    auto corrupt=record;
+    put(corrupt,8,13);
+    reject([&]{deserialize(corrupt,actions);});
+    corrupt=record;corrupt.pop_back();
+    reject([&]{deserialize(corrupt,actions);});
     for(Object owner:{5u,88u}) {
         int calls=0;
         auto rr=vm.resume(task,owner,[&](const Call& c) {
@@ -118,6 +128,9 @@ void synthetic() {
     check(math({4,3,0,0,0,2,4,3,0,0,0,2,11,36,0,4,32,0}).i==1,"Struct equality");
     check(math({4,3,0,0,0,0,31,0,0,0,0,12,4,3,0,0,0,7,4,3,0,0,0,3,32,0}).i==3,
           "Conditional branch");
+    check(math({4,3,0,0,0,42,42,0,4,3,0,0,3,233,43,0,32,0}).i==42,
+          "Unwinding an event handler with a leaked switch local");
+    reject([&]{math({4,3,0,0,0,0,43,0,32,0});});
     // Reject malformed input before any host calls and put hard limits on loops.
     for(std::size_t i=0;i<plain.size();++i) {
         auto truncated=plain;
@@ -168,7 +181,57 @@ U32 le(const Bytes& b,std::size_t pos) {
     return n;
 }
 
-void opening(const VM& vm,const Bytes& script) {
+void utilities(const Actions& actions,const k1::Resources& db) {
+    std::mt19937 rng(97);
+    using V=Value;
+    auto invoke=[&](std::string_view name,std::vector<V> args) {
+        Call c;
+        auto id=actions.find(name);
+        check(id>=0,"Missing PC utility");
+        c.id=static_cast<std::uint16_t>(id);
+        c.name=name; c.result=actions.at(c.id).result;
+        c.args=std::move(args);
+        V result;
+        check(utility(c,result,rng,db) && result.kind==c.result,"Unbound PC utility");
+        return result;
+    };
+    auto i=V::integer; auto f=V::real; auto s=V::string;
+    check(invoke("abs",{i(-3)}).i==3,"Integer absolute value");
+    check(invoke("FloatToInt",{f(-3.75f)}).i==-3,"Float truncation");
+    check(invoke("StringToInt",{s(" +42.5")}).i==42,"Numeric string prefix");
+    check(invoke("StringToFloat",{s(" -4.5")}).f==-4.5f,"Decimal conversion");
+    check(invoke("FloatToString",{f(5.25f),i(6),i(2)}).s=="  5.25","Fixed decimal");
+    check(invoke("IntToHexString",{i(-2)}).s=="0xfffffffe","Hex conversion");
+    check(invoke("ObjectToString",{V::obj(0x1a)}).s=="1a","Object conversion");
+    check(invoke("GetStringByStrRef",{i(1)}).s==db.text(1),"Text table lookup");
+    check(invoke("GetStringByStrRef",{i(-1)}).s.empty(),"Invalid text table lookup");
+    check(invoke("GetStringRight",{s("abc"),i(2)}).s=="bc","Right substring");
+    check(invoke("GetSubString",{s("a—b"),i(1),i(1)}).s=="—","UTF-8 substring");
+    check(invoke("GetSubString",{s("abc"),i(-1),i(1)}).s.empty(),"Substring bounds");
+    check(invoke("InsertString",{s("ac"),s("b"),i(1)}).s=="abc","String insertion");
+    check(invoke("FindSubString",{s("abc"),s("z")}).i==-1,"Missing substring");
+    check(std::abs(invoke("sin",{f(30)}).f-.5f)<1e-5f && invoke("acos",{f(0)}).f==90,
+          "Degree trigonometry");
+    check(invoke("sqrt",{f(-2)}).f==0 && invoke("log",{f(0)}).f==0,"Math range");
+    check(invoke("VectorToAngle",{V::vector(0,-2,0)}).f==270,"Angle quadrant");
+    check(invoke("AngleToVector",{f(90)}).v.y==1,"Unit heading");
+    check(invoke("VectorMagnitude",{V::vector(3,4,0)}).f==5,"Vector length");
+    check(invoke("VectorNormalize",{V::vector(0,0,0)}).v.z==0,"Zero normalization");
+    check(invoke("RoundsToSeconds",{i(2)}).f==6 && invoke("TurnsToSeconds",{i(2)}).f==60,
+          "PC combat timings");
+    check(invoke("Random",{i(0)}).i==0,"Empty random range");
+    const auto initial=rng;
+    auto test_roll=[&]{return invoke("d20",{i(3)}).i;};
+    const auto before=test_roll();
+    rng=initial;
+    check(test_roll()==before,"Repeatable roll");
+    for(int j=0;j<100;++j) {
+        const auto roll=test_roll(), pick=invoke("Random",{i(10)}).i;
+        check(roll>=3 && roll<=60 && pick>=0 && pick<10,"Roll range");
+    }
+}
+
+void opening(const VM& vm,const Actions& actions,const Bytes& script) {
     // The first area composes DelayCommand and AssignCommand. Confirm that
     // closure capture survives the outer return and the assigned owner changes.
     Continuation delayed,assigned;
@@ -201,9 +264,9 @@ void opening(const VM& vm,const Bytes& script) {
     };
     vm.run(script,2,host);
     check(movie && grants>0 && delayed && !assigned && !conversation,"Area entry sequence");
-    vm.resume(delayed,2,host);
+    vm.resume(deserialize(serialize(delayed),actions),2,host);
     check(subject==90 && assigned && !conversation,"Delayed action");
-    vm.resume(assigned,subject,host);
+    vm.resume(deserialize(serialize(assigned),actions),subject,host);
     check(conversation,"Assigned dialog");
 }
 } // namespace
@@ -216,6 +279,7 @@ void test_ncs_pc(const std::filesystem::path& root) {
     Actions actions(db);
     check(actions.size()==772 && actions.at(128).args.size()==6 && actions.at(204).args.size()==12,
           "PC command declarations");
+    utilities(actions,db);
     VM vm(actions);
     std::size_t scripts=0,ops=0,commands=0,closures=0,steps=0,deferred=0;
     std::set<std::uint16_t> ids;
@@ -242,7 +306,7 @@ void test_ncs_pc(const std::filesystem::path& root) {
             ops+=info.instructions; commands+=info.calls.size();
             ids.insert(info.calls.begin(),info.calls.end());
             if(!bif && !std::memcmp(b.data()+index,"k_pend_area01",14)) {
-                opening(vm,script);
+                opening(vm,actions,script);
                 entered=true;
             }
             std::vector<Continuation> work;

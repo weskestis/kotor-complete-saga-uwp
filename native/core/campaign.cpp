@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "campaign.hpp"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+namespace k1 {
+namespace {
+std::string key(std::string x) {
+    for(auto& c:x) if(c>='A'&&c<='Z') c=static_cast<char>(c-'A'+'a');
+    return x;
+}
+std::string title(const Resources& db,const ObjectSpawn& o) {
+    auto name=o.local_name;
+    if(name.empty()&&o.name_ref!=0xffffffffu) name=db.text(o.name_ref);
+    if(o.last_name_ref!=0xffffffffu) {
+        auto last=db.text(o.last_name_ref);
+        if(!last.empty()) name+=(name.empty()?"":" ")+last;
+    }
+    return name;
+}
+}
+int Entity::level() const {
+    int n=0;
+    for(auto& c:classes)n+=c.level;
+    return n;
+}
+Campaign::Campaign(std::shared_ptr<const Resources> source, Module first,const Character& hero,
+                   const Start& origin,std::string name,int appearance)
+    :db(std::move(source)),actions(*db),module(std::move(first)),code("end_m01aa") {
+    auto& pc=entities[player];
+    pc.id=player;pc.name=std::move(name);pc.gender=origin.gender;pc.tag="Player";
+    pc.appearance=appearance;pc.race=hero.race;
+    for(std::size_t i=0;i<hero.count;++i)
+        pc.classes.push_back({hero.classes[i].profession,hero.classes[i].level,{}});
+    std::copy(hero.current.begin(),hero.current.end(),pc.abilities.begin());
+    std::copy_n(hero.ranks.begin(),std::min(pc.skills.size(),hero.ranks.size()),pc.skills.begin());
+    auto classes=db->table("classes");
+    pc.base_hp=classes.integer(origin.profession,"hitdie",8);
+    pc.max_hp=pc.hp=std::max(1,pc.base_hp+hero.modifier(Con));
+    pc.pose=module.entry;
+    grant_class_feats(*db,pc);
+    story.party={player};
+    populate();
+}
+void Campaign::populate() {
+    auto& mod=entities[module_id];
+    mod.id=module_id;mod.tag=code;mod.kind=static_cast<ObjectKind>(16);
+    auto& a=entities[area];
+    a.id=area;a.kind=static_cast<ObjectKind>(16);a.tag=module.tag;
+    a.on_enter=module.on_enter;a.on_exit=module.on_exit;a.on_heartbeat=module.on_heartbeat;
+    a.on_user=module.on_user;
+    if(auto it=persistent.find(code);it!=persistent.end()) {
+        entities.merge(it->second);
+        persistent.erase(it);
+    } else {
+        for(auto& def:module.objects)add(def);
+    }
+    ++model_revision;
+}
+Entity* Campaign::get(Id id) {
+    auto i=entities.find(id);
+    return i==entities.end()||i->second.removed?nullptr:&i->second;
+}
+const Entity* Campaign::get(Id id) const {
+    auto i=entities.find(id);
+    return i==entities.end()||i->second.removed?nullptr:&i->second;
+}
+Id Campaign::find(const std::string& tag,int nth,int mask) const {
+    if(tag.empty()||nth<0)return 0;
+    auto name=key(tag);
+    for(auto& [id,e]:entities)
+        if(!e.removed && (static_cast<int>(e.kind)&mask) && key(e.tag)==name && nth--==0)return id;
+    return 0;
+}
+bool Campaign::party_member(Id id) const {
+    return std::find(story.party.begin(),story.party.end(),id)!=story.party.end();
+}
+std::string Campaign::expand(const std::string& s) const {
+    auto& pc=entities.at(player);
+    std::string out;
+    for(std::size_t i=0;i<s.size();) {
+        if(s[i]=='<'){
+            auto end=s.find('>',i);
+            if(end!=std::string::npos && end-i<64) {
+                auto var=key(s.substr(i+1,end-i-1));
+                if(var=="fullname"||var=="firstname"||var=="lastname") out+=pc.name;
+                else if(var=="he/she")out+=pc.gender?"she":"he";
+                else if(var=="his/her")out+=pc.gender?"her":"his";
+                else if(var=="him/her")out+=pc.gender?"her":"him";
+                else if(auto it=story.strings.find(var);it!=story.strings.end())out+=it->second;
+                else {out+=s[i++];continue;}
+                i=end+1;continue;
+            }
+        }
+        if(s[i]=='{') {
+            auto end=s.find('}',i);
+            if(end!=std::string::npos){i=end+1;continue;}
+        }
+        out+=s[i++];
+    }
+    return out;
+}
+Id Campaign::add(ObjectSpawn src) {
+    if(entities.size()>=65536||!next_id) throw std::runtime_error("Area object limit");
+    const Id id=next_id++;
+    auto& e=entities[id];
+    static_cast<ObjectSpawn&>(e)=std::move(src);
+    e.id=id;
+    if(e.kind==ObjectKind::Item)e.item=module.item(e.resref,db.get());
+    e.open=e.kind==ObjectKind::Door && (e.animation_state==1||e.animation_state==2);
+    e.name=title(*db,e);
+    e.max_hp=std::max(e.max_hp,e.hp);
+    for(auto& item:e.items) {
+        if(item.resref.empty())continue;
+        if(module.has(item.resref,2025,db.get())) {
+            if(auto obj=get(add_item(id,item.resref,0,item.slot))){obj->drop=item.drop;obj->infinite=item.infinite;}
+        }
+    }
+    ++model_revision;
+    return id;
+}
+void Campaign::begin() {
+    if(began)return;
+    began=true;
+    const bool first=story.visited.insert(code).second;
+    next_heartbeat=now+6;
+    const auto initial=next_id;
+    run(module.on_load,module_id,{player});
+    if(first)run(module.on_start,module_id,{player});
+    for(Id id=4;id<initial;++id) if(auto e=get(id);e&&!e->spawned) {
+        e->spawned=true;
+        run(e->on_spawn,id);
+    }
+    run(module.on_client_enter,module_id,{player});
+    run(module.on_enter,area,{leader});
+    tick_tasks(0);
+    process_talk();
+}
+void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
+    if(name.empty())throw std::invalid_argument("Missing destination module");
+    run(module.on_exit,area,{leader});
+    run(module.on_client_leave,module_id,{player});
+    std::set<Id> keep(story.party.begin(),story.party.end());
+    keep.insert(player);
+    for(auto& [slot,id]:story.available)keep.insert(id);
+    for(auto id:keep)if(auto e=get(id))keep.insert(e->inventory.begin(),e->inventory.end());
+    auto& cache=persistent[code];
+    for(auto it=entities.begin();it!=entities.end();) {
+        if(keep.count(it->first)){++it;continue;}
+        if(it->first!=module_id && it->first!=area)cache.emplace(it->first,std::move(it->second));
+        it=entities.erase(it);
+    }
+    queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();
+    talk={};loot=focus=0;transition={};
+    code=key(std::move(name));module=std::move(next);
+    populate();
+    Pose pose=module.entry;
+    if(auto e=get(find(waypoint)))pose=e->pose;
+    for(auto id:story.party)if(auto e=get(id)){e->pose=pose;e->target=0;}
+    began=false;begin();
+}
+void Campaign::report(const std::string& error) {
+    if(faults.size()>=1024)return;
+    auto& diag=faults[running+" "+error];
+    diag.script=running;diag.error=error;++diag.count;
+}
+int Campaign::run(const std::string& script,Id self,EventInfo event) {
+    if(script.empty()||script=="****"||script=="0")return 0;
+    return execute(script,self,event);
+}
+int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuation resume) {
+    if(!get(self))return 0;
+    if(depth>=24){report("Nested script limit");return 0;}
+    const auto prior=context;
+    auto before=std::move(running);
+    context=event;running=std::move(script);++depth;++scripts_run;
+    int answer=0;
+    try {
+        auto handler=[&](const ncs::Call& cmd){
+            ++commands_run;
+            if(observer)observer(running,cmd);
+            return dispatch(cmd);
+        };
+        ncs::VM vm(actions);
+        auto result=resume?vm.resume(resume,self,handler):vm.run(module.read(running,2010,db.get()),self,handler);
+        answer=result.value.i;
+    } catch(const std::exception& e) { report(e.what()); }
+    --depth;running=std::move(before);context=prior;
+    return answer;
+}
+void Campaign::add_quest(const std::string& category,int value,bool force) {
+    if(category.empty())return;
+    auto& stage=story.quests[key(category)];
+    if(force||stage<value)stage=value;
+}
+DialogCallbacks Campaign::callbacks() {
+    return {
+        [this](const std::string& pred){return pred.empty()||run(pred,talk.owner,{leader})!=0;},
+        [this](const std::string& action){run(action,talk.owner,{leader});},
+        [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);}
+    };
+}
+void Campaign::present() {
+    ++talk.revision;talk.selected=0;talk.responses.clear();talk.caption.clear();talk.voice.clear();
+    if(!talk.cursor.active) {
+        talk.paused=false;
+        if(auto e=get(talk.owner))run(e->on_end_dialogue,e->id,{leader});
+        return;
+    }
+    const auto& entry=talk.data.entries.at(talk.cursor.entry);
+    const auto who=entry.speaker.empty()?talk.owner:find(entry.speaker);
+    talk.speaker=who;
+    auto e=get(who);
+    talk.by=e?expand(e->name):entry.speaker;
+    talk.caption=expand(entry.text);
+    talk.voice=entry.sound.empty()?entry.voice:entry.sound;
+    if(talk.voice.empty() && entry.text_ref!=0xffffffffu)talk.voice=db->sound(entry.text_ref);
+    for(auto i:talk.cursor.replies)talk.responses.push_back(expand(talk.data.replies.at(i).text));
+}
+void Campaign::start_talk(Id owner,std::string ref) {
+    auto e=get(owner);
+    if(!e)return;
+    if(ref.empty())ref=e->conversation;
+    if(ref.empty()||ref=="****")return;
+    if(conversations.size()<128)conversations.emplace_back(owner,std::move(ref));
+    if(!depth)process_talk();
+}
+void Campaign::process_talk() {
+    if(talk.cursor.active||conversations.empty()||!movies.empty())return;
+    auto pending=std::move(conversations.front());conversations.pop_front();
+    auto actor=get(pending.first);
+    if(!actor)return;
+    try {
+        auto dialog=load_dialog(module,*db,pending.second);
+        talk.data=std::move(dialog);talk.owner=actor->id;talk.paused=false;
+        talk.cursor={};
+        talk.cursor.start(talk.data,callbacks());
+        present();
+    } catch (const std::exception& e) {report(pending.second+" "+e.what());talk.cursor.active=false;}
+}
+void Campaign::reply(std::size_t choice) {
+    if(!talk.cursor.active || talk.paused || choice>=std::max<std::size_t>(1,talk.cursor.replies.size()))return;
+    talk.cursor.advance(talk.data,choice,callbacks());
+    present();
+    tick_tasks(0);process_talk();
+}
+}

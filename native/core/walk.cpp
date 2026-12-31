@@ -321,6 +321,7 @@ WalkMesh load_walk(const Resources& db,std::string layout) {
     if(!(input>>count) || !count || count>512)throw std::runtime_error("Invalid walk room count");
     std::vector<WalkTriangle> floor;
     std::set<std::string> seen;
+    bool cutscene=false;
     for(unsigned i=0;i<count;++i) {
         std::string name;
         Position origin;
@@ -328,6 +329,12 @@ WalkMesh load_walk(const Resources& db,std::string layout) {
             throw std::runtime_error("Invalid walk layout record");
         for(char& c:name)if(c>='A' && c<='Z')c=char(c-'A'+'a');
         if(name=="****")continue;
+        // Authored cutscene stages often contain only a render model.
+        // Never permit player movement through a missing gameplay floor.
+        if(name.rfind("stuntroom",0)==0 && !db.has(name,2016) && db.has(name,2002)) {
+            cutscene=true;
+            continue;
+        }
         if(!seen.insert(name).second)throw std::runtime_error("Duplicate walk room");
         try {
             auto part=decodeWalkmesh(db.read(name,2016));
@@ -338,6 +345,7 @@ WalkMesh load_walk(const Resources& db,std::string layout) {
         }
     }
     WalkMesh result;
+    if(floor.empty()&&cutscene)return result;
     result.mesh_=std::make_shared<WalkMesh::Mesh>(floor);
     return result;
 }

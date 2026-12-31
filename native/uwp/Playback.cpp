@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "Playback.hpp"
+#include "session.hpp"
+#include <Windows.h>
+#include <xaudio2.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <deque>
+#include <memory>
+#include <stdexcept>
+
+namespace k1 {
+namespace {
+void check(HRESULT h){if(FAILED(h))throw std::runtime_error("Xbox audio device unavailable");}
+using media::Sound;
+class Track {
+    IXAudio2SourceVoice* voice=nullptr;
+    std::deque<Sound> buffers;
+    unsigned hz=0,nch=0;
+public:
+    Track()=default;
+    Track(const Track&)=delete;
+    Track& operator=(const Track&)=delete;
+    ~Track(){clear();}
+    void clear(){
+        if(voice){voice->DestroyVoice();voice=nullptr;}
+        buffers.clear();
+    }
+    void collect() {
+        if(!voice)return;
+        XAUDIO2_VOICE_STATE state{};
+        voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        while(buffers.size()>state.BuffersQueued)buffers.pop_front();
+    }
+    bool active() const {
+        if(!voice)return false;
+        XAUDIO2_VOICE_STATE state{};
+        voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        return state.BuffersQueued>0;
+    }
+    void volume(float gain){if(voice)voice->SetVolume(gain);}
+    void submit(IXAudio2* engine,Sound pcm,float gain,bool loop=false) {
+        if(!engine||!pcm.channels||pcm.samples.empty())return;
+        collect();
+        if(voice&&(hz!=pcm.rate||nch!=pcm.channels))clear();
+        if(!voice){
+            hz=pcm.rate;nch=pcm.channels;
+            WAVEFORMATEX f{};
+            f.wFormatTag=WAVE_FORMAT_PCM;f.nChannels=static_cast<WORD>(nch);
+            f.nSamplesPerSec=hz;f.wBitsPerSample=16;
+            f.nBlockAlign=static_cast<WORD>(2*nch);f.nAvgBytesPerSec=f.nSamplesPerSec*f.nBlockAlign;
+            check(engine->CreateSourceVoice(&voice,&f));
+            check(voice->SetVolume(gain));check(voice->Start());
+        }
+        if(buffers.size()>=XAUDIO2_MAX_QUEUED_BUFFERS)throw std::runtime_error("Audio queue full");
+        buffers.push_back(std::move(pcm));
+        const auto& sample=buffers.back().samples;
+        XAUDIO2_BUFFER b{};
+        b.AudioBytes=static_cast<UINT32>(sample.size()*sizeof(std::int16_t));
+        b.pAudioData=reinterpret_cast<const BYTE*>(sample.data());
+        if(loop)b.LoopCount=XAUDIO2_LOOP_INFINITE;
+        if(FAILED(voice->SubmitSourceBuffer(&b))){buffers.pop_back();throw std::runtime_error("Cannot queue audio");}
+    }
+};
+}
+struct Playback::Impl {
+    Microsoft::WRL::ComPtr<IXAudio2> engine;
+    IXAudio2MasteringVoice* master=nullptr;
+    Track track,ambient,voice,movie_audio;
+    std::array<Track,10> fx;
+    std::size_t next_fx=0;
+    std::string warning,area;
+    std::filesystem::path playing;
+    std::unique_ptr<media::Movie> film;
+    media::Picture image;
+    std::deque<media::Picture> waiting;
+    double time=0, speech=0;
+    bool eof=false,paused=false;
+    std::uint64_t line=0;
+    Impl(){
+        if(FAILED(XAudio2Create(engine.GetAddressOf(),0,XAUDIO2_DEFAULT_PROCESSOR))||
+           FAILED(engine->CreateMasteringVoice(&master))) {
+            engine.Reset();warning="No Xbox audio device";
+        }
+    }
+    ~Impl(){
+        stop();
+        if(master)master->DestroyVoice();
+    }
+    void end_movie() {
+        movie_audio.clear();film.reset();time=0;eof=false;image={};waiting.clear();
+        track.volume(.35f);ambient.volume(.36f);
+    }
+    void stop() {
+        end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
+        playing.clear();area.clear();line=0;speech=0;
+    }
+    bool advance(const std::filesystem::path& name,float dt){
+        if(!film){
+            film=std::make_unique<media::Movie>(name);voice.clear();track.volume(0);ambient.volume(0);
+            for(auto& f:fx)f.clear();
+        }else time+=dt;
+        movie_audio.collect();
+        while(!eof&&(waiting.empty()||waiting.back().at<time+.12)&&waiting.size()<12) {
+            media::Picture frame;
+            eof=!film->next(frame,[&](Sound chunk){movie_audio.submit(engine.Get(),std::move(chunk),.9f);});
+            if(!eof)waiting.push_back(std::move(frame));
+        }
+        while(!waiting.empty()&&waiting.front().at<=time){
+            image=std::move(waiting.front());waiting.pop_front();
+        }
+        return eof&&waiting.empty()&&time>=film->duration()&&!movie_audio.active();
+    }
+    void music(Session& session) {
+        if(!engine)return;
+        auto& m=session.game->module;
+        if(area!=session.game->code){
+            area=session.game->code;line=0;ambient.clear();
+            auto path=session.media->music(m.ambient_day,true);
+            if(!path.empty())ambient.submit(engine.Get(),media::decode_sound(path),.36f,true);
+        }
+        bool battle=false;
+        for(auto id:session.game->story.party)if(auto e=session.game->get(id);e&&e->target)battle=true;
+        auto path=session.media->music(battle&&m.music_battle?m.music_battle:m.music_day);
+        if(path!=playing) {
+            playing=path;track.clear();
+            if(!path.empty())track.submit(engine.Get(),media::decode_sound(path),.35f,true);
+        }
+    }
+    void say(Session& session){
+        auto& d=session.game->talk;
+        if(line==d.revision)return;
+        line=d.revision;speech=0;voice.clear();
+        if(!d.cursor.active||!engine)return;
+        auto& e=d.data.entries.at(d.cursor.entry);
+        auto tlk=e.text_ref==0xffffffffu?std::string{}:session.database->sound(e.text_ref);
+        for(auto& ref:{e.sound,e.voice,tlk}){
+            if(ref.empty())continue;
+            auto path=session.media->speech(ref);
+            if(path.empty())continue;
+            auto pcm=media::decode_sound(path);speech=pcm.seconds();
+            voice.submit(engine.Get(),std::move(pcm),1.f);return;
+        }
+        if(!d.voice.empty()){
+            auto data=session.media->sound(*session.database,d.voice);
+            if(!data.empty()){
+                auto pcm=media::decode_sound(std::move(data));speech=pcm.seconds();
+                voice.submit(engine.Get(),std::move(pcm),1.f);
+            }
+        }
+    }
+};
+Playback::Playback():p(std::make_unique<Impl>()){}
+Playback::~Playback()=default;
+void Playback::stop(){p->stop();}
+void Playback::pause(bool pause){
+    p->paused=pause;
+    if(p->engine){if(pause)p->engine->StopEngine();else p->engine->StartEngine();}
+}
+bool Playback::speaking()const{return p->voice.active();}
+double Playback::speech_length()const{return p->speech;}
+const media::Picture* Playback::picture()const{return p->image.bgra.empty()?nullptr:&p->image;}
+const std::string& Playback::warning()const{return p->warning;}
+void Playback::cue(Session& s,const std::string& ref){
+    if(!s.media||!p->engine||ref.empty())return;
+    try {
+        auto raw=s.media->sound(*s.database,ref);
+        if(raw.empty())return;
+        auto& sound=p->fx[p->next_fx++%p->fx.size()];
+        sound.clear();sound.submit(p->engine.Get(),media::decode_sound(std::move(raw)),.72f);
+    }catch(const std::exception& e){p->warning=e.what();}
+}
+void Playback::tick(Session& s,float dt,bool skip){
+    if(p->paused||!s.game||!s.media)return;
+    auto& list=s.game->movies;
+    if(!list.empty()) {
+        try {
+            if(!skip&&!p->advance(s.media->movie(list.front()),dt))return;
+        }catch(const std::exception& e){p->warning=list.front()+" - "+e.what();}
+        p->end_movie();list.pop_front();return;
+    }
+    try{p->music(s);p->say(s);}catch(const std::exception& e){p->warning=e.what();}
+    p->track.volume(p->voice.active()?.19f:.35f);
+    while(!s.game->sound_queue.empty()){
+        cue(s,s.game->sound_queue.front());s.game->sound_queue.pop_front();
+    }
+}
+}

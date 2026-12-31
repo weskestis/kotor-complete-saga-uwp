@@ -40,11 +40,12 @@
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <AdditionalOptions>/utf-8 /bigobj %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\core;$(ProjectDir)..\deps\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\deps\media;$(ProjectDir)..\core;$(ProjectDir)..\deps\zlib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>WINAPI_FAMILY=WINAPI_FAMILY_APP;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>vccorlib.lib;windowsapp.lib;windowscodecs.lib;xaudio2.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(ProjectDir)..\deps\media;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>avformat.lib;avcodec.lib;avutil.lib;vccorlib.lib;windowsapp.lib;windowscodecs.lib;xaudio2.lib;d3d11.lib;dxgi.lib;d2d1.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
@@ -80,6 +81,14 @@
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ClCompile Include="RoomView.cpp" />
+    <ClCompile Include="Playback.cpp" />
+    <ClCompile Include="..\media\Decoder.cpp" />
+    <None Include="Assets\FFmpeg-LGPL.txt">
+      <DeploymentContent>true</DeploymentContent>
+    </None>
+    <None Include="Assets\NOTICE-media.txt">
+      <DeploymentContent>true</DeploymentContent>
+    </None>
     <ClInclude Include="RoomView.hpp" />
     <None Include="RoomFrame.hlsli" />
     <FxCompile Include="RoomMeshVS.hlsl">

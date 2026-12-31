@@ -55,6 +55,8 @@ public:
 
 struct Saved;
 using Continuation = std::shared_ptr<const Saved>;
+Bytes serialize(const Continuation& saved);
+Continuation deserialize(const Bytes& payload,const Actions& actions);
 struct Call {
     std::uint16_t id = 0;
     std::string_view name;

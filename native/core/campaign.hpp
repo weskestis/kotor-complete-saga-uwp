@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "dialog.hpp"
+#include "effects.hpp"
+#include "level.hpp"
+#include "catalog.hpp"
+#include "inventory.hpp"
+#include "module.hpp"
+#include "ncs.hpp"
+#include "resources.hpp"
+#include <deque>
+#include <memory>
+#include <random>
+#include <set>
+
+namespace k1 {
+using Id=ncs::Object;
+struct Entity : ObjectSpawn {
+    Id id=0, owner=0, target=0, last_user=0, last_enemy=0, killed_by=0;
+    std::string name;
+    bool encounter=false, destroyable=true, raiseable=true, selectable_dead=false;
+    bool drop=true, infinite=false;
+    bool removed=false, open=false, commandable=true, dying=false, spawned=false;
+    int skill_points=0;
+    int xp=0, slot=0, credits=0, ai=0, animation=-1;
+    float cooldown=0, anim_time=0;
+    std::uint32_t equipped=0;
+    ItemTemplate item;
+    std::vector<Id> inventory;
+    std::map<int,int> flags,numbers;
+    int level() const;
+};
+struct Progression {
+    std::map<std::string,int> flags,numbers,quests;
+    std::map<std::string,std::string> strings;
+    std::map<std::string,Pose> locations;
+    std::map<int,Id> available;
+    std::map<int,bool> selectable;
+    std::vector<Id> party;
+    std::set<std::string> visited;
+};
+struct Departure {
+    std::string module, waypoint;
+    std::vector<std::string> movies;
+};
+struct EventInfo {
+    Id who=0, item=0;
+    int number=0, var=-1;
+    std::uint32_t power=0;
+};
+struct Task {
+    Id owner=0;
+    double at=0;
+    std::string type;
+    std::vector<ncs::Value> args;
+    ncs::Continuation action;
+    EventInfo event;
+    bool started=false;
+};
+struct DialogueState {
+    Id owner=0, speaker=0;
+    Dialog data;
+    Conversation cursor;
+    bool paused=false;
+    std::size_t selected=0;
+    std::string caption, voice, by;
+    std::vector<std::string> responses;
+    std::uint64_t revision=0;
+};
+struct ScriptDiagnostic {
+    std::string script, error;
+    int count=0;
+};
+class Campaign {
+    friend class Effects;
+    friend struct CampaignArchive;
+public:
+    static constexpr Id player=1, area=2, module_id=3;
+    const std::shared_ptr<const Resources> db;
+    Effects magic;
+    InventoryRules gear{*db};
+    Rules rules=load_rules(*db);
+    ncs::Actions actions;
+    Module module;
+    std::string code;
+    std::map<Id,Entity> entities;
+    Progression story;
+    DialogueState talk;
+    std::deque<std::string> movies;
+    std::string notification;
+    Id leader=player, loot=0, focus=0;
+    Departure transition;
+    std::mt19937 rng{127};
+    double now=0;
+    bool solo=false, restricted=false;
+    int party_ai=0;
+    std::vector<std::string> queued_movies;
+    double input_after=0;
+    struct Fade {double at=0; float seconds=0, r=0, g=0, b=0; bool fade_out=false;};
+    std::deque<Fade> fades;
+    std::deque<std::string> sound_queue;
+    int rumble=-1, return_string=0, return_query=0;
+    bool can_return=false;
+    std::map<Id,bool> listening;
+    std::map<Id,std::map<int,std::string>> patterns;
+    std::uint64_t scripts_run=0, commands_run=0, model_revision=0;
+    std::map<std::string,int> missing;
+    std::map<std::string,ScriptDiagnostic> faults;
+    std::function<void(const std::string&,const ncs::Call&)> observer;
+    std::function<bool(const Pose&,const Pose&)> line_of_sight;
+
+    Campaign(std::shared_ptr<const Resources> db, Module first, const Character& hero,
+             const Start& origin, std::string name, int appearance);
+    Campaign(const Campaign&)=delete;
+    Campaign& operator=(const Campaign&)=delete;
+    void begin();
+    bool can_save() const;
+    void save(const std::filesystem::path& path) const;
+    static std::unique_ptr<Campaign> restore(std::shared_ptr<const Resources> db,const std::filesystem::path& path);
+    void tick(float seconds);
+    Entity* get(Id);
+    const Entity* get(Id) const;
+    Id find(const std::string& tag, int occurrence=0, int mask=-1) const;
+    bool party_member(Id id) const;
+    std::string expand(const std::string& text) const;
+    Id add(ObjectSpawn spawn);
+    Id add_item(Id owner, const std::string& ref, int stack=0, std::uint32_t slot=0);
+    Id owned(Id owner,const std::string& tag) const;
+    void transfer(Id item,Id new_owner);
+    void remove(Id id);
+    void equip(Id owner,Id item,std::uint32_t slot);
+    bool interact(Id id);
+    bool open_object(Id id,bool open=true);
+    bool unlock(Id id);
+    void move_to(float x,float y,float z,float yaw);
+    Id nearest_usable(float radius=3.2f) const;
+    void damage(Id victim,int amount,Id by);
+    void attack(Id source,Id target);
+    void add_quest(const std::string& category,int value,bool force=false);
+    void start_talk(Id owner,std::string ref);
+    void reply(std::size_t choice);
+    int run(const std::string& script,Id self, EventInfo event={});
+    std::size_t pending() const;
+    ncs::Value dispatch(const ncs::Call& call);
+    void enter_module(Module next,std::string name,std::string waypoint);
+    bool busy() const {return talk.cursor.active || !movies.empty() || !transition.module.empty();}
+private:
+    Id next_id=4, next_handle=1;
+    std::map<Id,Pose> locations;
+    std::map<Id,int> events;
+    std::map<Id,std::size_t> iterators;
+    std::map<Id,std::deque<Task>> queues;
+    std::deque<Task> timers;
+    std::set<Id> inside;
+    std::map<std::string,std::map<Id,Entity>> persistent;
+    std::vector<Id> shape;
+    std::size_t shape_index=0;
+    std::string running;
+    std::deque<std::pair<Id,std::string>> conversations;
+    EventInfo context;
+    double next_heartbeat=0;
+    int depth=0;
+    bool began=false;
+    void populate();
+    int execute(std::string script,Id self, EventInfo event, ncs::Continuation resume={});
+    DialogCallbacks callbacks();
+    void present();
+    void process_talk();
+    bool task_step(Task& task,float dt);
+    void schedule(const ncs::Call& call);
+    void tick_tasks(float dt);
+    void tick_combat(float dt);
+    void report(const std::string& text);
+};
+}

@@ -37,6 +37,7 @@ public:
     explicit Resources(const std::filesystem::path& root);
     const std::filesystem::path& root() const noexcept { return root_; }
     std::string sound(std::uint32_t strref) const;
+    std::vector<std::string> names(std::uint16_t type) const;
     bool has(std::string resref, std::uint16_t type) const;
     std::size_t count() const noexcept { return index_.size(); } // KEY entries
     std::vector<std::uint8_t> read(std::string resref, std::uint16_t type) const;

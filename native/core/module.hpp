@@ -121,6 +121,7 @@ struct Module {
     std::string on_exit, on_heartbeat, on_user, on_load, on_start, on_client_enter,
         on_client_leave, on_acquire, on_unacquire, on_activate, on_player_death,
         on_player_dying, on_player_level, on_module_heartbeat, on_module_user, vo_id;
+    unsigned minutes_per_hour = 2;
     int music_day = 0, music_night = 0, music_battle = 0, ambient_day = 0, ambient_night = 0;
     bool unescapable = false, no_hang_back = false;
     std::map<std::pair<std::string,std::uint16_t>,std::vector<std::uint8_t>> files;

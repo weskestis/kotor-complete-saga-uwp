@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../core/geometry.hpp"
 #include "../core/animation.hpp"
+#include "../core/movement.hpp"
 #include "../core/resources.hpp"
 #include <algorithm>
 #include <chrono>
@@ -233,11 +234,32 @@ void animation() {
     try { k1::append_model(corrupt,db,spec,{}); } catch(const std::runtime_error&) { rejected=true; }
     check(rejected && corrupt.vertices.empty() && corrupt.rigs.empty());
 }
+
+void camera_collision() {
+    k1::Geometry scene;
+    scene.vertices={{-2,2,0},{2,2,0},{-2,2,3},{2,2,3}};
+    scene.indices={0,1,2,2,3,1};
+    k1::Movement movement;
+    movement.rebuild(scene);
+    const auto hit=movement.camera({0,0,1},{0,5,1});
+    check(std::abs(hit.y-1.85f)<.001f && hit.x==0 && hit.z==1);
+    check(!movement.visible({0,0,1},{0,3,1}) && movement.visible({0,0,1},hit));
+    const auto edge=movement.camera({2.07f,0,1},{2.07f,5,1});
+    check(edge.y>1.8f && edge.y<2 && movement.visible({2.07f,0,1},{2.07f,5,1}));
+    check(movement.camera({2.2f,0,1},{2.2f,5,1}).y==5);
+    check(movement.camera({0,5,1},{0,0,1}).y>2.14f);
+    movement.blockers.push_back({{0,1,0},0,.8f,.1f,2,false});
+    check(movement.camera({0,0,1},{0,5,1}).y<.8f);
+    check(!movement.visible({0,0,1},{0,1.8f,1}));
+    movement.blockers[0].round=true;
+    check(movement.visible({0,0,1},{0,1.8f,1}));
+}
 } // namespace
 
 void test_geometry() {
     textures();
     animation();
+    camera_collision();
     Data files;
     stub_index(files);
     files.layout("beginlayout\r\n roomcount 2\r\n left 10 5 -3\r\n right -10 4 1\r\n donelayout");
@@ -332,5 +354,33 @@ void test_geometry_pc(const std::filesystem::path& root) {
             if(std::string(clip)=="dead") check(height>.15f && height<.45f);
             else check(height>1.5f && height<2.0f);
         }
+        k1::Geometry props;
+        k1::append_models(props,db,{{{"dor_lhr01","","",""},{{20.f,20.12f,-1.275f},1.57079632f}},
+                                    {{"plc_footlker","","",""},{{20.f,20.12f,-1.275f}}},
+                                    {{"plc_esparksm","","",""},{{20.f,20.12f,-1.275f}}}});
+        const auto walk=k1::load_walk(db);
+        k1::Movement movement;
+        movement.rebuild(props,&db);
+        const k1::Position start{15.4248f,20.1215f,-1.275f};
+        for(unsigned i=0;i<3;++i) {
+            auto p=start;
+            auto block=movement.obstacle(props,i);
+            check(block.valid()==(i<2));
+            movement.blockers={block};
+            check(movement.move(walk,p,10,0));
+            if(i==0) check(p.x>19.39f && p.x<19.41f);
+            if(i==1) check(block.shape && p.x>19.46f && p.x<19.48f);
+            if(i==2) check(p.x>25.4f);
+        }
+        movement.rebuild(scene,&db);
+        unsigned contacts=0;
+        for(int i=0;i<256;++i) {
+            float t=float(i)*.025f;
+            auto eye=start; eye.z+=1.38f;
+            auto v=movement.camera(eye,{eye.x+std::sin(t)*8,eye.y+std::cos(t)*8,eye.z+.54f});
+            check(movement.visible(eye,v));
+            if(std::hypot(v.x-eye.x,v.y-eye.y)<7.99f) ++contacts;
+        }
+        check(contacts>100 && contacts<240);
     }
 }

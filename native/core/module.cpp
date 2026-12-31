@@ -1,6 +1,7 @@
 // GOG PC 1.03 module ingestion. See NOTICE-reconstruction.txt.
 // References below are swkotor1-reconstruction/src/derived at ac462c8c2cab.
 #include "module.hpp"
+#include <algorithm>
 #include "archive.hpp"
 #include "resources.hpp"
 
@@ -85,8 +86,10 @@ void creature(const Gff& g,ObjectSpawn& o) {
     o.on_user=script("ScriptUserDefine");
     o.on_blocked=script("ScriptOnBlocked");
     auto skills=g.list("SkillList");
-    ensure(skills.size()<=o.skills.size(),"Too many K1 skills");
-    for (std::size_t i=0;i<skills.size();++i) o.skills[i]=g.integer(skills[i],"Rank");
+    // Three legacy templates retain a 20-entry skill vector. Only the eight
+    // rows present in K1's skills.2da belong to this game's character sheet.
+    ensure(skills.size()<=20,"Too many K1 skills");
+    for (std::size_t i=0;i<std::min(skills.size(),o.skills.size());++i) o.skills[i]=g.integer(skills[i],"Rank");
     for (auto r:g.list("FeatList")) o.feats.push_back(g.integer(r,"Feat"));
     for (auto r:g.list("SpecAbilityList")) o.special_powers.push_back(g.integer(r,"Spell"));
     auto classes=g.list("ClassList");
@@ -101,12 +104,14 @@ void creature(const Gff& g,ObjectSpawn& o) {
     items(g,o);
 }
 
-ObjectSpawn decode_spawn(ObjectKind kind, const std::string& ref, const Gff& g) {
+ObjectSpawn decode_spawn(ObjectKind kind, const std::string& ref, const Gff& g, bool local) {
     using K=ObjectKind;
     ObjectSpawn o;
     o.kind=kind;
     o.resref=ref;
-    ensure(g.ref(0,kind==K::Store ? "ResRef" : "TemplateResRef")==ref,"Mismatched object template");
+    // Loose KEY resources can be aliases of an original legacy template.
+    auto stored=g.ref(0,kind==K::Store ? "ResRef" : "TemplateResRef");
+    ensure(!local || stored==ref,"Mismatched object template");
     auto n=[&](View name,int fallback=0){return g.integer(0,name,fallback);};
     auto script=[&](View name){return g.ref(0,name,false);};
     o.tag=g.text(0,"Tag");
@@ -399,7 +404,7 @@ ObjectSpawn Module::spawn(ObjectKind kind,std::string ref,const Resources* globa
     ref=lower(ref);
     for (const auto& spec:object_types) if (spec.kind==kind) {
         auto bytes=read(ref,spec.type,global);
-        return decode_spawn(kind,ref,Gff(view(bytes),spec.signature));
+        return decode_spawn(kind,ref,Gff(view(bytes),spec.signature),has(ref,spec.type));
     }
     throw std::runtime_error("Invalid spawn type");
 }
@@ -450,6 +455,7 @@ Module parse_module(const Bytes& area_rim,const Bytes& template_rim,const Resour
                     ifo.number(0, "Mod_Entry_Z"), ifo.number(0, "Mod_Entry_Dir_X"),
                     ifo.number(0, "Mod_Entry_Dir_Y"), 0};
     result.vo_id=ifo.text(0,"Mod_VO_ID",false);
+    result.minutes_per_hour=ifo.field(0,"Mod_MinPerHour",0,2)&255u;
     result.on_load=ifo.ref(0,"Mod_OnModLoad",false);
     result.on_start=ifo.ref(0,"Mod_OnModStart",false);
     result.on_client_enter=ifo.ref(0,"Mod_OnClientEntr",false);

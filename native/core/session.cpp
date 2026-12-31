@@ -1,24 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "session.hpp"
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
+
 namespace k1 {
+namespace {
+Instance transform(const Entity& e) {
+    Instance inst;
+    inst.origin={e.pose.x,e.pose.y,e.pose.z};
+    inst.yaw=std::atan2(e.pose.dir_x,e.pose.dir_y);inst.visible=e.active&&!e.removed;
+    if(e.kind==ObjectKind::Door||e.kind==ObjectKind::Placeable) {
+        inst.yaw=e.bearing;
+        inst.clip=e.kind==ObjectKind::Door?(e.open?"opened1":"closed"):(e.open?"open":"close");
+        inst.loop=false;
+    }
+    return inst;
+}
+bool same(const ModelSpec& a,const ModelSpec& b) {
+    return a.body==b.body&&a.skin==b.skin&&a.head==b.head&&a.face==b.face&&a.rightHand==b.rightHand&&a.leftHand==b.leftHand;
+}
+}
 void Session::choose(std::size_t slot) {
     const auto id=rules.choices.at(slot).profession;
     hero=new_character(rules,id,rules.classes.at(id).recommended);
-    choice=slot;
-    selected=0;
+    choice=slot;selected=0;
 }
-void Session::reset_skills() { choose(choice); }
+void Session::reset_skills(){choose(choice);}
 Session load_session(const std::filesystem::path& root) {
-    Resources db(root);
     Session s;
+    s.database=std::make_shared<Resources>(root);
+    const auto& db=*s.database;
     s.keys=db.count();
     s.rules=load_rules(db);
     s.area=load_module(root,"end_m01aa",&db);
-    s.geometry=load_geometry(db,"m01aa");
-    s.walk=load_walk(db,"m01aa");
+    s.layout="m01aa";
+    s.geometry=load_geometry(db,s.layout);
+    s.walk=load_walk(db,s.layout);
     if(s.geometry.indices.empty() || s.geometry.rooms!=s.area.rooms.size())
         throw std::runtime_error("Endar Spire layout does not match area");
+    if(db.has("nwscript",2009)&&db.has("appearance",2017)) {
+        s.appearance=std::make_unique<Appearance>(db);
+        s.media=std::make_unique<MediaIndex>(db);
+    }
     s.choose(2);
     return s;
+}
+void Session::start(std::string name,int visual,const std::function<void(Entity&)>& setup) {
+    if(!full())throw std::runtime_error("Install the full PC data for campaign play");
+    game=std::make_unique<Campaign>(database,area,hero,rules.choices.at(choice),std::move(name),visual);
+    if(setup)setup(*game->get(Campaign::player));
+    game->begin();
+    refresh(true);
+}
+void Session::resume(const std::filesystem::path& file){
+    auto restored=Campaign::restore(database,file);
+    game=std::move(restored);
+    refresh(true);
+}
+void Session::travel(){
+    if(!game||game->transition.module.empty()||!game->movies.empty())return;
+    auto transfer=game->transition;
+    if(!transfer.movies.empty()){
+        for(auto& m:transfer.movies)game->movies.push_back(m);
+        game->transition.movies.clear();return;
+    }
+    auto next=load_module(database->root(),transfer.module,database.get());
+    auto previous=std::move(game->transition);
+    game->enter_module(std::move(next),previous.module,previous.waypoint);
+    refresh(true);
+}
+void Session::refresh(bool change_area) {
+    if(!game||(!change_area&&drawn==game->model_revision))return;
+    const auto& current=game->module;
+    std::vector<Id> ids;
+    std::vector<std::pair<ModelSpec,Instance>> models;
+    for(auto& [id,e]:game->entities) {
+        if(e.removed||e.owner||!e.active||id==Campaign::area||id==Campaign::module_id)continue;
+        auto model=appearance->model(*game,e);
+        if(model.body.empty())continue;
+        ids.push_back(id);models.emplace_back(std::move(model),transform(e));
+    }
+    if(!change_area && ids==actors && models.size()==specs.size()) {
+        bool match=true;
+        for(std::size_t i=0;i<models.size();++i)if(!same(specs[i],models[i].first)){match=false;break;}
+        if(match){drawn=game->model_revision;return;}
+    }
+    auto updated=load_geometry(*database,current.area);
+    append_models(updated,*database,models);
+    if(change_area){
+        auto floors=load_walk(*database,current.area);
+        walk=std::move(floors);layout=current.area;
+        location=database->text(current.name_ref);
+    }
+    movement.rebuild(updated,database.get());
+    game->line_of_sight=[this](const Pose& a,const Pose& b) {return movement.visible({a.x,a.y,a.z+1.4f},{b.x,b.y,b.z+1.4f});};
+    geometry=std::move(updated);actors=std::move(ids);
+    specs.clear();for(auto& m:models)specs.push_back(std::move(m.first));
+    drawn=game->model_revision;++revision;
+    pose(0);
+}
+void Session::pose(float dt) {
+    if(!game)return;
+    movement.blockers.clear();
+    for(std::size_t j=0;j<actors.size();++j) {
+        auto& instance=geometry.instances[j];
+        auto e=game->get(actors[j]);
+        if(!e||!e->active){instance.visible=false;continue;}
+        auto next=transform(*e);
+        bool creature=e->kind==ObjectKind::Creature;
+        bool door=e->kind==ObjectKind::Door;
+        bool prop=e->kind==ObjectKind::Placeable;
+        if(creature) {
+            float speed=dt>0?std::hypot(next.origin.x-instance.origin.x,next.origin.y-instance.origin.y)/dt:0;
+            if(e->dying){next.clip="die";next.loop=false;}
+            else if(e->anim_time>0&&e->animation==-3){
+                auto& w=specs[j].rightHand;
+                next.clip=w.empty()?"g1a1":w.find("pstl")!=std::string::npos?"b5a1":w.find("rfl")!=std::string::npos?"b6a1":"c2a1";
+                next.loop=false;
+            }
+            else if(speed>.12f)next.clip=speed>2.9f?"run":"walk";
+            else if(game->talk.cursor.active&&game->talk.speaker==e->id)next.clip="tlknorm";
+            else next.clip="pause1";
+        } else if(door||prop) {
+            const std::string opening=door?"opening1":"close2open",closing=door?"closing1":"open2close";
+            auto changing=e->open?opening:closing;
+            if((instance.clip!=next.clip && instance.clip!=changing)||(instance.clip==changing&&instance.clipTime<1))
+                next.clip=changing;
+        }
+        next.clipTime=instance.clip==next.clip?std::max(0.f,instance.clipTime)+dt:0;
+        instance=std::move(next);
+        if((door&&!e->open)||(prop&&(e->usable||e->has_inventory))||
+            (creature&&!e->dying&&!game->party_member(e->id))) {
+            auto block=movement.obstacle(geometry,j,creature);
+            if(block.valid())movement.blockers.push_back(block);
+        }
+    }
 }
 }
