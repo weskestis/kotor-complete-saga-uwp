@@ -149,10 +149,11 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     auto& cache=persistent[code];
     for(auto it=entities.begin();it!=entities.end();) {
         if(keep.count(it->first)){++it;continue;}
-        if(it->first!=module_id && it->first!=area)cache.emplace(it->first,std::move(it->second));
+        if(it->first!=module_id && it->first!=area&&it->second.owner!=area)cache.emplace(it->first,std::move(it->second));
         it=entities.erase(it);
     }
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();
+    perceived.clear();spatial_cursor.clear();next_notice=0;minigame_command={};line_of_sight={};
     talk={};loot=focus=0;transition={};
     code=key(std::move(name));module=std::move(next);
     populate();
@@ -193,7 +194,10 @@ int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuati
 void Campaign::add_quest(const std::string& category,int value,bool force) {
     if(category.empty())return;
     auto& stage=story.quests[key(category)];
-    if(force||stage<value)stage=value;
+    if(stage!=value&&(force||stage<value)){
+        stage=value;
+        growth.grant_xp(*this,growth.quest_xp(category,value));
+    }
 }
 DialogCallbacks Campaign::callbacks() {
     return {

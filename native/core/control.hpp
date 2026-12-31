@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "session.hpp"
+#include <string>
+namespace k1 {
+enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store };
+struct Buttons {
+    bool a=false,b=false,x=false,y=false,lb=false,rb=false,menu=false,view=false;
+    bool up=false,down=false,left=false,right=false;
+    float forward=0,side=0,yaw=0,pitch=0;
+};
+struct Camera {
+    Position eye{};
+    float yaw=0, pitch=-.17f;
+};
+class Control {
+public:
+    explicit Control(Session& s);
+    Panel panel=Panel::Play;
+    Camera camera;
+    std::size_t row=0;
+    std::vector<Id> list;
+    Id target=0,shop=0;
+    bool buying=true;
+    int markup=0,markdown=0;
+    int quote(Id id) const;
+    std::vector<Id> chosen,forced;
+    std::string leave_script;
+    bool handle(const ncs::Call& c);
+    void finish_party();
+    void shop_input(const Buttons& p);
+    bool hide=false;
+    float fade=0;
+    Position color{};
+    double elapsed=0;
+    std::uint64_t line=0;
+    std::string toast;
+    float timeout=0;
+    void message(std::string what);
+    void open(Panel page);
+    void step(const Buttons& buttons,float dt);
+    void reset_view();
+    void update_camera();
+    void refresh_list();
+    static std::size_t cycle(std::size_t i,std::size_t n,int delta);
+    bool paused() const;
+    float yaw=0,pitch=-.17f;
+private:
+    Session& s;
+    float step_time=0; unsigned footstep=0;
+    std::vector<Id> targets;
+    Id pinned=0,tracked=0;
+    void select(int direction);
+    void move(const Buttons& input,float dt);
+    void items(const Buttons&);
+    void party(const Buttons&);
+    void world(const Buttons&,float dt);
+};
+}

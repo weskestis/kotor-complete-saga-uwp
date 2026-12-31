@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "control.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+namespace k1 {
+namespace {
+float distance(const Pose& a,const Pose& b){return std::hypot(a.x-b.x,a.y-b.y);}
+bool hostile(int reputation){return reputation>=0&&reputation<=10;}
+}
+Control::Control(Session& session):s(session){reset_view();}
+bool Control::paused() const{return panel!=Panel::Play;}
+std::size_t Control::cycle(std::size_t i,std::size_t n,int delta){
+    if(!n)return 0;
+    if(delta<0)return (i+n-1)%n;
+    return (i+(delta>0?1:0))%n;
+}
+void Control::message(std::string what){toast=std::move(what);timeout=3;}
+void Control::open(Panel page) {
+    if(panel==Panel::Container && page!=panel)s.game->loot=0;
+    panel=page;row=0;refresh_list();
+}
+void Control::refresh_list(){
+    auto& g=*s.game;
+    list.clear();
+    if(panel==Panel::Party){
+        for(auto id:g.story.party)if(g.get(id))list.push_back(id);
+    }
+    if(panel==Panel::Roster){
+        for(auto [index,id]:g.story.available)if(id!=g.player&&g.get(id)&&
+             (!g.story.selectable.count(index)||g.story.selectable.at(index)||
+              std::find(forced.begin(),forced.end(),id)!=forced.end()))list.push_back(id);
+    }
+    if(panel==Panel::Store){
+        if(buying){
+            if(auto seller=g.get(shop))for(auto id:seller->inventory)if(quote(id)>=0)list.push_back(id);
+        }else for(auto ally:g.story.party)
+            if(auto a=g.get(ally))for(auto id:a->inventory)if(quote(id)>=0)list.push_back(id);
+    }
+    if(panel==Panel::Inventory)for(auto ally:g.story.party)if(ally!=g.leader)
+        if(auto member=g.get(ally))for(auto id:member->inventory)if(auto e=g.get(id);e&&!e->equipped)list.push_back(id);
+    if(panel==Panel::Inventory||panel==Panel::Container){
+        auto owner=g.get(panel==Panel::Inventory?g.leader:g.loot);
+        if(owner)for(auto id:owner->inventory){
+            auto e=g.get(id);
+            if(e&&(panel==Panel::Inventory||!owner->dying||e->drop||e->item.plot))list.push_back(id);
+        }
+    }
+    if(row>=list.size())row=list.empty()?0:list.size()-1;
+}
+void Control::items(const Buttons& p){
+    auto& g=*s.game;
+    if(p.b||p.menu){open(Panel::Play);return;}
+    if(panel==Panel::Container&&p.y){
+        for(auto id:list)g.transfer(id,g.player);
+        g.sound_queue.push_back("gui_invadd");open(Panel::Play);return;
+    }
+    if(list.empty())return;
+    row=cycle(row,list.size(),int(p.down)-int(p.up));
+    auto id=list.at(row);auto item=g.get(id);
+    if(!item)return;
+    if(p.x&&panel==Panel::Inventory){
+        if(use_item(g,g.leader,id,hostile_item(*item)?target:g.leader)){
+            open(Panel::Play);s.refresh();
+        }else message(hostile_item(*item)?"Select a target within range":"Cannot use this item");
+        return;
+    }
+    if(p.a){
+        if(panel==Panel::Container){
+            g.transfer(id,g.player);g.sound_queue.push_back("gui_invadd");
+        }else{
+            auto player=g.get(g.leader);
+            const auto mask=item->equipped?0:g.gear.slot(*player,*item);
+            if(!mask&&!item->equipped){message("Cannot equip this item");return;}
+            g.equip(player->id,id,mask);
+            g.sound_queue.push_back("gui_invselect");
+        }
+        refresh_list();s.refresh();
+        if(list.empty()&&panel==Panel::Container)open(Panel::Play);
+    }
+}
+int Control::quote(Id id) const{
+    auto& g=*s.game;
+    auto a=g.get(shop),b=g.get(id);
+    return a&&b?price(*a,*b,buying,buying?markup:markdown):-1;
+}
+void Control::shop_input(const Buttons& p){
+    if(p.b||p.menu){open(Panel::Play);return;}
+    if(p.lb||p.rb||p.right||p.left){buying=!buying;row=0;refresh_list();}
+    if(list.empty())return;
+    row=cycle(row,list.size(),int(p.down)-int(p.up));
+    if(p.a){
+        if(trade(*s.game,shop,list[row],buying,buying?markup:markdown)){
+            message(buying?"Purchased":"Sold");refresh_list();s.refresh();
+        }else message(buying?"Not enough credits":"Cannot sell");
+    }
+}
+bool Control::handle(const ncs::Call& c){
+    auto& g=*s.game;
+    if(c.name=="OpenStore"){
+        shop=c.args.at(0).object;buying=true;
+        markup=c.args.at(2).i;markdown=c.args.at(3).i;
+        open(Panel::Store);return true;
+    }
+    if(c.name=="ShowPartySelectionGUI"){
+        forced.clear();leave_script=c.args.at(0).s;
+        for(int i=1;i<=2;++i){
+            auto index=c.args.at(i).i;
+            if(index<0||!g.story.available.count(index))continue;
+            auto id=g.story.available.at(index);
+            if(g.get(id)&&std::find(forced.begin(),forced.end(),id)==forced.end())forced.push_back(id);
+        }
+        chosen=forced;
+        for(auto id:g.story.party)if(id!=g.player&&chosen.size()<2&&
+           std::find(chosen.begin(),chosen.end(),id)==chosen.end())chosen.push_back(id);
+        open(Panel::Roster);
+        return true;
+    }
+    if(c.name=="ShowLevelUpGUI"){open(Panel::Party);return true;}
+    if(c.name=="PauseGame"){open(c.args.at(0).i?Panel::Pause:Panel::Play);return true;}
+    return false;
+}
+void Control::finish_party(){
+    auto& g=*s.game;
+    for(auto id:g.story.party)if(id!=g.player&&std::find(chosen.begin(),chosen.end(),id)==chosen.end())
+        if(auto e=g.get(id)){e->active=false;e->target=0;}
+    g.story.party={g.player};
+    for(auto id:chosen)if(auto e=g.get(id);e&&id!=g.player&&g.story.party.size()<3){
+        if(!e->active||distance(e->pose,g.entities.at(g.player).pose)>8)e->pose=g.entities.at(g.player).pose;
+        e->active=true;e->faction=0;
+        for(auto [slot,who]:g.story.available)if(who==id)e->slot=slot;
+        g.story.party.push_back(id);
+        if(!e->spawned){e->spawned=true;g.run(e->on_spawn,id);}
+    }
+    if(!g.party_member(g.leader))g.leader=g.player;
+    ++g.model_revision;
+    open(Panel::Play);
+    const auto leave=std::move(leave_script);
+    g.run(leave,g.module_id,{g.leader});
+    s.refresh();reset_view();
+}
+void Control::party(const Buttons& p){
+    auto& g=*s.game;
+    if(panel==Panel::Roster){
+        if(p.b||p.menu){finish_party();return;}
+        if(list.empty())return;
+        row=cycle(row,list.size(),int(p.down)-int(p.up));
+        if(p.a){
+            auto id=list[row];
+            auto it=std::find(chosen.begin(),chosen.end(),id);
+            if(std::find(forced.begin(),forced.end(),id)!=forced.end())message("Required companion");
+            else if(it!=chosen.end())chosen.erase(it);
+            else if(chosen.size()<2)chosen.push_back(id);
+            else message("Party is full");
+        }
+        return;
+    }
+    if(p.b||p.menu){open(Panel::Play);return;}
+    if(list.empty())return;
+    row=cycle(row,list.size(),int(p.down)-int(p.up));
+    if(p.x)if(auto e=g.get(list[row])){
+        if(g.growth.level_up(g,*e)){message("Level "+std::to_string(e->level()));s.refresh();}
+        else message("More experience needed");
+        return;
+    }
+    if(p.a)if(auto e=g.get(list[row]);e&&!e->dying){
+        g.leader=e->id;open(Panel::Play);reset_view();
+    }
+}
+void Control::reset_view() {
+    auto& g=*s.game;
+    target=pinned=0;tracked=g.leader;
+    auto& p=g.entities.at(g.leader).pose;
+    yaw=std::atan2(p.dir_x,p.dir_y);pitch=-.17f;
+    Position foot{p.x,p.y,p.z};
+    if(s.walk.snap(foot)){p.x=foot.x;p.y=foot.y;p.z=foot.z;}
+    update_camera();
+}
+void Control::update_camera(){
+    auto& g=*s.game;
+    auto& p=g.entities.at(g.leader).pose;
+    if(g.talk.cursor.active) {
+        if(auto e=g.get(g.talk.speaker)){
+            auto& t=e->pose;
+            float a=std::atan2(t.dir_x,t.dir_y);
+            if(distance(t,p)>.4f)a=std::atan2(p.x-t.x,p.y-t.y);
+            Position origin{t.x,t.y,t.z+1.48f};
+            Position eye{t.x+std::sin(a+.18f)*1.65f,t.y+std::cos(a+.18f)*1.65f,t.z+1.58f};
+            camera.eye=s.movement.camera(origin,eye);
+            if(std::hypot(camera.eye.x-t.x,camera.eye.y-t.y)<.4f)camera.eye=eye;
+            camera.yaw=std::atan2(t.x-camera.eye.x,t.y-camera.eye.y);
+            camera.pitch=-.085f;
+            return;
+        }
+    }
+    float d=3.25f;
+    Position focus{p.x,p.y,p.z+1.32f};
+    Position desired{p.x-d*std::sin(yaw)*std::cos(pitch),p.y-d*std::cos(yaw)*std::cos(pitch),
+                     focus.z-d*std::sin(pitch)};
+    camera.eye=s.movement.camera(focus,desired,.16f);
+    camera.yaw=yaw;camera.pitch=pitch;
+}
+void Control::select(int direction) {
+    auto& g=*s.game;auto pc=g.get(g.leader);
+    if(!pc)return;
+    auto& p=pc->pose;
+    std::vector<std::pair<float,Id>> possible;
+    float closest=1e6f;
+    Id score_target=0;
+    for(auto& [id,e]:g.entities) {
+        if(e.removed||!e.active||e.owner||id==pc->id||std::abs(e.pose.z-p.z)>2.8f)continue;
+        bool creature=e.kind==ObjectKind::Creature;
+        bool hostile_target=creature&&!e.dying&&hostile(g.reputation(pc,&e));
+        bool door=e.kind==ObjectKind::Door;
+        if(creature){
+            if(e.dying&&e.inventory.empty())continue;
+            if(!e.dying&&g.party_member(id)&&e.conversation.empty())continue;
+        }else if(!door&&e.kind!=ObjectKind::Item&&
+                 !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty())))continue;
+        float d=distance(p,e.pose);
+        if(d>(hostile_target?18:7))continue;
+        float a=std::atan2(e.pose.x-p.x,e.pose.y-p.y)-yaw;
+        a=std::atan2(std::sin(a),std::cos(a));
+        if(std::abs(a)>1.64f&&d>1.f)continue;
+        if(d>2.4f&&!door&&!s.movement.visible({p.x,p.y,p.z+1.4f},{e.pose.x,e.pose.y,e.pose.z+(creature?1.25f:.65f)})&&d>4)continue;
+        possible.emplace_back(a,id);
+        float score=d+2.8f*std::abs(a)+(g.party_member(id)?1.f:0.f)+(door&&e.open?4.f:0.f);
+        if(score<closest){score_target=id;closest=score;}
+    }
+    std::sort(possible.begin(),possible.end());targets.clear();
+    for(auto& it:possible)targets.push_back(it.second);
+    if(std::find(targets.begin(),targets.end(),pinned)==targets.end())pinned=0;
+    target=pinned?pinned:score_target;
+    if(direction&&!targets.empty()){
+        auto at=std::find(targets.begin(),targets.end(),target)-targets.begin();
+        target=pinned=targets[cycle(static_cast<std::size_t>(at),targets.size(),direction)];
+    }
+    g.focus=target;
+}
+void Control::move(const Buttons& input,float dt){
+    auto& g=*s.game;
+    auto& p=g.entities.at(g.leader).pose;
+    yaw+=input.yaw*2.75f*dt;
+    pitch=std::clamp(pitch+input.pitch*dt*1.45f,-.74f,.38f);
+    float f=input.forward,r=input.side;
+    const float length=std::hypot(f,r);
+    if(length<.02f)return;
+    auto mod=g.magic.stats(g.leader);
+    if(mod.rooted||mod.disabled)return;
+    float v=dt*4.5f*mod.speed/std::max(length,1.f);
+    float x=(std::sin(yaw)*f+std::cos(yaw)*r)*v;
+    float y=(std::cos(yaw)*f-std::sin(yaw)*r)*v;
+    Position foot{p.x,p.y,p.z};
+    if(s.movement.move(s.walk,foot,x,y)){
+        g.move_to(foot.x,foot.y,foot.z,std::atan2(x,y));
+        step_time-=dt*std::min(1.f,length);
+        if(step_time<=0){step_time=.33f;g.sound_queue.push_back((footstep++%2)?"fs_metal1":"fs_metal2");}
+    }
+}
+void Control::world(const Buttons& p,float dt) {
+    auto& g=*s.game;
+    if(p.view){hide=!hide;return;}
+    if(p.menu){open(Panel::Pause);return;}
+    if(p.y){open(Panel::Inventory);return;}
+    if(p.up){open(Panel::Party);return;}
+    if(p.down){open(Panel::Journal);return;}
+    if(p.right||p.left) {
+        auto& ids=g.story.party;
+        auto at=std::find(ids.begin(),ids.end(),g.leader)-ids.begin();
+        for(std::size_t i=0;i<ids.size();++i) {
+            at=static_cast<std::ptrdiff_t>(cycle(static_cast<std::size_t>(at),ids.size(),p.right?1:-1));
+            auto e=g.get(ids[at]);if(e&&!e->dying){g.leader=e->id;reset_view();break;}
+        }
+    }
+    if(g.now<g.input_after)return;
+    move(p,dt);
+    if(g.busy())return;
+    select(int(p.rb)-int(p.lb));
+    if(p.b)g.entities.at(g.leader).target=0;
+    auto e=g.get(target);
+    if(!e||(!p.a&&!p.x))return;
+    auto& pc=g.entities.at(g.leader);
+    if(e->kind==ObjectKind::Creature&&!e->dying&&hostile(g.reputation(&pc,e))){
+        g.attack(g.leader,e->id);return;
+    }
+    if(distance(pc.pose,e->pose)>3.5f){message("Move closer");return;}
+    if(p.x&&e->locked)g.unlock(target);
+    else g.interact(target);
+    if(g.loot)open(Panel::Container);
+}
+void Control::step(const Buttons& p,float dt) {
+    auto& g=*s.game;
+    if(timeout>0)timeout=std::max(0.f,timeout-dt);
+    if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
+    if(panel==Panel::Store){shop_input(p);return;}
+    if(panel==Panel::Party||panel==Panel::Roster){party(p);return;}
+    if(paused())return;
+    if(g.movies.empty()&&!g.transition.module.empty()){
+        s.travel();
+        if(!g.movies.empty())return;
+        reset_view();
+    }
+    if(!g.movies.empty())return;
+    if(g.talk.cursor.active) {
+        auto& t=g.talk;
+        auto count=t.responses.size();
+        t.selected=cycle(t.selected,count,int(p.down)-int(p.up));
+        if((p.a||p.x)&&!t.paused)g.reply(t.selected);
+    }else world(p,dt);
+    if(paused())return;
+    g.tick(dt);
+    if(tracked!=g.leader)reset_view();
+    if(!g.notification.empty()){message(g.notification);g.notification.clear();}
+    if(line!=g.talk.revision){line=g.talk.revision;elapsed=0;}
+    else elapsed+=dt;
+    while(g.fades.size()>1&&g.fades[1].at<=g.now)g.fades.pop_front();
+    if(!g.fades.empty()&&g.fades.front().at<=g.now){
+        auto& f=g.fades.front();
+        auto a=f.seconds>0?std::min(1.f,float(g.now-f.at)/f.seconds):1.f;
+        fade=f.fade_out?a:1.f-a;
+        color={f.r,f.g,f.b};
+    }else fade=0;
+    auto pc=g.get(g.leader);
+    if(pc&&pc->dying&&!g.busy())open(Panel::Dead);
+    s.refresh();s.pose(dt);update_camera();
+}
+}

@@ -58,8 +58,9 @@ static_assert(sizeof(Influence)==24 && offsetof(Influence,weights)==8);
 static_assert(sizeof(Bone)==3*sizeof(XMFLOAT4));
 struct Material {
     XMFLOAT4 translation{0,0,0,0}, rotation{1,0,0,0}, tint{1,1,1,-1}, features{0,0,0,0};
+    XMFLOAT4 tilt{1,0,1,0};
 };
-static_assert(sizeof(Material)==64);
+static_assert(sizeof(Material)==80);
 struct Draw {
     UINT start=0, count=0, frames=1, fps=0;
     int object=-1;
@@ -145,13 +146,15 @@ ComPtr<ID3D11SamplerState> sampler(ID3D11Device* device,bool clamp) {
 
 Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
     const float yaw = camera.yaw;
-    const float pitch = std::clamp(camera.pitch, -1.56f, 1.56f);
+    const float pitch = std::clamp(camera.pitch, -XM_PIDIV2, XM_PIDIV2);
     const float aspect = float(width) / float(height);
-    const float fov = XMConvertToRadians(67.0f);
+    const float fov = XMConvertToRadians(std::clamp(camera.fov,1.f,160.f));
     const float slope = std::tan(fov * .5f);
     const auto eye = XMVectorSet(camera.x, camera.y, camera.z, 1);
     const auto forward = XMVectorSet(std::sin(yaw) * std::cos(pitch), std::cos(yaw) * std::cos(pitch), std::sin(pitch), 0);
-    const auto right = XMVectorSet(std::cos(yaw), -std::sin(yaw), 0, 0);
+    const auto basis = XMVectorSet(std::cos(yaw), -std::sin(yaw), 0, 0);
+    const auto right = XMVectorAdd(XMVectorScale(basis,std::cos(camera.roll)),
+        XMVectorScale(XMVector3Cross(basis,forward),std::sin(camera.roll)));
     const auto up = XMVector3Cross(right, forward);
     // In the Z-up room a viewer facing +Y sees +X on screen right.
     const auto view = XMMatrixLookToRH(eye, forward, up);
@@ -174,7 +177,7 @@ struct RoomView::Impl {
     ComPtr<ID3D11Buffer> influences,palette;
     ComPtr<ID3D11ShaderResourceView> paletteInput;
     std::vector<Geometry::Rig> rigs;
-    std::vector<Playback> playback;
+    std::vector<MotionState> playback;
     std::vector<Bone> rows;
     std::vector<UINT> offsets;
     ComPtr<ID3D11VertexShader> meshVS, lightVS;
@@ -271,6 +274,7 @@ struct RoomView::Impl {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
                 data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
                 data.rotation.x=std::cos(pose.yaw);
+                data.tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
             }
             if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
             ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
@@ -286,22 +290,28 @@ struct RoomView::Impl {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
                 if(!pose.visible) continue;
                 const float c=std::cos(pose.yaw),s=std::sin(pose.yaw);
+                if(pose.pitch!=0 || pose.roll!=0) {
+                    const float cr=std::cos(pose.roll),sr=std::sin(pose.roll);
+                    const float cp=std::cos(pose.pitch),sp=std::sin(pose.pitch);
+                    const float h=center.z*cr+center.x*sr;
+                    center={center.x*cr-center.z*sr,center.y*cp-h*sp,center.y*sp+h*cp};
+                }
                 center={pose.origin.x+c*center.x+s*center.y,pose.origin.y+c*center.y-s*center.x,
                         pose.origin.z+pose.lift+center.z};
             }
             const float x=center.x-view.eye.x,y=center.y-view.eye.y,z=center.z-view.eye.z;
-            const float depth=f.x*x+f.y*y+f.z*z;
+            const float viewDepth=f.x*x+f.y*y+f.z*z;
             // Room bounds are rigid. Animated actors can move away from their
             // bind-pose sphere, especially a hand, a door or a fallen body.
             const bool dynamic=draw.data.rotation.w>0;
-            if(!dynamic && (depth+draw.radius<.05f || depth-draw.radius>750.f)) continue;
+            if(!dynamic && (viewDepth+draw.radius<.05f || viewDepth-draw.radius>750.f)) continue;
             const auto outside=[&](const DirectX::XMFLOAT4& axis) {
                 const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
-                return std::abs(x*axis.x+y*axis.y+z*axis.z)>depth*size2+draw.radius*std::sqrt(size2*(1+size2));
+                return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+draw.radius*std::sqrt(size2*(1+size2));
             };
             if(!dynamic && (outside(view.right) || outside(view.up))) continue;
             if(draw.blend==Blend::Add || draw.blend==Blend::Alpha)
-                transparent.emplace_back(-depth,i);
+                transparent.emplace_back(-viewDepth,i);
             else submit(draw);
         }
         std::sort(transparent.begin(),transparent.end());

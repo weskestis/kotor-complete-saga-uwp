@@ -5,6 +5,7 @@
 #include "level.hpp"
 #include "catalog.hpp"
 #include "inventory.hpp"
+#include "progression.hpp"
 #include "module.hpp"
 #include "ncs.hpp"
 #include "resources.hpp"
@@ -28,6 +29,10 @@ struct Entity : ObjectSpawn {
     ItemTemplate item;
     std::vector<Id> inventory;
     std::map<int,int> flags,numbers;
+    std::map<int,int> reputation;
+    int last_damage=0, last_attack_action=0, last_attack_result=0;
+    Id last_damager=0;
+    bool non_equippable=false;
     int level() const;
 };
 struct Progression {
@@ -79,6 +84,7 @@ public:
     const std::shared_ptr<const Resources> db;
     Effects magic;
     InventoryRules gear{*db};
+    Advancement growth{*db};
     Rules rules=load_rules(*db);
     ncs::Actions actions;
     Module module;
@@ -100,6 +106,11 @@ public:
     std::deque<Fade> fades;
     std::deque<std::string> sound_queue;
     int rumble=-1, return_string=0, return_query=0;
+    int last_pazaak=0, selected_planet=-1, sub_screen=-1;
+    std::vector<int> pazaak_deck;
+    int stealth_max=0, stealth_xp=0, stealth_decrement=0;
+    bool stealth_enabled=false;
+    std::map<int,bool> planet_available,planet_selectable;
     bool can_return=false;
     std::map<Id,bool> listening;
     std::map<Id,std::map<int,std::string>> patterns;
@@ -108,6 +119,9 @@ public:
     std::map<std::string,ScriptDiagnostic> faults;
     std::function<void(const std::string&,const ncs::Call&)> observer;
     std::function<bool(const Pose&,const Pose&)> line_of_sight;
+    std::function<bool(const ncs::Call&)> interface_command;
+    std::function<ncs::Value(const ncs::Call&)> minigame_command;
+    void flush_interface();
 
     Campaign(std::shared_ptr<const Resources> db, Module first, const Character& hero,
              const Start& origin, std::string name, int appearance);
@@ -122,6 +136,7 @@ public:
     const Entity* get(Id) const;
     Id find(const std::string& tag, int occurrence=0, int mask=-1) const;
     bool party_member(Id id) const;
+    int reputation(const Entity* source,const Entity* target) const;
     std::string expand(const std::string& text) const;
     Id add(ObjectSpawn spawn);
     Id add_item(Id owner, const std::string& ref, int stack=0, std::uint32_t slot=0);
@@ -149,6 +164,12 @@ private:
     std::map<Id,Pose> locations;
     std::map<Id,int> events;
     std::map<Id,std::size_t> iterators;
+    std::deque<ncs::Call> interface_queue;
+    std::map<std::pair<Id,Id>,Id> spatial_cursor;
+    const TwoDA factions=db->table("repute");
+    const TwoDA ranges=db->table("ranges");
+    std::map<std::pair<Id,Id>,int> perceived;
+    double next_notice=0;
     std::map<Id,std::deque<Task>> queues;
     std::deque<Task> timers;
     std::set<Id> inside;
@@ -167,6 +188,11 @@ private:
     void present();
     void process_talk();
     bool task_step(Task& task,float dt);
+    int current_action(Id id) const;
+    int perception(const Entity* source,const Entity* target) const;
+    void perceive();
+    void surrender(Id id,bool retain_buffs=false);
+    void speak(std::string words,int ref=-1);
     void schedule(const ncs::Call& call);
     void tick_tasks(float dt);
     void tick_combat(float dt);

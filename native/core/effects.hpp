@@ -38,6 +38,7 @@ public:
     void clear(Id target);
     bool cast(Campaign& game,Id caster,Id target,int spell,bool cheat=false,Id location=0,int meta=0,Id item=0);
     std::size_t count(Id target) const;
+    bool has_spell(Id target,int spell) const;
     ncs::Bytes serialize() const;
     void deserialize(const ncs::Bytes&,const ncs::Actions&);
 private:

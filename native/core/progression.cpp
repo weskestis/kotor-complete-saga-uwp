@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "progression.hpp"
+#include "archive.hpp"
+#include "campaign.hpp"
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <set>
+
+namespace k1 {
+namespace {
+using archive::lower;
+std::string localized(const Resources& db,const archive::Gff& g,archive::U32 row,const char* key) {
+    std::string local;
+    auto ref=g.localized(key,row,false,&local);
+    return ref==archive::absent?local:db.text(ref);
+}
+bool knows(const std::vector<int>& known,int id) {
+    return std::find(known.begin(),known.end(),id)!=known.end();
+}
+template<class T>
+int pick(const std::vector<T>& offered,int desired) {
+    int best=-1,priority=65536;
+    for(const auto& choice:offered) {
+        if(desired>=0) {
+            if(choice.id==desired)return desired;
+        } else if(best<0 || (choice.priority>0 && choice.priority<priority)) {
+            best=choice.id;
+            if(choice.priority>0)priority=choice.priority;
+        }
+    }
+    return best;
+}
+bool prerequisites(const std::string& list,const std::set<int>& known) {
+    if(list.empty() || list=="****")return true;
+    auto ptr=list.data(),end=ptr+list.size();
+    do {
+        int value=-1;
+        auto parse=std::from_chars(ptr,end,value);
+        if(parse.ec!=std::errc{} || !known.count(value))return false;
+        if(parse.ptr==end)return true;
+        if(*parse.ptr!='_')return false;
+        ptr=parse.ptr+1;
+    } while(ptr<end);
+    return false;
+}
+int mod(int score) {return ability_mod(static_cast<Byte>(std::clamp(score,0,255)));}
+int vitality(const Entity& e,int n) {
+    const int bonus=mod(e.abilities[Con])+int(knows(e.feats,84))+int(knows(e.feats,124));
+    return n*bonus;
+}
+int force(const Entity& e) {
+    int n=0;
+    for(const auto& c:e.classes)if(c.id>=3 && c.id<=5)n+=c.level;
+    return n*(mod(e.abilities[Wis])+mod(e.abilities[Cha]))+(knows(e.feats,116)?40:0);
+}
+}
+
+Advancement::Advancement(const Resources& db)
+    :db_(db),feats_(db),xp_(db.table("exptable")),kills_(db.table("xptable")),
+     classes_(db.table("classes")),powers_(db.table("classpowergain")),spells_(db.table("spells")) {
+    auto plot=db.table("plot");
+    for(std::size_t i=0;i<plot.rows();++i)plots_[lower(plot.get(i,"label"))]=plot.integer(i,"xp",0);
+    if(!db.has("global",2056))return;
+    auto bytes=db.read("global",2056);
+    archive::Gff g(archive::view(bytes),"JRL V3.2");
+    for(auto category:g.list("Categories",true)) {
+        JournalItem entry;
+        entry.tag=lower(g.text(category,"Tag"));
+        entry.priority=g.integer(category,"Priority");
+        entry.planet=g.integer(category,"PlanetID",-1);
+        entry.title=localized(db,g,category,"Name");
+        const auto row=g.integer(category,"PlotIndex",-1);
+        int xp=row>=0 && static_cast<std::size_t>(row)<plot.rows()?plot.integer(row,"xp",0):0;
+        quest_rewards_[entry.tag]=xp;
+        for(auto stage:g.list("EntryList",true,category)) {
+            entry.stage=g.integer(stage,"ID");
+            entry.text=localized(db,g,stage,"Text");
+            entry.complete=g.integer(stage,"End")!=0;
+            // XP_Percentage is a fraction. Some authored values exceed one.
+            double reward=double(g.number(stage,"XP_Percentage"))*xp;
+            entry.xp=static_cast<int>(std::round(std::clamp(reward,0.0,2147483647.0)));
+            quests_[entry.tag][entry.stage]=entry;
+        }
+    }
+}
+int Advancement::next_xp(const Entity& e) const {
+    const auto level=e.level();
+    if(level<=0 || level>=20 || static_cast<std::size_t>(level)>=xp_.rows())return -1;
+    return xp_.integer(level,"xp");
+}
+int Advancement::kill_xp(const Entity& player,const Entity& foe) const {
+    if(foe.kind!=ObjectKind::Creature || !std::isfinite(foe.challenge) || foe.challenge<=0)return 0;
+    auto level=player.level();
+    if(level<1 || static_cast<std::size_t>(level)>kills_.rows())return 0;
+    auto cr=static_cast<int>(std::min(20.f,foe.challenge));
+    return kills_.integer(level-1,"c"+std::to_string(cr),0);
+}
+int Advancement::plot_xp(std::string name,int percentage) const {
+    auto it=plots_.find(lower(name));
+    if(it==plots_.end())return 0;
+    return static_cast<int>(std::clamp(std::int64_t(it->second)*percentage/100,
+                                       std::int64_t(0),std::int64_t(2147483647)));
+}
+int Advancement::quest_xp(std::string category,int stage) const {
+    auto tag=lower(category);
+    if(stage<0) {
+        auto row=quest_rewards_.find(tag);
+        return row==quest_rewards_.end()?0:row->second;
+    }
+    auto row=quests_.find(tag);
+    if(row==quests_.end())return 0;
+    auto entry=row->second.find(stage);
+    return entry==row->second.end()?0:entry->second.xp;
+}
+void Advancement::grant_xp(Campaign& game,int amount) const {
+    if(amount<=0)return;
+    std::set<Id> recipients(game.story.party.begin(),game.story.party.end());
+    for(const auto& member:game.story.available)recipients.insert(member.second);
+    for(Id id:recipients)if(auto e=game.get(id);e && e->kind==ObjectKind::Creature) {
+        e->xp=static_cast<int>(std::min<std::int64_t>(2147483647,std::int64_t(e->xp)+amount));
+    }
+}
+std::vector<JournalItem> Advancement::journal(const Campaign& game) const {
+    std::vector<JournalItem> rows;
+    for(auto& [tag,stage]:game.story.quests) {
+        auto q=quests_.find(lower(tag));
+        if(q==quests_.end())continue;
+        auto pos=q->second.find(stage);
+        if(pos==q->second.end())continue;
+        auto item=pos->second;
+        item.title=game.expand(item.title);
+        item.text=game.expand(item.text);
+        rows.push_back(std::move(item));
+    }
+    std::sort(rows.begin(),rows.end(),[](const JournalItem& a,const JournalItem& b){
+        if(a.complete!=b.complete)return !a.complete;
+        if(a.priority!=b.priority)return a.priority<b.priority;
+        return a.title<b.title;
+    });
+    return rows;
+}
+
+std::vector<PowerChoice> Advancement::available(const Entity& e,int cls) const {
+    if(cls<3 || cls>5)return {};
+    const char* col=cls==3?"guardian":cls==4?"consular":"sentinel";
+    const char* priority=e.alignment<50?"dark_recom":"light_recom";
+    std::set<int> known(e.special_powers.begin(),e.special_powers.end());
+    for(auto& c:e.classes)known.insert(c.powers.begin(),c.powers.end());
+    std::vector<PowerChoice> result;
+    for(std::size_t i=0;i<spells_.rows();++i) {
+        int id=static_cast<int>(i);
+        if(spells_.integer(i,"usertype")!=1 || known.count(id) ||
+           spells_.integer(i,col,255)>e.level() || !prerequisites(spells_.get(i,"prerequisites"),known))continue;
+        result.push_back({id,db_.text(spells_.integer(i,"name")),db_.text(spells_.integer(i,"spelldesc")),
+                          lower(spells_.get(i,"iconresref")),spells_.integer(i,priority)});
+    }
+    return result;
+}
+
+bool Advancement::advance(const Campaign& game,Entity& e,int cls,const LevelChoice& chosen,LevelOptions* options) const {
+    const auto& rules=game.rules;
+    const int old=e.level();
+    if(e.kind!=ObjectKind::Creature || e.classes.empty() || e.classes.size()>2 || old<=0 || old>=20 ||
+       e.removed || e.dying || e.skill_points<0 || e.skill_points>65000)return false;
+    if(cls<0)cls=e.classes.back().id;
+    if(cls<0 || static_cast<std::size_t>(cls)>=rules.classes.size())return false;
+    // A new class is introduced by the script-driven Jedi training event.
+    auto advancing=std::find_if(e.classes.begin(),e.classes.end(),[&](const SpawnClass& c){return c.id==cls;});
+    if(advancing==e.classes.end()) {
+        if(e.classes.size()!=1 || e.classes.front().id>2 || cls<3 || cls>5)return false;
+        e.classes.push_back({cls,0,{}});
+        advancing=std::prev(e.classes.end());
+    }
+    const int old_hp=vitality(e,old),old_force=force(e);
+    Character hero;
+    hero.points=static_cast<std::uint16_t>(e.skill_points);
+    hero.race=static_cast<std::uint16_t>(e.race);
+    for(auto& c:e.classes) {
+        if(c.id<0 || static_cast<std::size_t>(c.id)>=rules.classes.size() || c.level<0 || c.level>20)return false;
+        hero.classes[hero.count++]={static_cast<Byte>(c.id),static_cast<Byte>(c.level)};
+    }
+    int ability=-1;
+    if((old+1)%4==0) {
+        ability=chosen.ability;
+        if(ability<0) {
+            const auto& primary=classes_.get(cls,"primaryabil");
+            for(std::size_t i=0;i<ability_keys.size();++i)
+                if(primary==ability_keys[i])ability=static_cast<int>(i);
+        }
+        if(ability<0 || ability>=6 || e.abilities[ability]>=255)return false;
+        ++e.abilities[ability];
+    } else if(chosen.ability>=0)return false;
+    for(std::size_t i=0;i<hero.base.size();++i)
+        hero.base[i]=hero.current[i]=static_cast<Byte>(std::clamp(e.abilities[i],0,255));
+    hero.ranks.resize(rules.skills.size());
+    for(std::size_t i=0;i<e.skills.size() && i<hero.ranks.size();++i)
+        hero.ranks[i]=static_cast<Byte>(std::clamp(e.skills[i],0,255));
+    hero.advance(rules,cls);
+    ++advancing->level;
+    for(int skill:chosen.skills)
+        if(skill<0 || !hero.increase(rules,skill))return false;
+    if(chosen.auto_skills && !options)hero.recommend(rules,cls,e.id==Campaign::player);
+    e.skill_points=hero.points;
+    std::copy_n(hero.ranks.begin(),std::min(e.skills.size(),hero.ranks.size()),e.skills.begin());
+
+    const bool had_sensitive=knows(e.feats,116);
+    grant_class_feats(db_,e);
+    if(e.id!=Campaign::player && !had_sensitive)
+        e.feats.erase(std::remove(e.feats.begin(),e.feats.end(),116),e.feats.end());
+    auto gains=hero.feat_gain(rules);
+    int count=gains.regular+gains.bonus;
+    auto prefix=classes_.get(cls,"spellgaintable");
+    int spells=powers_.has(prefix)?powers_.integer(advancing->level-1,prefix,0):0;
+    if(count>16 || spells<0 || spells>16 || chosen.feats.size()>static_cast<std::size_t>(count) ||
+       chosen.powers.size()>static_cast<std::size_t>(spells))return false;
+    if(options) {
+        options->hero=hero;
+        options->ability=ability;
+        options->feat_count=count-static_cast<int>(chosen.feats.size());
+        options->power_count=spells-static_cast<int>(chosen.powers.size());
+    }
+    for(int j=0;j<count;++j) {
+        auto offered=feats_.choices(rules,hero,e.feats,gains);
+        bool manual=static_cast<std::size_t>(j)<chosen.feats.size();
+        if(options && !manual) {options->feats=std::move(offered);break;}
+        int next=pick(offered,manual?chosen.feats[j]:-1);
+        if(next<0) {
+            if(manual)return false;
+            break;
+        }
+        for(auto& f:offered)if(f.id==next) {
+            if(f.bonus && gains.bonus)--gains.bonus;
+            else if(gains.regular)--gains.regular;
+        }
+        e.feats.push_back(next);
+    }
+    for(int j=0;j<spells;++j) {
+        auto offered=available(e,cls);
+        bool manual=static_cast<std::size_t>(j)<chosen.powers.size();
+        if(options && !manual) {options->powers=std::move(offered);break;}
+        int next=pick(offered,manual?chosen.powers[j]:-1);
+        if(next<0) {
+            if(manual)return false;
+            break;
+        }
+        advancing->powers.push_back(next);
+    }
+    int hp=rules.classes[cls].hit_die;
+    e.base_hp+=hp;
+    e.hp=e.max_hp=std::max(1,e.max_hp+hp+vitality(e,old+1)-old_hp);
+    e.force=e.max_force=std::max(0,e.max_force+classes_.integer(cls,"forcedie",0)+force(e)-old_force);
+    return true;
+}
+
+LevelOptions Advancement::options(const Campaign& game,const Entity& e,int cls,const LevelChoice& picks) const {
+    auto trial=e;
+    LevelOptions result;
+    if(!advance(game,trial,cls,picks,&result))return {};
+    return result;
+}
+bool Advancement::level_up(Campaign& game,Entity& e,int cls,const LevelChoice& picks) const {
+    const int required=next_xp(e);
+    if(required<0 || e.xp<required || (cls>=0 && std::none_of(e.classes.begin(),e.classes.end(),
+        [cls](const SpawnClass& c){return c.id==cls;})))return false;
+    auto trial=e;
+    if(!advance(game,trial,cls,picks,nullptr))return false;
+    e=std::move(trial);
+    game.run(game.module.on_player_level,Campaign::module_id,{e.id});
+    return true;
+}
+bool Advancement::grant_jedi(Campaign& game,Entity& e,int cls) const {
+    if(e.classes.size()!=1 || e.classes[0].id>2 || cls<3 || cls>5)return false;
+    auto trial=e;
+    const int required=next_xp(e);
+    if(required<0 || !advance(game,trial,cls,{},nullptr))return false;
+    trial.xp=std::max(trial.xp,required);
+    e=std::move(trial);
+    game.run(game.module.on_player_level,Campaign::module_id,{e.id});
+    return true;
+}
+} // namespace k1

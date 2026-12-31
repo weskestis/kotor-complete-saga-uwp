@@ -9,12 +9,16 @@ void Campaign::damage(Id victim,int amount,Id by) {
     if(!target||target->dying||amount<=0)return;
     target->last_enemy=by;
     if(target->plot&&target->kind!=ObjectKind::Creature)return;
+    const int before=target->hp;
     const auto floor=target->min_one_hp?1:0;
     target->hp=std::max(floor,target->hp-std::max(0,amount-target->hardness));
+    target->last_damager=by;target->last_damage=before-target->hp;
     bool dead=target->hp<=0;
     if(dead){target->dying=true;target->killed_by=by;target->target=0;}
     run(target->on_damaged,victim,{by});
     if(!dead||target->hp>0||target->removed)return;
+    if(party_member(by)&&!party_member(victim))
+        if(auto pc=get(player))growth.grant_xp(*this,growth.kill_xp(*pc,*target));
     queues[victim].clear();
     target->animation=-2;target->anim_time=2;
     run(target->on_death,victim,{by});
@@ -73,11 +77,13 @@ void Campaign::tick_combat(float dt) {
             bool hit=(buff.assured_hit||d20==20||(d20>1&&d20+bonus>=ac))&&!protection.assured_deflection;
             if(hit&&std::max(protection.concealment,buff.miss_chance)>0)
                 hit=roll(100)>std::max(protection.concealment,buff.miss_chance);
+            e.last_attack_action=3;
+            e.last_attack_result=hit?(buff.assured_hit?3:1):(protection.assured_deflection?9:4);
             if(!hit) {notification=e.name+" missed";return;}
             int amount=weapon.flat+buff.damage;
             for(int i=0;i<weapon.dice;++i)amount+=roll(weapon.die);
             if(!weapon.ranged)amount+=offhand?str/2:str;
-            if(d20>=weapon.critical && roll(20)+bonus>=ac)amount*=weapon.multiplier;
+            if(d20>=weapon.critical && roll(20)+bonus>=ac){amount*=weapon.multiplier;e.last_attack_result=2;}
             for(auto& [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)amount+=roll(sides);
             amount=magic.absorb(t->id,std::max(1,amount));
             notification=e.name+" hit "+t->name+" for "+std::to_string(amount);

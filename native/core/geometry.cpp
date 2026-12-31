@@ -105,11 +105,12 @@ struct Model {
     int object=-1;
     std::string replacement;
     Attachments hooks{};
+    std::string proxy{};
 
     void mesh(Size h, const Transform& pose) {
         mdl.check(h,332);
         const Size count=mdl.word(h+304), faces=mdl.dword(h+12);
-        if (!count || !faces || !mdl.data[h+313]) return; // hidden mesh
+        if (!count || !faces || (proxy.empty() && !mdl.data[h+313])) return;
         const auto first=scene.vertices.size();
         require(first+count<=3000000 && faces<=facesLeft && scene.indices.size()+3*faces<=12000000,
                 "Scene geometry exceeds limits");
@@ -182,10 +183,11 @@ struct Model {
         const auto pose=parent.child(mdl,at);
         const auto flags=mdl.word(at);
         // Separate PC heads attach in the animated hierarchy's headhook space.
-        if(object>=0) {
+        if(object>=0 || !proxy.empty()) {
             const Size names=mdl.dword(184), n=mdl.dword(188), index=mdl.word(at+4);
             if(index<n) {
                 const auto label=mdl.name(mdl.dword(names+index*4),32);
+                if(!proxy.empty() && label==proxy && (flags&0x20)) mesh(at+80,pose);
                 if(label=="headhook") hooks.head=pose;
                 else if(label=="rhand") {hooks.right=pose; hooks.hasRight=true;}
                 else if(label=="lhand") {hooks.left=pose; hooks.hasLeft=true;}
@@ -193,7 +195,7 @@ struct Model {
         }
         // Include skinned actor surfaces in their rest pose. Room models keep
         // the original draw filter, excluding walkmeshes and effect geometry.
-        if ((flags&0x20) && !(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
+        if (proxy.empty() && (flags&0x20) && !(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
         const Size children=mdl.dword(at+44), count=mdl.dword(at+48);
         require(count<=32768-visited.size(),"Too many MDL child nodes");
         if (count) mdl.check(children,count,4);
@@ -202,7 +204,7 @@ struct Model {
 };
 
 Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Transform& root,
-                 int object=-1, const std::string& replacement={}) {
+                 int object=-1, const std::string& replacement={},const std::string& proxy={}) {
     const View file{mdl.data(),mdl.size()};
     file.check(0,12);
     const Size length=file.dword(4), vertices=file.dword(8);
@@ -211,6 +213,7 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
     const View body{mdl.data()+12,length}; // MDL offsets exclude the file header.
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
     Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
+    model.proxy=proxy;
     model.node(body.dword(40),root,0);
     return model.hooks;
 }
@@ -235,6 +238,16 @@ void resolve(Geometry& scene,TextureSource& source,Size start) {
     }
 }
 } // namespace
+
+std::vector<Position> collision_mesh(const Resources& db,const std::string& model,const std::string& label) {
+    if(label.empty() || !db.has(model,2002) || !db.has(model,3008)) return {};
+    Geometry g;
+    decode(g,db.read(model,2002),db.read(model,3008),{},-1,{},label);
+    std::vector<Position> triangles;
+    triangles.reserve(g.indices.size());
+    for(auto index:g.indices) triangles.push_back(g.vertices[index]);
+    return triangles;
+}
 
 Geometry load_geometry(const Resources& db, std::string layout) {
     const auto lyt=db.read(std::move(layout),3000);

@@ -6,7 +6,6 @@
 
 namespace k1 {
 namespace {
-bool hostile_faction(int f){ return f==1||f==3||f==6||f==11; }
 float dist(const Pose& a,const Pose& b){
     return std::hypot(a.x-b.x,a.y-b.y);
 }
@@ -22,8 +21,59 @@ std::size_t Campaign::pending() const {
 }
 void Campaign::schedule(const ncs::Call& c) {
     auto& jobs=queues[c.self];
+    // A deliberate action replaces any idle wandering.
+    std::erase_if(jobs,[](const Task& t){return t.type=="ActionRandomWalk";});
     if(jobs.size()>=256)throw std::runtime_error("Object action queue full");
     jobs.push_back({c.self,now,std::string(c.name),c.args,c.action,context});
+}
+int Campaign::current_action(Id id) const {
+    const auto actor=get(id);
+    if(!actor)return 65535;
+    auto queue=queues.find(id);
+    if(queue==queues.end()||queue->second.empty())return actor->target?3:65534;
+    const auto& n=queue->second.front().type;
+    if(n.find("Move")!=n.npos||n.find("Jump")!=n.npos||n=="ActionRandomWalk")return 0;
+    if(n=="ActionPickUpItem"||n=="ActionTakeItem")return 1;
+    if(n=="ActionPutDownItem"||n=="ActionGiveItem")return 2;
+    if(n=="ActionAttack")return 3;
+    if(n.find("CastSpell")!=n.npos)return 4;
+    if(n=="ActionOpenDoor")return 5;
+    if(n=="ActionCloseDoor")return 6;
+    if(n=="ActionStartConversation")return 7;
+    if(n=="ActionUnlockObject")return 13;
+    if(n=="ActionLockObject")return 14;
+    if(n=="ActionInteractObject")return 15;
+    if(n=="ActionForceFollowObject")return 35;
+    if(n=="ActionWait"||n=="ActionPlayAnimation")return 36;
+    if(n=="ActionFollowLeader")return 38;
+    return 65535;
+}
+void Campaign::perceive(){
+    // Script handlers can change the world. Compute transitions before delivery.
+    std::vector<Id> creatures;
+    for(const auto& [id,e]:entities)if(!e.removed&&e.active&&!e.dying&&e.kind==ObjectKind::Creature)
+        creatures.push_back(id);
+    std::map<std::pair<Id,Id>,int> visible;
+    for(auto from:creatures){
+        auto observer_entity=get(from);
+        if(observer_entity->on_notice.empty())continue;
+        for(auto target:creatures){
+            if(target==from)continue;
+            if(auto status=perception(observer_entity,get(target)))visible[{from,target}]=status;
+        }
+    }
+    auto prior=std::move(perceived);
+    perceived=std::move(visible);
+    auto notify=[&](std::pair<Id,Id> key,int change) {
+        if(auto e=get(key.first);e&&e->active&&!e->dying)
+            run(e->on_notice,e->id,{key.second,0,change});
+    };
+    for(const auto& [key,status]:perceived){
+        auto it=prior.find(key);
+        int old=it!=prior.end()?it->second:0;
+        if(status!=old)notify(key,(status&~old)|((old&~status)<<2));
+    }
+    for(const auto& [key,status]:prior)if(!perceived.count(key))notify(key,status<<2);
 }
 bool Campaign::task_step(Task& task,float dt) {
     auto actor=get(task.owner);
@@ -40,6 +90,33 @@ bool Campaign::task_step(Task& task,float dt) {
     if(task.action){execute(n,actor->id,task.event,task.action);return true;}
     if(n=="DestroyObject"){remove(actor->id);return true;}
     if(n=="ActionWait")return delay(a.at(0).f);
+    if(n=="ActionRandomWalk"){
+        if(actor->dying||actor->walk_rate==1||actor->target||!actor->active)return true;
+        auto& p=actor->pose;
+        if(!task.started){
+            for(int attempt=0;attempt<6;++attempt){
+                auto angle=std::uniform_real_distribution<float>(0,6.2831853f)(rng);
+                auto radius=std::uniform_real_distribution<float>(1,4)(rng);
+                Pose q=p;
+                q.x+=std::cos(angle)*radius;q.y+=std::sin(angle)*radius;
+                if(line_of_sight&&!line_of_sight(p,q))continue;
+                a.push_back(ncs::Value::vector(q.x,q.y,q.z));
+                task.started=true;task.at=now+6;
+                break;
+            }
+            if(!task.started)return true;
+        }
+        auto q=a.at(0).v;
+        Pose dest{q.x,q.y,q.z};
+        auto d=dist(p,dest);
+        if(d<.06f||now>=task.at)return true;
+        auto stats=magic.stats(actor->id);
+        if(stats.disabled||stats.rooted)return true;
+        face(p,dest);
+        auto step=std::min(d,dt*1.8f*stats.speed);
+        p.x+=p.dir_x*step;p.y+=p.dir_y*step;
+        return step>=d;
+    }
     if(n=="ActionPlayAnimation") {
         if(!task.started){actor->animation=number(0);actor->anim_time=a.at(2).f;}
         // A zero duration requests one animation cycle. Consuming it
@@ -69,10 +146,16 @@ bool Campaign::task_step(Task& task,float dt) {
         auto& p=actor->pose;float length=dist(p,dest);
         if((away?length>=range:length<=range)||length<.001f)return true;
         face(p,dest);
-        float delta=std::min(std::abs(length-range),dt*(follow||number(1)?4.3f:1.8f));
+        if(!task.started){
+            task.started=true;
+            auto timeout=n=="ActionForceMoveToObject"?a.at(3).f:n=="ActionForceMoveToLocation"?a.at(2).f:30.f;
+            task.at=now+std::max(0.f,timeout);
+        }
+        auto stats=magic.stats(actor->id);
+        if(stats.disabled||stats.rooted)return now>=task.at;
+        float delta=std::min(std::abs(length-range),dt*(follow||number(1)?4.3f:1.8f)*stats.speed);
         p.x+=p.dir_x*(away?-delta:delta);p.y+=p.dir_y*(away?-delta:delta);
         p.z+=(dest.z-p.z)*delta/length;
-        if(!task.started){task.started=true;task.at=now+30;}
         return now>=task.at || std::abs(length-range)<=delta+.001f;
     }
     if(n=="ActionOpenDoor"||n=="ActionCloseDoor"){open_object(who(0),n=="ActionOpenDoor");return true;}
@@ -80,6 +163,7 @@ bool Campaign::task_step(Task& task,float dt) {
     if(n=="ActionUnlockObject"){unlock(who(0));return true;}
     if(n=="ActionLockObject"){if(auto e=get(who(0)))e->locked=true;return true;}
     if(n=="ActionAttack"){attack(actor->id,who(0));return true;}
+    if(n=="ActionSurrenderToEnemies"){surrender(actor->id);return true;}
     if(n=="ActionEquipItem"||n=="ActionUnequipItem"){
         if(n=="ActionUnequipItem")equip(actor->id,who(0),0);
         else if(number(1)>=0&&number(1)<31)equip(actor->id,who(0),1u<<number(1));
@@ -100,8 +184,22 @@ bool Campaign::task_step(Task& task,float dt) {
     }
     if(n=="ActionPickUpItem"||n=="ActionTakeItem"){transfer(who(0),actor->id);return true;}
     if(n=="ActionGiveItem"){transfer(who(0),who(1));return true;}
-    if(n=="ActionSpeakString"){notification=expand(a.at(0).s);return true;}
-    if(n=="ActionSpeakStringByStrRef"){notification=expand(db->text(static_cast<std::uint32_t>(number(0))));return true;}
+    if(n=="ActionSpeakString"){speak(a.at(0).s);return true;}
+    if(n=="ActionSpeakStringByStrRef"||n=="ActionBarkString"){speak({},number(0));return true;}
+    if(n=="ActionUseSkill"){
+        auto target=get(who(1));
+        if(!target)return true;
+        if(number(0)==6){unlock(target->id);return true;}
+        if(number(0)==1&&target->trap){
+            const auto skill=actor->skills[1]+gear.stats(*this,*actor).skills[1]+magic.stats(actor->id).skills[1];
+            if(skill>0&&skill+20>=target->disarm_dc){
+                target->trap=false;
+                run(target->on_disarm,target->id,{actor->id});
+            }else run(target->on_trap,target->id,{actor->id});
+            return true;
+        }
+        if(number(0)==0||number(0)==5){run(target->on_used,target->id,{actor->id});return true;}
+    }
     ++missing[n];return true;
 }
 void Campaign::tick_tasks(float dt) {
@@ -170,7 +268,7 @@ bool Campaign::interact(Id id) {
             return true;
         case ObjectKind::Creature:
             if(e->dying){loot=id;return true;}
-            if(hostile_faction(e->faction)&&!party_member(id)){attack(leader,id);return true;}
+            if(reputation(pc,e)<=10&&!party_member(id)){attack(leader,id);return true;}
             if(!e->on_dialogue.empty())run(e->on_dialogue,id,{leader});
             else start_talk(id,e->conversation);
             break;
@@ -216,6 +314,11 @@ void Campaign::tick(float seconds) {
     magic.tick(*this,dt);
     tick_tasks(dt);process_talk();
     if(busy())return;
+    if(now>=next_notice) {
+        next_notice=now+.5;
+        perceive();
+        if(busy())return;
+    }
     if(now>=next_heartbeat) {
         next_heartbeat=now+6;
         run(module.on_module_heartbeat,module_id);

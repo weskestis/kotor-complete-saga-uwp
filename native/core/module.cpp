@@ -61,6 +61,7 @@ void creature(const Gff& g,ObjectSpawn& o) {
     o.texture_variation=val("TextureVar");
     o.natural_ac=val("NaturalAC");
     o.walk_rate=val("WalkRate");
+    o.perception_range=val("PerceptionRange",11);
     o.base_hp=val("HitPoints");
     o.max_hp=val("MaxHitPoints",o.base_hp);
     o.hp=val("CurrentHitPoints",o.max_hp);

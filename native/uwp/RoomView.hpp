@@ -1,4 +1,5 @@
 #pragma once
+#include "cinematic.hpp"
 #include <filesystem>
 #include <memory>
 #include <vector>
@@ -10,12 +11,6 @@ struct ID3D11RenderTargetView;
 namespace k1 {
 struct Geometry;
 struct Instance;
-
-// Positions use the PC layout's world coordinates. Yaw turns from +Y toward
-// +X. Positive pitch looks toward +Z. Both angles are in radians.
-struct RoomCamera {
-    float x = 0, y = 0, z = 0, yaw = 0, pitch = 0;
-};
 
 class RoomView {
 public:

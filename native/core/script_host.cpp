@@ -28,13 +28,101 @@ float heading(const Pose& p) {
     float a=std::atan2(p.dir_y,p.dir_x)/rad;
     return a<0?a+360:a;
 }
-bool hostile(int f) {return f==1||f==3||f==6||f==11||f==13;}
-bool enemy(const Entity* x,const Entity* y) {
-    if(!x||!y||x==y)return false;
-    if(x->last_enemy==y->id||y->last_enemy==x->id)return true;
-    if(x->faction==y->faction)return false;
-    return (hostile(x->faction)&&y->faction!=5)||(hostile(y->faction)&&x->faction!=5);
+int relation(int score) {
+    return score<0?-1:score<=10?1:score>=90?0:2;
 }
+bool in_shape(int kind,float radius,const Pose& center,const ncs::Vector& from,const Pose& p) {
+    if(!(radius>=0))return false;
+    switch(kind) {
+        case 4:return gap(center,p)<=radius;
+        case 2:return std::max({std::abs(p.x-center.x),std::abs(p.y-center.y),std::abs(p.z-center.z)})<=radius;
+        case 0:case 1:case 3:break;
+        default:return false;
+    }
+    // A finite cylinder or cone has a spine from vOrigin to lTarget.
+    float dx=center.x-from.x,dy=center.y-from.y,dz=center.z-from.z;
+    float length2=dx*dx+dy*dy+dz*dz;
+    if(length2<.000001f)return gap(center,p)<=radius;
+    float t=((p.x-from.x)*dx+(p.y-from.y)*dy+(p.z-from.z)*dz)/length2;
+    if(t<0 || t>1)return false;
+    return gap(p,{from.x+t*dx,from.y+t*dy,from.z+t*dz})<=radius*(kind? t:1.f);
+}
+bool senses(int mask,int criteria) {
+    switch(criteria) {
+        case 0:return mask==3;
+        case 1:return mask==0;
+        case 2:return mask==2;
+        case 3:return mask==1;
+        case 4:return !(mask&2);
+        case 5:return mask&2;
+        case 6:return !(mask&1);
+        case 7:return mask&1;
+        default:return false;
+    }
+}
+int credit(int previous,long long increment) {
+    return static_cast<int>(std::clamp<long long>(previous+increment,0,std::numeric_limits<int>::max()));
+}
+}
+int Campaign::reputation(const Entity* source,const Entity* target) const {
+    if(!source||!target||source->removed||target->removed)return -1;
+    if(source==target)return 100;
+    int src=source->faction,dst=target->faction;
+    if(auto it=target->reputation.find(src);it!=target->reputation.end())return it->second;
+    if(source->target==target->id||target->target==source->id)return 0;
+    if(src==0 && dst==0)return 100;
+    // The PC matrix uses target rows, faction columns, and a shared player row.
+    if(!src)std::swap(src,dst);
+    if(static_cast<unsigned>(src)>=factions.rows()||static_cast<unsigned>(dst)>=factions.rows())return 50;
+    auto column=fold(factions.get(src,"label"));
+    if(column=="glb_xor"&&!factions.has(column))column="gbl_xor";
+    return factions.has(column)?factions.integer(dst,column,50):50;
+}
+int Campaign::perception(const Entity* from,const Entity* target) const {
+    if(!from||!target||from->removed||target->removed||!from->active||!target->active||
+       from->dying||target->dying||from->owner||target->owner)return 0;
+    if(from==target)return 3;
+    int row=from->id==player?12:11;
+    if(from->id!=player && from->perception_range>=8 && from->perception_range<=13)
+        row=from->perception_range;
+    const float d=gap(from->pose,target->pose);
+    // Without the world geometry, limit visibility to the default local radius.
+    float sight=static_cast<float>(ranges.integer(row,"primaryrange",20));
+    if(!line_of_sight)sight=std::min(sight,20.f);
+    const float hearing=static_cast<float>(ranges.integer(row,"secondaryrange",20));
+    int mask=d<=hearing?2:0;
+    if(d<=sight && (!magic.stats(target->id).invisible||magic.stats(from->id).see_invisible)
+        && (!line_of_sight||line_of_sight(from->pose,target->pose)))mask|=1;
+    return mask;
+}
+void Campaign::flush_interface() {
+    if(!interface_command)return;
+    auto count=interface_queue.size();
+    while(count-- && !interface_queue.empty() && interface_command) {
+        auto c=std::move(interface_queue.front());interface_queue.pop_front();
+        c.name=actions.at(c.id).name;
+        if(!interface_command(c))++missing[std::string(c.name)];
+    }
+}
+void Campaign::speak(std::string words,int ref) {
+    if(ref>=0){
+        auto sound=db->sound(static_cast<unsigned>(ref));
+        if(!sound.empty()&&sound_queue.size()<64)sound_queue.push_back(std::move(sound));
+        words=db->text(static_cast<unsigned>(ref));
+    }
+    if(!words.empty())notification=expand(words);
+}
+void Campaign::surrender(Id id,bool retain_buffs) {
+    auto who=get(id);
+    if(!who||id==player||who->kind!=ObjectKind::Creature)return;
+    for(auto& [actor,e]:entities) {
+        if(e.removed||!e.active||e.kind!=ObjectKind::Creature||gap(who->pose,e.pose)>10)continue;
+        if(relation(reputation(&e,who))==1)who->reputation[e.faction]=50;
+        if(relation(reputation(who,&e))==1)e.reputation[who->faction]=50;
+        e.target=0;
+        queues[actor].clear();
+    }
+    if(!retain_buffs)magic.clear(id);
 }
 ncs::Value Campaign::dispatch(const ncs::Call& c) {
     const auto n=c.name;
@@ -50,6 +138,88 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     auto answer=[&](int value){return c.result==K::Void?done:V::integer(value);};
     if(!self)return done;
     if(magic.dispatch(*this,c,done))return done;
+    if(n=="ShipBuild")return answer(1);
+    if(n=="GetCheatCode")return answer(0); // No active cheat codes.
+    if(n=="GetIsLiveContentAvailable") {
+        // The PC installation includes the Yavin module from content package one.
+        if(num(0)!=1)return answer(0);
+        std::error_code ec;
+        return answer(std::filesystem::is_regular_file(db->root()/"modules"/"liv_m99aa.rim",ec));
+    }
+    if(n=="GetLastPazaakResult")return answer(last_pazaak);
+    if(n=="GetSubScreenID")return answer(sub_screen);
+    if(n=="GetSelectedPlanet")return answer(selected_planet);
+    if(n=="SetPlanetAvailable" || n=="SetPlanetSelectable") {
+        (n=="SetPlanetAvailable"?planet_available:planet_selectable)[num(0)]=num(1)!=0;
+        return done;
+    }
+    if(n=="GetPlanetAvailable"||n=="GetPlanetSelectable"){
+        auto& state=n=="GetPlanetAvailable"?planet_available:planet_selectable;
+        auto it=state.find(num(0));
+        return answer(it!=state.end()&&it->second);
+    }
+    if(n=="IsCreditSequenceInProgress" || n=="GetLoadFromSaveGame")
+        return answer(interface_command && interface_command(c));
+    if(n=="StartCreditSequence" || n=="EndGame" || n=="ShowPartySelectionGUI" ||
+       n=="RevealMap" || n=="SetDialogPlaceableCamera" || n=="SetLockOrientationInDialog" ||
+       n=="SetLockHeadFollowInDialog" || n=="PlayRoomAnimation" || n=="DuplicateHeadAppearance" ||
+       n=="OpenStore" || n=="PlayPazaak" || n=="ShowUpgradeScreen" || n=="ShowTutorialWindow" ||
+       n=="ShowGalaxyMap" || n=="ShowLevelUpGUI" || n=="PauseGame" || n=="DoSinglePlayerAutoSave" ||
+       n=="EnableVideoEffect" || n=="DisableVideoEffect" || n=="PlayVisualAreaEffect" ||
+       n=="SetLightsaberPowered" || n=="SetButtonMashCheck" || n=="HoldWorldFadeInForDialog" ||
+       n=="SetMusicVolume" || n=="MusicBackgroundPlay" || n=="MusicBackgroundStop" ||
+       n=="MusicBattlePlay" || n=="MusicBattleStop" || n=="AmbientSoundPlay" || n=="AmbientSoundStop" ||
+       n=="CancelPostDialogCharacterSwitch") {
+        if(!interface_command){
+            if(interface_queue.size()>=256)throw std::runtime_error("Interface queue full");
+            interface_queue.push_back(c);
+            interface_queue.back().name={}; // Rebuild the non-owning view when presented.
+            return answer(1);
+        }
+        bool handled=interface_command(c);
+        if(!handled)++missing[std::string(n)];
+        return answer(handled);
+    }
+    if(n.substr(0,5)=="SWMG_" && minigame_command)return minigame_command(c);
+    if(n=="AurPostString"||n=="SpeakString"){speak(str(0));return done;}
+    if(n=="BarkString"){speak({},num(1));return done;}
+    if(n=="PlaySound"){
+        if(!str(0).empty() && sound_queue.size()<64)sound_queue.push_back(str(0));
+        return done;
+    }
+    if(n=="DisplayFeedBackText"){
+        auto table=db->table("feedbacktext");
+        if(static_cast<unsigned>(num(1))<table.rows())speak({},table.integer(num(1),"strref"));
+        return done;
+    }
+    if(n=="MusicBackgroundGetBattleTrack")return answer(module.music_battle);
+    if(n=="MusicBackgroundChangeDay"||n=="MusicBackgroundChangeNight"||n=="MusicBackgroundChangeBattle"){
+        if(n=="MusicBackgroundChangeDay")module.music_day=num(1);
+        if(n=="MusicBackgroundChangeNight")module.music_night=num(1);
+        if(n=="MusicBackgroundChangeBattle")module.music_battle=num(1);
+        return done;
+    }
+    if(n=="SoundObjectSetVolume"){
+        if(auto e=who(0))e->volume=std::clamp(num(1),0,127);
+        return done;
+    }
+    if(n=="SoundObjectStop" || n=="SoundObjectFadeAndStop"){
+        if(auto e=who(0)){
+            e->active=false;
+            for(const auto& sound:e->sounds)
+                sound_queue.erase(std::remove(sound_queue.begin(),sound_queue.end(),sound),sound_queue.end());
+        }
+        if(interface_command)interface_command(c);
+        return done;
+    }
+    if(n=="GetTimeHour"||n=="GetTimeMinute"||n=="GetTimeSecond"||n=="GetTimeMillisecond") {
+        // An Odyssey hour contains Mod_MinPerHour real minutes. Race scripts
+        // reconstruct elapsed real time using that same shortened hour.
+        auto minutes=std::clamp(module.minutes_per_hour,1u,60u);
+        auto ms=static_cast<unsigned>(std::fmod(now*1000.,1440000.*minutes));
+        return answer(static_cast<int>(n=="GetTimeHour"?ms/60000/minutes:n=="GetTimeMinute"?(ms/60000)%minutes:
+                                       n=="GetTimeSecond"?(ms/1000)%60:ms%1000));
+    }
     if(n=="AssignCommand"||n=="DelayCommand"||n=="ActionDoCommand") {
         if(!c.action)throw std::runtime_error("Missing script continuation");
         if(n=="AssignCommand") {
@@ -75,7 +245,10 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="PlayRumblePattern"){rumble=num(0);return answer(1);}
     if(n=="SoundObjectPlay"){
-        if(auto e=who(0);e&&!e->sounds.empty()&&sound_queue.size()<64)sound_queue.push_back(e->sounds.front());
+        if(auto e=who(0)){
+            e->active=true;
+            if(!e->sounds.empty()&&sound_queue.size()<64)sound_queue.push_back(e->sounds.front());
+        }
         return done;
     }
     if(n=="SetGlobalFadeIn"||n=="SetGlobalFadeOut"){
@@ -94,12 +267,50 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetFirstObjectInShape"||n=="GetNextObjectInShape"){
         if(n=="GetFirstObjectInShape"){
             shape.clear();shape_index=0;
-            const auto pose=locations[obj(2)];
-            for(auto& [id,e]:entities)
-                if(!e.removed&&!e.owner&&e.active&&(static_cast<int>(e.kind)&num(4))&&
-                    gap(e.pose,pose,true)<=arg(1).f)shape.push_back(id);
+            auto loc=locations.find(obj(2));
+            if(loc==locations.end())return V::obj(0);
+            const auto& center=loc->second;
+            for(auto& [id,e]:entities){
+                if(e.removed||e.owner||!e.active||id==area||id==module_id||!(static_cast<int>(e.kind)&num(4)))continue;
+                if(!in_shape(num(0),arg(1).f,center,arg(5).v,e.pose))continue;
+                if(num(3)&&line_of_sight&&!line_of_sight(self->pose,e.pose))continue;
+                shape.push_back(id);
+            }
         }
-        return V::obj(shape_index<shape.size()?shape[shape_index++]:0);
+        while(shape_index<shape.size()){
+            Id id=shape[shape_index++];
+            if(get(id))return V::obj(id);
+        }
+        return V::obj(0);
+    }
+    if(n=="GetFirstObjectInArea"||n=="GetNextObjectInArea"||
+       n=="GetFirstInPersistentObject"||n=="GetNextInPersistentObject"){
+        bool persistent_zone=n.find("Persistent")!=n.npos;
+        auto container=persistent_zone?who(0):get(area);
+        if(!container)return V::obj(0);
+        auto& cursor=spatial_cursor[{c.self,container->id}];
+        if(n.substr(0,8)=="GetFirst")cursor=0;
+        for(auto it=entities.upper_bound(cursor);it!=entities.end();++it) {
+            auto& [id,e]=*it;
+            if(id==area||id==module_id||e.removed||e.owner||!e.active||!(static_cast<int>(e.kind)&num(1)))continue;
+            if(persistent_zone && (!container->contains(e.pose.x,e.pose.y)||std::abs(e.pose.z-container->pose.z)>3))continue;
+            cursor=id;
+            return V::obj(id);
+        }
+        cursor=std::numeric_limits<Id>::max();
+        return V::obj(0);
+    }
+    if(n=="GetCurrentAction")return answer(current_action(obj(0)));
+    if(n=="GetAttemptedMovementTarget"){
+        auto q=queues.find(c.self);
+        if(q!=queues.end()&&!q->second.empty()){
+            auto& t=q->second.front();
+            if(t.type=="ActionFollowLeader")return V::obj(leader);
+            if(!t.args.empty()&&t.args.front().kind==K::Object&&
+               (t.type.find("Move")!=t.type.npos||t.type.find("Follow")!=t.type.npos))
+                return V::obj(t.args.front().object);
+        }
+        return V::obj(0);
     }
     if(n=="ClearAllActions"){queues[c.self].clear();self->target=0;return done;}
     if(n=="GetUserActionsPending")return answer(!queues[c.self].empty());
@@ -127,6 +338,33 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         if(!module.has(str(1),2027,db.get()))return answer(0);
         auto actor=module.spawn(ObjectKind::Creature,str(1),db.get());
         actor.active=false;story.available[num(0)]=add(std::move(actor));return answer(1);
+    }
+    if(n=="SpawnAvailableNPC"){
+        auto it=story.available.find(num(0));
+        auto e=it==story.available.end()?nullptr:get(it->second);
+        if(!e||!locations.count(obj(1)))return V::obj(0);
+        e->active=true;e->pose=locations.at(obj(1));e->slot=num(0);++model_revision;
+        if(!e->spawned){e->spawned=true;run(e->on_spawn,e->id);}
+        return V::obj(e->id);
+    }
+    if(n=="SaveNPCState"){
+        // Party records hold the live Entity, so equipment and stats are already shared.
+        for(auto id:story.party)if(auto e=get(id);e&&id!=player&&e->slot==num(0))story.available[num(0)]=id;
+        return done;
+    }
+    if(n=="AddToParty"||n=="RemoveFromParty"){
+        auto e=who(0);
+        if(!e||e->kind!=ObjectKind::Creature||e->id==player)return done;
+        auto& ids=story.party;
+        if(n=="RemoveFromParty"){
+            ids.erase(std::remove(ids.begin(),ids.end(),e->id),ids.end());
+            if(leader==e->id)leader=player;
+        }else if(!party_member(e->id)&&party_member(obj(1))&&ids.size()<3){
+            ids.push_back(e->id);
+            e->active=true;e->faction=0;
+        }
+        ++model_revision;
+        return done;
     }
     if(n=="AddPartyMember"){
         Id id=obj(1);int slot=num(0);
@@ -156,7 +394,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="GetArea")return V::obj(who(0)?area:0);
     if(n=="GetModule")return V::obj(module_id);
-    if(n=="GetModuleName")return V::string(code);
+    if(n=="GetModuleName"||n=="GetModuleFileName")return V::string(code);
     if(n=="GetEnteringObject"||n=="GetExitingObject"||n=="GetClickingObject"||
        n=="GetLastUsedBy"||n=="GetLastOpenedBy"||n=="GetLastClosedBy"||n=="GetLastSpeaker"||
        n=="GetLastUnlockedBy"||n=="GetLastLockedBy"||n=="GetLastDisturbed"||n=="GetLastUsedByObject")
@@ -174,26 +412,52 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetGender")return answer(who(0)?who(0)->gender:2);
     if(n=="GetRacialType")return answer(who(0)?who(0)->race:0);
     if(n=="GetHitDice")return answer(who(0)?who(0)->level():0);
-    if(n=="GetClassByPosition"||n=="GetLevelByClass"){
+    if(n=="GetClassByPosition"||n=="GetLevelByPosition"||n=="GetLevelByClass"){
         auto e=who(1);int index=num(0);
-        if(n=="GetClassByPosition")return answer(e&&index>0&&static_cast<size_t>(index)<=e->classes.size()?e->classes[index-1].id:255);
+        if(n!="GetLevelByClass"){
+            if(!e||index<=0||static_cast<std::size_t>(index)>e->classes.size())
+                return answer(n=="GetClassByPosition"?255:0);
+            auto& entry=e->classes[index-1];
+            return answer(n=="GetClassByPosition"?entry.id:entry.level);
+        }
         if(e)for(const auto& cls:e->classes)if(cls.id==index)return answer(cls.level);
         return answer(0);
     }
-    if(n=="GetSkillRank"||n=="GetHasSkill") {
-        auto e=who(1);int sk=num(0);
-        int value=e&&sk>=0&&sk<8?e->skills[sk]:0;
-        return answer(n=="GetSkillRank"?value:value>0);
+    if(n=="GetGoodEvilValue"||n=="GetAlignmentGoodEvil"){
+        auto e=who(0);
+        if(!e||e->kind!=ObjectKind::Creature)return answer(-1);
+        return answer(n=="GetGoodEvilValue"?e->alignment:e->alignment>69?2:e->alignment<31?3:1);
     }
-    if(n=="GetHasFeat"||n=="GetHasSpell") {
-        auto e=who(1);if(!e)return answer(0);
-        auto has=[&](const auto& list){return std::find(list.begin(),list.end(),num(0))!=list.end();};
-        if(n=="GetHasFeat")return answer(has(e->feats));
-        for(auto& cls:e->classes)if(has(cls.powers))return answer(1);
-        return answer(has(e->special_powers));
+    if(n=="AdjustAlignment"){
+        auto e=who(0);
+        if(e&&e->kind==ObjectKind::Creature){
+            int delta=std::clamp(num(2),0,100);
+            if(num(1)==1)delta=std::clamp(50-e->alignment,-delta,delta);
+            else if(num(1)==3)delta=-delta;
+            else if(num(1)!=2)return done;
+            e->alignment=std::clamp(e->alignment+delta,0,100);
+        }
+        return done;
     }
-    if(n=="GetAbilityScore")return answer(who(0)&&num(1)>=0&&num(1)<6?who(0)->abilities[num(1)]:0);
+    if(n=="GetCurrentStealthXP")return answer(stealth_xp);
+    if(n=="SetMaxStealthXP"){stealth_max=std::max(0,num(0));stealth_xp=stealth_max;return done;}
+    if(n=="SetCurrentStealthXP"){stealth_xp=std::max(0,num(0));return done;}
+    if(n=="SetStealthXPEnabled"){stealth_enabled=num(0)!=0;return done;}
+    if(n=="SetStealthXPDecrement"){stealth_decrement=std::max(0,num(0));return done;}
+    if(n=="AwardStealthXP"){
+        if(auto e=who(0);e&&stealth_enabled){
+            e->xp=credit(e->xp,stealth_xp);
+            stealth_xp=0;
+        }
+        return done;
+    }
     if(n=="GetXP")return answer(who(0)?who(0)->xp:0);
+    if(n=="GetJournalQuestExperience")return answer(growth.quest_xp(str(0)));
+    if(n=="GivePlotXP"){growth.grant_xp(*this,growth.plot_xp(str(0),num(1)));return done;}
+    if(n=="AddMultiClass"){
+        if(auto actor=who(1))growth.grant_jedi(*this,*actor,num(0));
+        return done;
+    }
     if(n=="SetXP"||n=="GiveXPToCreature"){
         if(auto e=who(0))e->xp=static_cast<int>(std::clamp<long long>((n=="SetXP"?0LL:e->xp)+static_cast<long long>(num(1)),0,2147483647));
         return done;
@@ -215,6 +479,20 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="AddJournalQuestEntry"){add_quest(str(0),num(1),num(2)!=0);return done;}
     if(n=="RemoveJournalQuestEntry"){story.quests.erase(s0());return done;}
     if(n=="SetCustomToken"){story.strings["custom"+std::to_string(num(0))]=str(1);return done;}
+    if(n=="GetListenPatternNumber")return answer(context.number);
+    if(n=="ResetDialogState"){
+        if(!talk.cursor.active){talk={};conversations.clear();}
+        return done;
+    }
+    if(n=="BeginConversation"){
+        auto partner=who(1);
+        if(!partner)partner=get(context.who);
+        if(!partner)partner=get(leader);
+        Id owner=party_member(c.self)&&partner?partner->id:c.self;
+        const auto& ref=str(0).empty()?get(owner)->conversation:str(0);
+        if(ref.empty()||talk.cursor.active)return answer(0);
+        start_talk(owner,ref);return answer(1);
+    }
     if(n=="GetUserDefinedEventNumber")return answer(context.number);
     if(n=="EventUserDefined"){auto i=next_handle++;events[i]=num(0);return V::handle(K::Event,i);}
     if(n=="SignalEvent") {
@@ -251,29 +529,142 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         auto& index=iterators[e->id];if(n=="GetFirstItemInInventory")index=0;
         return V::obj(index<e->inventory.size()?e->inventory[index++]:0);
     }
-    if(n=="GetItemStackSize")return answer(who(0)?who(0)->item.stack:0);
+    if(n=="GetItemStackSize"||n=="GetNumStackedItems")return answer(who(0)?who(0)->item.stack:0);
     if(n=="SetItemStackSize"){if(auto e=who(0))e->item.stack=std::max(0,num(1));return done;}
     if(n=="GetBaseItemType")return answer(who(0)?who(0)->item.base_item:-1);
-    if(n=="GetGold")return answer(who(0)?who(0)->credits:0);
+    if(n=="GetItemPossessor")return V::obj(who(0)?who(0)->owner:0);
+    if(n=="GetHasInventory")return answer(who(0)&&(who(0)->has_inventory||who(0)->kind==ObjectKind::Creature));
+    if(n=="GetInventoryDisturbItem")return V::obj(context.item);
+    if(n=="GetInventoryDisturbType")return answer(context.number);
+    if(n=="GiveItem"){transfer(obj(0),obj(1));return done;}
+    if(n=="CreateItemOnFloor"){
+        if(!module.has(str(0),2025,db.get())||!locations.count(obj(1)))return V::obj(0);
+        auto item=module.item(str(0),db.get());
+        ObjectSpawn e;e.kind=ObjectKind::Item;e.resref=item.resref;e.tag=item.tag;e.local_name=item.local_name;
+        e.name_ref=item.name_ref;e.plot=item.plot;e.pose=locations.at(obj(1));
+        return V::obj(add(std::move(e)));
+    }
+    if(n=="SetItemNonEquippable"){
+        if(auto e=who(0))e->non_equippable=num(1)!=0;
+        return done;
+    }
+    if(n=="ChangeItemCost"){
+        const auto tag=s0();
+        auto factor=arg(1).f;
+        if(factor>=0 && std::isfinite(factor))for(auto& [id,item]:entities) {
+            if(item.removed||item.kind!=ObjectKind::Item||(fold(item.tag)!=tag&&fold(item.resref)!=tag))continue;
+            item.item.cost=static_cast<int>(std::clamp(item.item.cost*static_cast<double>(factor),0.0,2147483647.0));
+        }
+        return done;
+    }
+    if(n=="GetGold"||n=="GiveGoldToCreature"||n=="TakeGoldFromCreature"){
+        auto purse=[&](Id id){return get(party_member(id)?player:id);};
+        auto owner=purse(obj(n=="TakeGoldFromCreature"?1:0));
+        if(!owner)return done;
+        if(n=="GetGold")return answer(owner->credits);
+        if(n=="GiveGoldToCreature")owner->credits=credit(owner->credits,std::max(0,num(1)));
+        else {
+            auto amount=std::max(0,std::min(owner->credits,num(0)));
+            owner->credits-=amount;
+            if(!num(2)){
+                auto dest=purse(c.self);
+                if(dest)dest->credits=credit(dest->credits,amount);
+            }
+        }
+        return done;
+    }
+    if(n=="SetMapPinEnabled"){if(auto e=who(0))e->map_note_enabled=num(1)!=0;return done;}
+    if(n=="SetEncounterActive"){if(auto e=who(1))e->active=num(0)!=0;return done;}
+    if(n=="GetEncounterActive")return answer(who(0)&&who(0)->active);
+    if(n=="GetTrapBaseType")return answer(who(0)?who(0)->trap_type:-1);
+    if(n=="GetTrapOneShot")return answer(who(0)&&who(0)->trap_once);
+    if(n=="GetTrapDisarmDC")return answer(who(0)?who(0)->disarm_dc:0);
+    if(n=="GetTrapDetectDC")return answer(who(0)?who(0)->detect_dc:0);
+    if(n=="SetTrapDisabled"){if(auto e=who(0))e->trap=false;return done;}
+    if(n=="YavinHackCloseDoor"){if(auto e=who(0);e&&e->kind==ObjectKind::Door)e->open=false;return done;}
+    if(n=="GetIsDoorActionPossible"||n=="DoDoorAction"){
+        auto e=who(0);
+        if(!e||e->kind!=ObjectKind::Door)return answer(0);
+        bool possible=num(1)==0?!e->locked&&!e->open:num(1)==1?e->locked:num(1)==2?!e->plot:num(1)==3||num(1)==4;
+        if(n=="GetIsDoorActionPossible")return answer(possible);
+        if(num(1)==0)open_object(e->id);
+        if(num(1)==1)unlock(e->id);
+        if(num(1)==2&&possible)attack(c.self,e->id);
+        if(num(1)==4)run(e->on_click,e->id,{c.self});
+        return done;
+    }
     if(n=="GetIsOpen")return answer(who(0)&&who(0)->open);
     if(n=="GetLocked")return answer(who(0)&&who(0)->locked);
     if(n=="SetLocked"){if(auto e=who(0))e->locked=num(1)!=0;return done;}
     if(n=="SetPlotFlag"){if(auto e=who(0))e->plot=num(1)!=0;return done;}
     if(n=="GetPlotFlag")return answer(who(0)&&who(0)->plot);
     if(n=="SetMinOneHP"){if(auto e=who(0))e->min_one_hp=num(1)!=0;return done;}
+    if(n=="SetMaxHitPoints"){if(auto e=who(0)){e->max_hp=std::max(1,num(1));e->hp=std::min(e->max_hp,e->hp);}return done;}
+    if(n=="GetMinOneHP")return answer(who(0)&&who(0)->min_one_hp);
     if(n=="GetCurrentHitPoints")return answer(who(0)?who(0)->hp:0);
     if(n=="GetMaxHitPoints")return answer(who(0)?std::max(1,who(0)->max_hp):0);
     if(n=="GetIsDead")return answer(!who(0)||who(0)->dying);
     if(n=="GetIsInCombat")return answer(who(0)&&who(0)->target);
-    if(n=="GetIsEnemy"||n=="GetIsFriend"){
-        return answer(n=="GetIsEnemy"?enemy(who(0),who(1)):who(0)&&who(1)&&!enemy(who(0),who(1))&&who(0)->faction!=5);
+    if(n=="GetReputation"||n=="GetFactionAverageReputation")return answer(reputation(who(0),who(1)));
+    if(n=="GetIsEnemy"||n=="GetIsFriend"||n=="GetIsNeutral"){
+        int attitude=relation(reputation(who(1),who(0)));
+        return answer(attitude==(n=="GetIsEnemy"?1:n=="GetIsFriend"?0:2));
     }
-    if(n=="GetObjectSeen"||n=="GetObjectHeard")return answer(who(0)&&who(0)->active&&!who(0)->dying);
+    if(n=="AdjustReputation"){
+        auto target=who(0),source=who(1);
+        if(target&&source) {
+            int score=std::clamp(reputation(source,target)+std::clamp(num(2),-100,100),0,100);
+            target->reputation[source->faction]=score;
+            if(score>10)for(auto& [id,e]:entities)if(e.faction==source->faction&&e.target==target->id)e.target=0;
+        }
+        return done;
+    }
+    if(n=="GetObjectSeen"||n=="GetObjectHeard")
+        return answer((perception(who(1),who(0))&(n=="GetObjectSeen"?1:2))!=0);
+    if(n=="GetLastPerceived")return V::obj(context.who);
+    if(n=="GetLastPerceptionSeen")return answer((context.number&1)!=0);
+    if(n=="GetLastPerceptionHeard")return answer((context.number&2)!=0);
+    if(n=="GetLastPerceptionVanished")return answer((context.number&4)!=0);
+    if(n=="GetLastPerceptionInaudible")return answer((context.number&8)!=0);
+    if(n=="GetIsDebilitated")return answer(magic.stats(obj(0)).disabled);
+    if(n=="GetCreatureMovmentType")return answer(who(0)?who(0)->walk_rate:1);
     if(n=="GetLastKiller")return V::obj(self->killed_by);
-    if(n=="GetAttackTarget"||n=="GetAttemptedAttackTarget")return V::obj(self->target);
-    if(n=="GetLastAttacker"||n=="GetLastHostileActor"||n=="GetLastHostileTarget")return V::obj(self->last_enemy);
-    if(n=="GetStandardFaction")return answer(who(0)?who(0)->faction:5);
-    if(n=="ChangeToStandardFaction"){if(auto e=who(0))e->faction=num(1);return done;}
+    if(n=="GetLastDamager")return V::obj(self->last_damager);
+    if(n=="GetTotalDamageDealt")return answer(self->last_damage);
+    if(n=="GetLastPlayerDied")return V::obj(get(player)&&get(player)->dying?player:0);
+    if(n=="GetLastAttackAction")return answer(who(0)?who(0)->last_attack_action:0);
+    if(n=="GetLastAttackResult")return answer(who(0)?who(0)->last_attack_result:0);
+    if(n=="GetAttackTarget")return V::obj(who(0)?who(0)->target:0);
+    if(n=="GetAttemptedAttackTarget")return V::obj(self->target);
+    if(n=="GetLastAttacker"||n=="GetLastHostileActor"||n=="GetLastHostileTarget"){
+        auto source=who(0);
+        if(!source)return V::obj(0);
+        auto other=get(source->last_enemy);
+        if(n=="GetLastHostileActor"&&(!other||other->dying||other->kind!=ObjectKind::Creature))return V::obj(0);
+        return V::obj(other?other->id:0);
+    }
+    if(n=="GetStandardFaction")return answer(who(0)?who(0)->faction:-1);
+    if(n=="SurrenderToEnemies"||n=="SurrenderRetainBuffs"){
+        surrender(c.self,n=="SurrenderRetainBuffs");return done;
+    }
+    if(n=="ChangeToStandardFaction"||n=="ChangeFactionByFaction"||n=="SurrenderByFaction") {
+        auto change=[&](Entity& e) {
+            e.faction=num(1);
+            if(n=="SurrenderByFaction"){queues[e.id].clear();e.target=0;}
+            if(auto t=get(e.target)){
+                auto target=e.target;e.target=0;
+                if(relation(reputation(&e,t))==1)e.target=target;
+            }
+            for(auto& [id,other]:entities)if(other.target==e.id){
+                other.target=0;
+                if(relation(reputation(&other,&e))==1)other.target=e.id;
+            }
+        };
+        if(n=="ChangeToStandardFaction"){if(auto e=who(0))change(*e);}
+        else for(auto& [id,e]:entities)
+            if(!e.removed&&e.active&&e.kind==ObjectKind::Creature&&e.faction==num(0))change(e);
+        return done;
+    }
     if(n=="CancelCombat"){if(auto e=who(0))e->target=0;return done;}
     if(n=="SetPartyAIStyle"){party_ai=num(0);return done;}
     if(n=="SetNPCAIStyle"){if(auto e=who(0))e->ai=num(1);return done;}
@@ -327,8 +718,14 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
                     if(t==0 && e.race!=v)matched=false;
                     if(t==1 && ((v!=0)!=(id==player)))matched=false;
                     if(t==2 && std::none_of(e.classes.begin(),e.classes.end(),[&](const auto& cls){return cls.id==v;}))matched=false;
-                    if(t==3 && from && (enemy(from,&e)?1:e.faction==5?2:0)!=v)matched=false;
+                    if(t==3 && relation(reputation(from?from:self,&e))!=v)matched=false;
                     if(t==4 && e.dying==(v!=0))matched=false;
+                    if(t==5||t==6){
+                        const bool active=magic.has_spell(id,v);
+                        if(active!=(t==5))matched=false;
+                    }
+                    if(t==7&&!senses(perception(from?from:self,&e),v))matched=false;
+                    if(!matched)break;
                 }
                 if(!matched)continue;
             }

@@ -192,6 +192,8 @@ template<bool reading> class Codec {
                     else field(pair);
                 }
             }
+        } else if constexpr(std::is_same_v<T,std::pair<Id,Id>>) {
+            (*this)(v.first,v.second);
         } else if constexpr(std::is_same_v<T,std::mt19937>) {
             std::string state;
             if constexpr(!reading) {
@@ -259,7 +261,7 @@ template<bool reading> class Codec {
                     v.is_static,v.computer,v.has_map_note,v.map_note_enabled,v.trap,v.trap_once,
                     v.plot,v.min_one_hp,v.active,v.party_interact,v.hp,v.max_hp,v.base_hp,v.force,v.max_force,
                     v.faction,v.gender,v.race,v.subrace,v.portrait,v.sound_set,v.alignment,v.body_variation,
-                    v.texture_variation,v.natural_ac,v.walk_rate,v.type,v.trap_type,v.disarm_dc,v.detect_dc);
+                    v.texture_variation,v.natural_ac,v.walk_rate,v.perception_range,v.type,v.trap_type,v.disarm_dc,v.detect_dc);
             (*this)(v.bearing,v.challenge,v.abilities,v.skills,v.save_bonus,v.feats,v.special_powers,
                     v.classes,v.items,v.polygon,v.spawn_points,v.choices,v.max_creatures,v.respawns,
                     v.reset_time,v.player_only,v.reset,v.sounds,v.volume,v.interval,v.interval_variation,
@@ -268,7 +270,8 @@ template<bool reading> class Codec {
             (*this)(v.id,v.owner,v.target,v.last_user,v.last_enemy,v.killed_by,v.name,v.encounter,
                     v.destroyable,v.raiseable,v.selectable_dead,v.drop,v.infinite,v.removed,v.open,
                     v.commandable,v.dying,v.spawned,v.xp,v.skill_points,v.slot,v.credits,v.ai,v.animation,v.cooldown,
-                    v.anim_time,v.equipped,v.item,v.inventory,v.flags,v.numbers);
+                    v.anim_time,v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
+                    v.last_damage,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
             check(v.classes.size()<=8 && v.resref.size()<=16 && v.inventory.size()<=65536 &&
                   (v.equipped & (v.equipped-1u))==0,"Invalid saved entity");
         } else if constexpr(std::is_same_v<T,Progression>) {
@@ -295,9 +298,11 @@ struct CampaignArchive {
         f.scripts(g.actions);
         f(g.entities,g.story,g.leader,g.now,g.rng,g.solo,g.party_ai,g.queued_movies,g.input_after,
           g.fades,g.return_string,g.return_query,g.can_return,g.listening,g.patterns,
+          g.last_pazaak,g.pazaak_deck,g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
+          g.stealth_enabled,g.planet_available,g.planet_selectable,
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,
-          g.next_heartbeat,g.began,g.magic);
+          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic);
     }
     static void validate(const Campaign& g) {
         check(g.now>=0 && g.next_id>Campaign::module_id && g.next_handle &&
@@ -335,6 +340,8 @@ struct CampaignArchive {
             verify(pair.second);
         }
         check(g.timers.size()<=8192 && g.next_heartbeat>=0,"Invalid saved timer");
+        check(g.pazaak_deck.empty() || g.pazaak_deck.size()==10,"Invalid Pazaak deck size");
+        for(int card:g.pazaak_deck)check(card>=0 && card<18,"Invalid Pazaak card");
         for(const auto& q:g.queues)check(q.second.size()<=256,"Invalid saved action queue");
     }
     static Bytes encode(const Campaign& g) {

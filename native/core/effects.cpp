@@ -248,6 +248,13 @@ struct Effects::State {
 Effects::Effects():state_(std::make_unique<State>()) {}
 Effects::~Effects()=default;
 std::size_t Effects::count(Id target) const {return state_->list(target).size();}
+bool Effects::has_spell(Id target,int spell) const {
+    for(auto id:state_->list(target)){
+        int active=state_->applied.at(id).part.spell;
+        if(active>=0 && (spell==-1||active==spell))return true;
+    }
+    return false;
+}
 void Effects::clear(Id target) {
     auto& s=*state_;
     for(auto id:s.list(target))s.applied.erase(id);
@@ -675,10 +682,11 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         auto hit=s.applied.find(obj());
         return integer(hit!=s.applied.end()?hit->second.duration:0);
     }
-    if(n=="GetHasSpellEffect" || n=="GetHasFeatEffect") {
+    if(n=="GetHasSpellEffect")return integer(has_spell(obj(1),num()));
+    if(n=="GetHasFeatEffect") {
         for(auto h:s.list(obj(1))) {
             const auto& p=s.applied.at(h).part;
-            int id=n=="GetHasSpellEffect"?p.spell:p.feat;
+            int id=p.feat;
             if(id>=0 && (id==num() || num()==-1))return integer(1);
         }
         return integer(0);
@@ -732,6 +740,15 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         if(s.immune(actor->id,save_immunity(num(2))))return integer(2);
         int d=roll(game,20);
         return integer(d==20 || (d!=1 && save+d>=num(1)));
+    }
+    if(n=="GetReflexAdjustedDamage"){
+        auto actor=game.get(obj(1));
+        int damage=std::max(0,num());
+        if(!actor)return integer(damage);
+        if(s.immune(actor->id,save_immunity(num(3))))return integer(0);
+        int d=roll(game,20);
+        int save=saving_throw(game,*actor,stats(actor->id),1);
+        return integer(d==20 || (d!=1 && save+d>=num(2)) ? damage/2 : damage);
     }
     if(n=="ResistForce") {
         auto source=game.get(obj()),target=game.get(obj(1));

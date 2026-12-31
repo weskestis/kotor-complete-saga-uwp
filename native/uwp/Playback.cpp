@@ -154,6 +154,7 @@ Playback::Playback():p(std::make_unique<Impl>()){}
 Playback::~Playback()=default;
 void Playback::stop(){p->stop();}
 void Playback::pause(bool pause){
+    if(p->paused==pause)return;
     p->paused=pause;
     if(p->engine){if(pause)p->engine->StopEngine();else p->engine->StartEngine();}
 }

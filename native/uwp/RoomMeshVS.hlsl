@@ -11,6 +11,8 @@ struct Output
 
 float3 localToWorld(float3 p)
 {
+    p.xz = p.xz * tilt.z + float2(-p.z, p.x) * tilt.w;
+    p.yz = p.yz * tilt.x + float2(-p.z, p.y) * tilt.y;
     float2 rotated = p.xy * rotation.x + float2(p.y, -p.x) * translation.w;
     return float3(rotated, p.z);
 }

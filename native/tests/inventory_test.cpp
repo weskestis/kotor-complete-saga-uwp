@@ -77,6 +77,38 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ if(std::filesystem::exists(root/"modules"/"danm13.rim")) {
+  Campaign g(db,load_module(root,"danm13",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto& pc=*g.get(Campaign::player);
+  const auto shop=g.find("dan_general");
+  auto* merchant=g.get(shop);
+  require(merchant && merchant->kind==ObjectKind::Store);
+  auto stock=g.owned(shop,"g_i_medeqpmnt01");
+  require(stock && g.get(stock)->infinite && price(*merchant,*g.get(stock),true)==40);
+  require(!trade(g,shop,stock,true));
+  pc.credits=500;
+  require(trade(g,shop,stock,true) && pc.credits==460);
+  auto pack=g.owned(pc.id,"g_i_medeqpmnt01");
+  require(pack && pack!=stock && !g.get(pack)->infinite && g.get(stock)->infinite);
+  require(item_power(*g.get(pack))==64 && !hostile_item(*g.get(pack)));
+  require(price(*merchant,*g.get(pack),false)==10);
+  g.get(pack)->item.plot=true;
+  require(!trade(g,shop,pack,false));
+  g.get(pack)->item.plot=false;
+  require(trade(g,shop,pack,false) && pc.credits==470 && g.get(pack)->owner==shop);
+  require(trade(g,shop,pack,true) && pc.credits==430 && g.get(pack)->owner==pc.id);
+  pc.hp=1;
+  require(use_item(g,pc.id,pack) && !g.get(pack));
+  for(int i=0;i<10 && pc.hp==1;++i)g.tick(.1f);
+  require(pc.hp>1 && pc.hp<=pc.max_hp && g.faults.empty());
+  auto shield=g.add_item(pc.id,"g_i_frarmbnds01");
+  require(shield && !use_item(g,pc.id,shield));
+  g.equip(pc.id,shield,g.gear.slot(pc,*g.get(shield)));
+  require(g.get(shield)->equipped && use_item(g,pc.id,shield) && g.get(shield)->item.charges==4);
+  auto grenade=g.add_item(pc.id,"g_w_fraggren01",2);
+  require(grenade && hostile_item(*g.get(grenade)) && !use_item(g,pc.id,grenade));
+  require(trade(g,shop,grenade,false) && pc.credits==455 && g.get(grenade)->item.stack==1);
+ }
  for(auto& f:std::filesystem::directory_iterator(root/"modules")) {
   auto name=f.path().stem().string(), ext=f.path().extension().string();
   if ((ext!=".rim" && ext!=".RIM") ||

@@ -131,7 +131,7 @@ void grant_class_feats(const Resources& db,Entity& actor) {
 
 bool InventoryRules::allowed(const Entity& owner,const Entity& item) const {
     if(owner.kind!=ObjectKind::Creature || item.kind!=ObjectKind::Item ||
-       owner.removed || item.removed || item.item.stack<=0)return false;
+       owner.removed || item.non_equippable || item.removed || item.item.stack<=0)return false;
     const auto& b=base(item.item.base_item);
     if(!b.mask || (b.race==1 && owner.race==5) || (b.race==2 && owner.race!=5))return false;
     if(owner.subrace>=0 && owner.subrace<32 && (b.denied_subraces & (1u<<owner.subrace)))return false;
@@ -219,6 +219,17 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
         }
     }
     auto trained=[&](int id){return has_feat(owner.feats,id)||has_feat(s.feats,id);};
+    // Successors replace the previous tier. Keep these separate from base
+    // ranks so changing an item-granted feat never alters a creature sheet.
+    auto tier=[&](int first,int second,int third) {
+        return trained(third)?3:trained(second)?2:trained(first)?1:0;
+    };
+    for(int skill:{1,2})s.skills[skill]+=tier(7,117,118);
+    for(int skill:{3,4,7})s.skills[skill]+=tier(10,121,122);
+    for(int skill:{0,5,6})s.skills[skill]+=tier(12,119,120);
+    for(auto& save:s.saves)save+=tier(13,21,22);
+    s.armor+=2*tier(104,105,106);
+    s.armor+=2*tier(107,108,109);
     for(auto hand:{&s.main,&s.off}) {
         const auto& b=base(hand->base_item);
         if(trained(b.focus))++hand->attack;
@@ -307,6 +318,10 @@ void Campaign::transfer(Id item,Id new_owner) {
         e->removed=true;
     } else dest->inventory.push_back(item);
     ++model_revision;
+    if(began) {
+        if(auto source=get(old))run(source->on_disturbed,old,{new_owner,item,1});
+        run(dest->on_disturbed,new_owner,{old,item,0});
+    }
     if(began && !was_party && now_party)run(module.on_acquire,module_id,{old,item});
     if(began && was_party && !now_party)run(module.on_unacquire,module_id,{old,item});
 }
@@ -368,5 +383,85 @@ void Campaign::remove(Id id) {
         else remove(child);
     }
     ++model_revision;
+}
+
+int price(const Entity& store,const Entity& item,bool buying,int bonus) {
+    if(store.kind!=ObjectKind::Store || store.removed || item.kind!=ObjectKind::Item ||
+       item.removed || item.item.stack<1 || item.item.base_item==57 ||
+       !(store.buy_sell&(buying?1:2)))return -1;
+    if(!buying && (item.plot || item.item.plot || item.equipped || item.infinite || item.non_equippable))
+        return -1;
+    // UTM MarkUp/MarkDown are percentages of the final UTI Cost. AddCost
+    // is an input to the toolset price calculation already included in Cost.
+    auto factor=std::clamp<std::int64_t>(std::int64_t(buying?store.mark_up:store.mark_down)+bonus,0,10000);
+    if(item.item.cost<=0 || !factor)return -1;
+    return static_cast<int>(std::clamp<std::int64_t>(factor*item.item.cost/100,1,2147483647));
+}
+bool trade(Campaign& game,Id store_id,Id item_id,bool buying,int bonus) {
+    auto store=game.get(store_id),stock=game.get(item_id),buyer=game.get(Campaign::player);
+    if(!store || !stock || !buyer || (buying?stock->owner!=store_id:!game.party_member(stock->owner)))
+        return false;
+    const int quote=price(*store,*stock,buying,bonus);
+    if(quote<0 || (buying?buyer->credits<quote:buyer->credits>2147483647-quote))return false;
+    Id sold=item_id;
+    if(stock->infinite || stock->item.stack>1) {
+        // Copy the instance rather than the template. Items in a shop may
+        // have come from another module and retain upgrades and charges.
+        Entity one=*stock;
+        one.item.stack=1;
+        one.infinite=false;
+        const Id id=game.add(ObjectSpawn{});
+        auto created=game.get(id);
+        if(!created)return false;
+        one.id=id;
+        *created=std::move(one);
+        sold=id;
+        if(!stock->infinite)--stock->item.stack;
+    }
+    buyer->credits+=buying?-quote:quote;
+    game.transfer(sold,buying?Campaign::player:store_id);
+    return true;
+}
+
+namespace {
+const ItemProperty* cast_property(const Entity& e) {
+    if(e.removed || e.kind!=ObjectKind::Item || e.item.stack<=0)return nullptr;
+    for(const auto& p:e.item.properties) {
+        if(p.property!=10 || !applies(e.item,p) || p.subtype<0)continue;
+        // K1 UTI cost table 3. 1 = single use, 6 = one charge, 13 = unlimited.
+        if(p.table==3 && (p.value==1 || (p.value==6 && e.item.charges>0) || p.value==13))return &p;
+    }
+    return nullptr;
+}
+}
+int item_power(const Entity& item) {
+    auto p=cast_property(item);
+    return p?p->subtype:-1;
+}
+bool hostile_item(const Entity& item) {
+    const int spell=item_power(item);
+    return (spell>=87 && spell<=95) || (spell>=116 && spell<=125);
+}
+bool use_item(Campaign& game,Id user_id,Id item_id,Id target_id) {
+    auto user=game.get(user_id),item=game.get(item_id);
+    if(!user || !item || user->kind!=ObjectKind::Creature || user->dying ||
+       game.magic.stats(user_id).disabled)return false;
+    auto property=cast_property(*item);
+    if(!property)return false;
+    const int kind=property->value,spell=property->subtype;
+    if(kind==1) {
+        if(item->owner!=user_id && !(game.party_member(item->owner) && game.party_member(user_id)))return false;
+    } else if(!item->equipped || item->owner!=user_id)return false;
+    if(!target_id)target_id=user_id;
+    auto target=game.get(target_id);
+    if(!target || target->dying || (hostile_item(*item) && target_id==user_id))return false;
+    if((spell==84 || spell==127 || spell==128) && target->race!=5)return false;
+    if(spell>=64 && spell<=67 && target->race==5)return false;
+    if(!game.magic.cast(game,user_id,target_id,spell,true,0,0,item_id))return false;
+    item=game.get(item_id);
+    if(!item || item->infinite || kind==13)return true;
+    if(kind==6 && --item->item.charges>0)return true;
+    if(--item->item.stack<=0)game.remove(item_id);
+    return true;
 }
 } // namespace k1

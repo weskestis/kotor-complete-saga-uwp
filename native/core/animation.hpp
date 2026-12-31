@@ -19,23 +19,33 @@ struct Bone {
     }
 };
 
-struct Playback {
+struct MotionState {
     std::string clip,previous;
     float started=0,last=0,previousTime=0;
     bool loop=true,previousLoop=true;
+    bool external=false,transitioning=false;
     std::vector<Bone> absolute;
 };
 
 // Immutable parsed motions and bind weights can be shared between every
-// occurrence of the same model. Each actor owns a separate Playback cursor.
+// occurrence of the same model. Each actor owns a separate MotionState cursor.
 class Motion {
 public:
     virtual ~Motion()=default;
     virtual std::size_t count() const noexcept=0;
     virtual const std::vector<Influence>& influences() const noexcept=0;
     virtual float duration(std::string_view clip) const=0;
-    virtual void sample(const Instance& pose,float clock,Playback& state,Bone* output) const=0;
+    virtual void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const=0;
 };
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
     const Resources& db,const ModelSpec& spec);
+
+// Cutscene MDLs contain animation and dummy nodes and need no MDX file.
+namespace motion {
+using Stunt=std::shared_ptr<const Library>;
+Stunt load_hook(const Resources& db,const std::string& model,std::string_view hookName,std::size_t& budget);
+float duration(const Stunt& model,std::string_view clip);
+bool sample_hook(const Stunt& model,std::string_view clip,float seconds,bool loop,Bone& result);
+Bone placed_camera(const std::array<float,4>& orientation,float pitch);
+}
 } // namespace k1

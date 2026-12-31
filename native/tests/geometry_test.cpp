@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../core/geometry.hpp"
 #include "../core/animation.hpp"
+#include "../core/cinematic.hpp"
+#include "../core/dialog.hpp"
+#include "../core/module.hpp"
 #include "../core/movement.hpp"
 #include "../core/resources.hpp"
 #include <algorithm>
@@ -202,6 +205,27 @@ void animation() {
     Bytes mdx(36); f32(mdx,12,1); f32(mdx,28,1);
     files.save("Override/actor.mdl",actor); files.save("Override/actor.mdx",mdx);
     files.save("Override/ancestor.mdl",library);
+    // A separate stunt & camera MDL without any MDX. Give the camera
+    // hook a nonzero parent translation and a rotated ancestor.
+    auto stunt=library;
+    stunt.resize(12+1160);
+    u32(stunt,4,1160);
+    u32(stunt,12+184,1120); u32(stunt,12+188,2);
+    u32(stunt,12+1120,1128); u32(stunt,12+1124,1136);
+    u32(stunt,meshNode+4,1);
+    std::memcpy(stunt.data()+12+1128,"Base",4);
+    std::memcpy(stunt.data()+12+1136,"CameraHook",10);
+    std::memcpy(stunt.data()+clip+8,"cut001w",7);
+    files.save("Override/stunt.mdl",stunt);
+    fs::create_directory(files.root/"lips");
+    Bytes lips(218);
+    std::memcpy(lips.data(),"MOD V1.0",8);
+    u32(lips,16,1); u32(lips,24,160); u32(lips,28,184);
+    std::memcpy(lips.data()+160,"LINE",4); u32(lips,180,3004);
+    u32(lips,184,192); u32(lips,188,26);
+    std::memcpy(lips.data()+192,"LIP V1.0",8); f32(lips,200,1); u32(lips,204,2);
+    lips[212]=2; f32(lips,213,1); lips[217]=15;
+    files.save("lips/Scene_LOC.MOD",lips);
     const k1::Resources db(files.root);
     k1::Geometry scene;
     const k1::ModelSpec spec{"actor","","",""};
@@ -209,7 +233,7 @@ void animation() {
     check(scene.rigs.size()==2 && scene.rigs[1].first==3 && scene.rigs[0].motion==scene.rigs[1].motion);
     const auto& rig=*scene.rigs[0].motion;
     check(rig.count()==2 && rig.duration("stride")==1 && rig.influences().at(0).nodes[0]==1);
-    k1::Playback cursor;
+    k1::MotionState cursor;
     k1::Instance pose;
     pose.clip="stride"; pose.loop=false; pose.clipTime=.5f;
     std::vector<k1::Bone> palette(rig.count());
@@ -227,6 +251,47 @@ void animation() {
     rig.sample(pose,2,cursor,palette.data());
     v=palette[1].point(scene.vertices[1]);
     check(near(v.x,1) && near(v.y,3));
+
+    k1::Dialog dialog;
+    dialog.camera_model="stunt";
+    dialog.stunts={{"PLAYER","stunt"}};
+    k1::DialogNode node;
+    node.camera_angle=4; node.camera_animation=1200; node.fov=34.5f;
+    node.voice="line";
+    node.animations={{"Player",1200}};
+    k1::Cinematic movie;
+    k1::RoomCamera camera;
+    movie.prepare(db,dialog);
+    movie.begin(node,{});
+    check(movie.duration()==1 && movie.camera(.5f,camera));
+    check(near(camera.x,1) && near(camera.y,3) && near(camera.fov,34.5f));
+    pose.origin={10,11,12}; pose.yaw=1; pose.lift=2;
+    check(!movie.actor("owner",.5f,pose) && movie.actor("player",.5f,pose));
+    check(pose.clip=="cut001w" && !pose.loop && pose.stunt && pose.origin.x==0 && pose.yaw==0 && pose.lift==0);
+    check(movie.speak(.25f,pose) && pose.speech.first==2 && pose.speech.second==15 &&
+          pose.speech.blend==.25f && pose.speech.weight==1);
+    check(movie.speak(1.25f,pose) && pose.speech.weight==.5f);
+    check(!movie.speak(1.5f,pose) && pose.speech.weight==0);
+    rig.sample(pose,2,cursor,palette.data());
+    v=palette[1].point(scene.vertices[0]);
+    check(near(v.x,1) && near(v.y,3));
+    node={}; node.camera_angle=6; node.camera_id=23;
+    k1::Module area;
+    area.cameras.push_back({23,{5,10,2},{0,0,0,1},90,1.5f,55});
+    movie.begin(node,area);
+    check(!movie.actor("player",0,pose) && movie.duration()==0 && movie.camera(.1f,camera));
+    check(near(camera.z,3.5f) && near(camera.yaw,0) && near(camera.pitch,0) && near(camera.fov,55));
+    node.camera_angle=5;
+    movie.begin(node,area);
+    check(movie.camera(1,camera) && near(camera.z,3.5f));
+    node.camera_angle=6;node.camera_id=24;
+    movie.begin(node,area);
+    check(!movie.camera(.1f,camera));
+    lips[217]=16;
+    files.save("lips/Scene_LOC.MOD",lips);
+    bool badLips=false;
+    try { k1::Cinematic{}.prepare(db,dialog); } catch(const std::runtime_error&) { badLips=true; }
+    check(badLips);
     u32(library,control+10,65535); library.at(control+12)=3;
     files.save("Override/ancestor.mdl",library);
     k1::Geometry corrupt;
@@ -332,7 +397,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
         check(rig.motion && rig.motion->count()==99 && rig.motion->influences().size()==2118);
         check(std::abs(rig.motion->duration("walk")-1.06667f)<.001f &&
               std::abs(rig.motion->duration("run")-.73333f)<.001f);
-        k1::Playback state;
+        k1::MotionState state;
         std::vector<k1::Bone> rows(rig.motion->count());
         for(const auto clip:{"pause1","walk","run","b5a1","dead"}) {
             k1::Instance pose;
@@ -353,6 +418,64 @@ void test_geometry_pc(const std::filesystem::path& root) {
             }
             if(std::string(clip)=="dead") check(height>.15f && height<.45f);
             else check(height>1.5f && height<2.0f);
+        }
+        if(fs::exists(root/"modules"/"end_m01aa_s.rim") && db.has("m01aa_c01_cam",2002)) {
+            const auto area=k1::load_module(root,"end_m01aa",&db);
+            const auto dialog=k1::load_dialog(area,db,"m01aa_c01");
+            k1::Cinematic movie;
+            movie.prepare(db,dialog);
+            check(dialog.animated_cut && dialog.entries.size()==18);
+            for(std::size_t shot=0;shot<dialog.entries.size();++shot) {
+                movie.begin(dialog.entries[shot],area);
+                check(movie.duration()>3.8f && movie.duration()<5.f);
+                for(float t:{0.f,movie.duration()*.5f,movie.duration()}) {
+                    k1::Instance pose;
+                    k1::RoomCamera camera;
+                    check(movie.camera(t,camera) && movie.actor("PLAYER",t,pose));
+                    check(pose.stunt && !pose.loop && pose.clipTime==t && camera.fov==34.5f);
+                    check(std::isfinite(camera.x+camera.y+camera.z+camera.roll+camera.yaw+camera.pitch));
+                    rig.motion->sample(pose,t,state,rows.data());
+                    if(shot!=9 && shot!=13) continue;
+                    float highest=-10.f,lowest=10.f;
+                    for(std::size_t i=0;i<actor.rigs[0].motion->influences().size();++i) {
+                        const auto& link=rig.motion->influences()[i];
+                        float z=0;
+                        for(unsigned j=0;j<4;++j)
+                            z+=rows.at(link.nodes[j]).point(actor.vertices.at(rig.first+i)).z*link.weights[j];
+                        highest=std::max(highest,z); lowest=std::min(lowest,z);
+                    }
+                    if(shot==9) check(highest<-.3f && highest-lowest<.5f);
+                    if(shot==13 && t==movie.duration()) check(highest-lowest>1.7f && highest-lowest<1.9f);
+                }
+            }
+            if(fs::exists(root/"lips"/"end_m01aa_loc.mod")) {
+                k1::DialogNode line;
+                line.voice="nm01aacut101000_";
+                movie.begin(line,area);
+                k1::Instance pose;
+                pose.clip="tlknorm";pose.clipTime=.108f;
+                k1::MotionState cursor;
+                rig.motion->sample(pose,.108f,cursor,rows.data());
+                const auto silent=rows;
+                check(movie.speak(.108f,pose) && pose.speech.first==2);
+                rig.motion->sample(pose,.108f,cursor,rows.data());
+                unsigned changed=0;
+                for(std::size_t i=0;i<rows.size();++i)
+                    if(std::memcmp(&silent[i],&rows[i],sizeof(k1::Bone))) ++changed;
+                check(changed>=5 && changed<=12);
+            }
+            std::size_t budget=1024*1024;
+            auto track=k1::motion::load_hook(db,"m03mg_tr01","modelhook",budget);
+            k1::Bone sample;
+            check(k1::motion::duration(track,"track")==48 && k1::motion::sample_hook(track,"track",0,false,sample));
+            auto start=sample.point({});
+            check(std::abs(start.x-5)<.001f && std::abs(start.z-2)<.001f);
+            check(k1::collision_mesh(db,"m03mg_mgo01").size()==36);
+            k1::Geometry beast;
+            k1::append_model(beast,db,{"c_rancor","","",""},{});
+            const auto& motion=*beast.rigs.front().motion;
+            check(motion.duration("walk")==motion.duration("cwalk") && motion.duration("walk")>1 &&
+                  motion.duration("run")==motion.duration("crun") && motion.duration("die")>2);
         }
         k1::Geometry props;
         k1::append_models(props,db,{{{"dor_lhr01","","",""},{{20.f,20.12f,-1.275f},1.57079632f}},

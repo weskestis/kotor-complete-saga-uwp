@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "session.hpp"
+#include "animation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -11,7 +12,7 @@ Instance transform(const Entity& e) {
     inst.origin={e.pose.x,e.pose.y,e.pose.z};
     inst.yaw=std::atan2(e.pose.dir_x,e.pose.dir_y);inst.visible=e.active&&!e.removed;
     if(e.kind==ObjectKind::Door||e.kind==ObjectKind::Placeable) {
-        inst.yaw=e.bearing;
+        inst.yaw=-e.bearing;
         inst.clip=e.kind==ObjectKind::Door?(e.open?"opened1":"closed"):(e.open?"open":"close");
         inst.loop=false;
     }
@@ -125,7 +126,10 @@ void Session::pose(float dt) {
         } else if(door||prop) {
             const std::string opening=door?"opening1":"close2open",closing=door?"closing1":"open2close";
             auto changing=e->open?opening:closing;
-            if((instance.clip!=next.clip && instance.clip!=changing)||(instance.clip==changing&&instance.clipTime<1))
+            auto rig=geometry.rigs.at(j).motion;
+            float duration=rig?rig->duration(changing):0;
+            if(duration<=0)duration=1;
+            if((instance.clip!=next.clip && instance.clip!=changing)||(instance.clip==changing&&instance.clipTime<duration))
                 next.clip=changing;
         }
         next.clipTime=instance.clip==next.clip?std::max(0.f,instance.clipTime)+dt:0;

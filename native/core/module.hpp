@@ -62,6 +62,7 @@ struct ObjectSpawn {
         body_variation = 0, texture_variation = 0, natural_ac = 0, walk_rate = 0,
         type = 0, trap_type = 0, disarm_dc = 0, detect_dc = 0;
     float bearing = 0, challenge = 0;
+    int perception_range = 11;
     std::array<int,6> abilities{};
     std::array<int,8> skills{};
     std::array<int,3> save_bonus{};

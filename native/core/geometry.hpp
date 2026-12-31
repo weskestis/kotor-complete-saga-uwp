@@ -12,10 +12,15 @@ namespace k1 {
 class Resources;
 class Motion;
 struct AnimationCache;
+namespace motion { struct Library; }
 struct Position { float x = 0, y = 0, z = 0; };
 struct Surface {
     Position normal{};
     float u=0, v=0, lightU=0, lightV=0;
+};
+struct SpeechPose {
+    std::uint8_t first=0,second=0;
+    float blend=0,weight=0;
 };
 struct Instance {
     Position origin{};
@@ -25,6 +30,9 @@ struct Instance {
     std::string clip{}; // Empty selects the model's idle animation.
     float clipTime=-1; // Seconds. A negative value follows the render clock.
     bool loop=true;
+    std::shared_ptr<const motion::Library> stunt{}; // Optional external DLG motion source.
+    SpeechPose speech{};
+    float pitch=0,roll=0; // Local roll, then pitch (+Y toward +Z), then yaw.
 };
 struct ModelSpec {
     std::string body, skin, head, face;
@@ -57,6 +65,9 @@ struct Geometry {
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
+// Model-local triangles of a hidden collision proxy, before placement.
+std::vector<Position> collision_mesh(const Resources& db,const std::string& model,
+                                     const std::string& label="hitbump");
 void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance);
 void append_models(Geometry& scene,const Resources& db,
                    const std::vector<std::pair<ModelSpec, Instance>>& models);

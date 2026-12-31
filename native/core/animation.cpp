@@ -128,10 +128,18 @@ struct Clip {
     float seconds=0,transitionTime=0;
     std::unordered_map<U,Track> tracks;
 };
+struct Joint {
+    U number=0,parentNumber=0;
+    Size parent=absent;
+    Pose rest;
+    Bone inverse;
+    bool enabled=false;
+};
 struct Library {
     std::map<std::string,Clip,std::less<>> clips;
     std::shared_ptr<const Library> parent;
     float scale=1;
+    std::vector<Joint> hookPath;
 };
 
 template<class F> void tree(Reader r,Size root,F visit) {
@@ -233,10 +241,33 @@ Choice find(const Library* lib,std::string_view name) {
     }
     return {};
 }
+Choice resolve(const Library* lib,std::string_view name) {
+    auto c=find(lib,name);
+    if(c.clip || name.empty()) return c;
+    // A non-humanoid can use its own creature set, or a mixture of
+    // creature and humanoid actions inherited from different ancestors.
+    static constexpr std::pair<std::string_view,std::string_view> variants[]={
+        {"walk","cwalk"},{"run","crun"},{"run","cwalk"},{"run","walk"},
+        {"walkinj","cwalkinj"},{"runinj","crun"},{"pause1","cpause1"},{"pause2","cpause2"},
+        {"die","cdie"},{"die","dead"},{"dead","cdead"},{"dead","cdie"},
+        {"tlkplead","tlknorm"},{"tlkforce","tlknorm"},{"tlksad","tlknorm"},
+        {"tlklaugh","tlknorm"},{"talkinj","tlknorm"},{"listeninj","listen"},
+        {"victory","cvictory"},{"taunt","ctaunt"},{"damage","cdamages"},{"spasm","cspasm"},
+        {"g1r1","creadyr"},{"g1a1","g0a1"},{"g1a1","b0a1"},{"g1a1","m0a1"},
+        {"c2a1","m0a1"},{"c2a1","g0a1"},{"b5a1","b0a1"},{"b6a1","b0a1"},
+        {"close","closed"},{"open","opened1"},{"close2open","opening1"},{"open2close","closing1"}
+    };
+    for(const auto& variant:variants) {
+        if(name!=variant.first) continue;
+        c=find(lib,variant.second);
+        if(c.clip) break;
+    }
+    return c;
+}
 Choice select(const Library* lib,std::string_view name,bool weapon,float time,bool loop) {
-    Choice chosen=weapon ? find(lib,"powered") : find(lib,name);
+    Choice chosen=weapon ? find(lib,"powered") : resolve(lib,name);
     if(!chosen.clip && !weapon) {
-        for(const char* fallback:{"pause1","default","closed","pause","idle"}) {
+        for(const char* fallback:{"pause1","cpause1","default","closed","pause","idle","creadyr"}) {
             chosen=find(lib,fallback);
             if(chosen.clip) break;
         }
@@ -256,13 +287,6 @@ template<class T,class F> void sampleTrack(const std::vector<T>& keys,float time
         interpolate(a,*it,duration>0 ? (time-a.time)/duration : 0.f);
     }
 }
-struct Joint {
-    U number=0,parentNumber=0;
-    Size parent=absent;
-    Pose rest;
-    Bone inverse;
-    bool enabled=false;
-};
 Pose evaluate(const Joint& joint,const Choice& chosen) {
     Pose result=joint.rest;
     if(!chosen.clip || !joint.enabled) return result;
@@ -298,12 +322,14 @@ struct Program final:Motion {
     Size count() const noexcept override {return joints.size();}
     const std::vector<Influence>& influences() const noexcept override {return bindings;}
     float duration(std::string_view clip) const override {
-        const auto c=find(parts.front().lib.get(),clip);
+        const auto c=resolve(parts.front().lib.get(),clip);
         return c.clip ? c.clip->seconds : -1.f;
     }
-    void sample(const Instance& pose,float clock,Playback& state,Bone* output) const override {
+    void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const override {
         const auto& name=pose.clip;
-        if(state.clip!=name || state.absolute.empty()) {
+        if(state.clip!=name || state.absolute.empty() || bool(pose.stunt)!=state.external) {
+            state.transitioning=!state.absolute.empty() && !state.external && !pose.stunt;
+            state.external=bool(pose.stunt);
             state.previous=state.clip;
             state.previousTime=state.last;
             state.previousLoop=state.loop;
@@ -313,11 +339,23 @@ struct Program final:Motion {
         state.loop=pose.loop;
         state.last=pose.clipTime>=0 ? pose.clipTime : std::max(0.f,clock-state.started);
         const auto age=std::max(0.f,clock-state.started);
-        const bool transition=!state.absolute.empty() && age<.25f;
+        const bool transition=state.transitioning && age<.25f;
         state.absolute.resize(joints.size());
         for(const auto& part:parts) {
-            auto lib=part.lib.get();
+            const auto lib=pose.stunt && !part.weapon ? pose.stunt.get() : part.lib.get();
             const auto next=select(lib,name,part.weapon,state.last,pose.loop);
+            // The speech table is local to the live face, including when
+            // another skeleton is driving a cutscene. Each LIP shape spans
+            // one sixteenth of the talk clip.
+            const auto& speech=pose.speech;
+            Choice first,second;
+            if(speech.weight>0 && !part.weapon) {
+                first=second=find(part.lib.get(),"talk");
+                if(first.clip) {
+                    first.seconds=(1+speech.first)*(first.clip->seconds/16.f);
+                    second.seconds=(1+speech.second)*(first.clip->seconds/16.f);
+                }
+            }
             const float fade=next.clip ? next.clip->transitionTime : 0.f;
             Choice previous;
             if(transition && fade>age)
@@ -331,6 +369,16 @@ struct Program final:Motion {
                     current.translation=mix(old.translation,current.translation,share);
                     current.rotation=slerp(old.rotation,current.rotation,share);
                     current.scale=old.scale+(current.scale-old.scale)*share;
+                }
+                if(first.clip && joint.enabled) {
+                    const auto it=first.clip->tracks.find(joint.number);
+                    if(it!=first.clip->tracks.end() && it->second.parent==joint.parentNumber) {
+                        const auto a=evaluate(joint,first),b=evaluate(joint,second);
+                        if(!it->second.moves.empty()) current.translation=mix(current.translation,
+                            mix(a.translation,b.translation,speech.blend),speech.weight);
+                        if(!it->second.turns.empty()) current.rotation=slerp(current.rotation,
+                            slerp(a.rotation,b.rotation,speech.blend),speech.weight);
+                    }
                 }
                 const Bone local=matrix(current);
                 state.absolute[i]=joint.parent==absent ? local : compose(state.absolute[joint.parent],local);
@@ -420,6 +468,59 @@ void weights(Program& program,Reader mdl,Reader mdx,Size node,Size index,Size fi
 }
 
 struct Hooks {Size head=absent,right=absent,left=absent;};
+Pose bindPose(Reader mdl,Size node) {
+    return {mdl.vec(node+16),unit({mdl.f(node+28),mdl.f(node+32),mdl.f(node+36),mdl.f(node+40)})};
+}
+
+Stunt load_hook(const Resources& db,const std::string& model,std::string_view hookName,Size& budget) {
+    if(model.empty() || !db.has(model,2002)) return {};
+    auto bytes=db.read(model,2002);
+    need(bytes.size()<=budget,"Excessive cutscene motion data");
+    budget-=bytes.size();
+    const Reader mdl{bytes,12};
+    auto lib=std::make_shared<Library>();
+    clips(mdl,*lib);
+    if(hookName.empty()) return lib;
+    const Size labels=mdl.d(184),count=mdl.d(188);
+    if(!count) return {};
+    mdl.range(labels,count,4);
+    std::vector<Joint> nodes;
+    Size hook=absent;
+    tree(mdl,mdl.d(40),[&](Size node,Size parent) {
+        Joint j;
+        j.number=mdl.word(node+2);
+        j.parent=parent;
+        j.parentNumber=parent==absent ? 0 : nodes[parent].number;
+        j.enabled=true;
+        j.rest=bindPose(mdl,node);
+        const auto label=mdl.word(node+4);
+        if(label<count && mdl.name(mdl.d(labels+4*label))==hookName) hook=nodes.size();
+        nodes.push_back(j);
+        return nodes.size()-1;
+    });
+    if(hook==absent) return {};
+    // Geometry and effect nodes may share the model. Evaluate only the
+    // parent chain leading to the requested camera or model attachment.
+    for(;hook!=absent;hook=nodes[hook].parent) lib->hookPath.push_back(nodes[hook]);
+    std::reverse(lib->hookPath.begin(),lib->hookPath.end());
+    return lib;
+}
+float duration(const Stunt& model,std::string_view clip) {
+    auto c=find(model.get(),clip);
+    return c.clip ? c.clip->seconds : -1.f;
+}
+bool sample_hook(const Stunt& model,std::string_view clip,float seconds,bool loop,Bone& result) {
+    if(!model || model->hookPath.empty() || (!clip.empty() && duration(model,clip)<0)) return false;
+    const auto chosen=clip.empty() ? Choice{} : select(model.get(),clip,false,std::max(0.f,seconds),loop);
+    result=Bone{};
+    for(const auto& j:model->hookPath) result=compose(result,matrix(evaluate(j,chosen)));
+    return true;
+}
+Bone placed_camera(const std::array<float,4>& orientation,float pitch) {
+    const auto [x,y,z,w]=orientation;
+    const Pose aroundZ{{},unit({w,x,y,z})},aroundX{{},{std::cos(pitch*.5f),std::sin(pitch*.5f),0,0}};
+    return compose(matrix(aroundZ),matrix(aroundX));
+}
 void part(AnimationCache& cache,Program& p,const Resources& db,const std::string& name,
           std::vector<Bone>& bind,Size attachment,Hooks* hooks,bool weapon=false) {
     const auto mdlBytes=db.read(name,2002), mdxBytes=db.read(name,3008);
@@ -438,8 +539,7 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
         j.parent=localParent==absent ? attachment : localParent;
         j.parentNumber=localParent==absent ? 0 : p.joints[j.parent].number;
         j.enabled=node==animRoot || (localParent!=absent && p.joints[localParent].enabled);
-        j.rest.translation=mdl.vec(node+16);
-        j.rest.rotation=unit({mdl.f(node+28),mdl.f(node+32),mdl.f(node+36),mdl.f(node+40)});
+        j.rest=bindPose(mdl,node);
         auto transform=matrix(j.rest);
         if(j.parent!=absent) transform=compose(bind[j.parent],transform);
         bind.push_back(transform);

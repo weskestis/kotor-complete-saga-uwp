@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PC DLG clip ordinals and camera conventions cross-checked with reone's
+// animationutil and game cameras (GPL-3.0-or-later).
+#include "cinematic.hpp"
+#include "animation.hpp"
+#include "archive.hpp"
+#include "dialog.hpp"
+#include "module.hpp"
+#include "resources.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <utility>
+
+namespace k1 {
+namespace {
+constexpr float radians=.01745329251994329577f;
+std::string lowered(std::string s) {
+    for(char& c:s) if(c>='A' && c<='Z') c=char(c+'a'-'A');
+    return s;
+}
+
+// The four ordinal ranges distinguish local/world placement and whether
+// playback wraps. The on-disk clip numbers start at one in each range.
+std::string cut(int id) {
+    if(id<1000 || id>=1800) return {};
+    const int number=(id-1000)%200+1;
+    if(number>128) return {};
+    std::string result="cut000";
+    result[3]=char('0'+number/100);
+    result[4]=char('0'+number/10%10);
+    result[5]=char('0'+number%10);
+    if((id/200)%2==0) result+='w';
+    if(id>=1400) result+='l';
+    return result;
+}
+
+// The semantic DLG rows have user-facing labels. The separate animation
+// table supplies actual model names, including mods' replacements.
+int animationRow(int id) {
+    static constexpr std::pair<int,int> rows[]={
+        {6,81},{28,33},{29,31},{30,18},{33,24},{34,16},{35,19},
+        {38,25},{39,27},{40,26},{41,29},{42,28},{44,17},{55,12},
+        {58,15},{70,37},{120,32},{121,44},{124,74},{125,43},
+        {126,68},{127,38},{137,76},{139,79},{148,92},{149,6},
+        {150,72},{154,370},{155,371},{163,384},{164,385}
+    };
+    if(id<10000) return id;
+    for(const auto& row:rows) if(row.first==id-10000) return row.second;
+    return -1;
+}
+
+void angle(RoomCamera& out,const Bone& m) {
+    // Authored camera coordinates put +X right, +Y up, -Z ahead.
+    const float x=-m.m[0][2],y=-m.m[1][2],z=-m.m[2][2];
+    const float flat=std::hypot(x,y);
+    out.pitch=std::atan2(z,flat);
+    out.yaw=flat>1.e-6f ? std::atan2(x,y) : std::atan2(-m.m[1][0],m.m[0][0]);
+    const float c=std::cos(out.yaw),s=std::sin(out.yaw);
+    const float right=m.m[0][0]*c-m.m[1][0]*s;
+    const float up=m.m[2][0]*std::cos(out.pitch)-(m.m[0][0]*s+m.m[1][0]*c)*std::sin(out.pitch);
+    out.roll=std::atan2(up,right);
+}
+} // namespace
+
+struct Cinematic::Lips {
+    struct Key { float time; std::uint8_t shape; };
+    struct Line { float length=0; std::vector<Key> keys; };
+    std::filesystem::path root;
+    std::map<std::string,Line> lines;
+
+    static float seconds(archive::View bytes,std::size_t offset) {
+        const auto bits=archive::u32(bytes,offset);
+        float result=0;
+        std::memcpy(&result,&bits,sizeof(result));
+        archive::ensure(std::isfinite(result) && result>=0 && result<=3600,"Invalid LIP time");
+        return result;
+    }
+
+    // Every localized MOD contains an ERF key table. Multiple modules can
+    // share the same alien line, so store each spoken resource only once.
+    void index(archive::View b,std::size_t& remaining) {
+        using namespace archive;
+        ensure(sub(b,0,8)=="MOD V1.0","Invalid speech archive");
+        const std::size_t count=u32(b,16);
+        ensure(count<=65536,"Oversized speech archive");
+        const auto keys=sub(b,u32(b,24),24*count);
+        const auto records=sub(b,u32(b,28),8*count);
+        for(std::size_t i=0;i<count;++i) {
+            if((u32(keys,24*i+20)&65535u)!=3004) continue;
+            const auto name=lower(field16(keys,24*i));
+            if(name.empty() || lines.count(name)) continue;
+            const std::size_t id=u32(keys,24*i+16);
+            ensure(id<count && lines.size()<65536,"Invalid LIP resource index");
+            auto bytes=sub(b,u32(records,8*id),u32(records,8*id+4));
+            ensure(sub(bytes,0,8)=="LIP V1.0","Invalid speech animation");
+            const std::size_t n=u32(bytes,12);
+            ensure(n<=65536 && n<=remaining && n<=(bytes.size()-16)/5,"Invalid LIP key count");
+            remaining-=n;
+            if(!n) continue;
+            auto& line=lines[name];
+            line.length=seconds(bytes,8);
+            line.keys.reserve(n);
+            float last=0;
+            for(std::size_t j=0;j<n;++j) {
+                auto t=seconds(bytes,16+5*j);
+                auto shape=static_cast<std::uint8_t>(bytes[20+5*j]);
+                ensure(shape<16 && t>=last && t<=line.length+.001f,"Invalid LIP key");
+                line.keys.push_back({t,shape});
+                last=t;
+            }
+        }
+    }
+    explicit Lips(const std::filesystem::path& base):root(base) {
+        namespace fs=std::filesystem;
+        std::size_t budget=64*1024*1024,remaining=2000000;
+        for(const auto& dir:fs::directory_iterator(root)) {
+            if(!fs::is_directory(dir.symlink_status()) || lowered(dir.path().filename().string())!="lips") continue;
+            for(const auto& entry:fs::directory_iterator(dir)) {
+                if(!fs::is_regular_file(entry.symlink_status()) || lowered(entry.path().extension().string())!=".mod") continue;
+                std::ifstream in(entry.path(),std::ios::binary|std::ios::ate);
+                const std::streamoff len=in.tellg();
+                archive::ensure(len>=160 && len<=static_cast<std::streamoff>(budget),"Invalid speech file size");
+                std::string bytes(static_cast<std::size_t>(len),'\0');
+                budget-=bytes.size();
+                in.seekg(0);
+                archive::ensure(bool(in.read(bytes.data(),len)),"Cannot read speech index");
+                index(bytes,remaining);
+            }
+        }
+    }
+};
+
+void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
+    Cinematic next;
+    if(lips_ && lips_->root==db.root()) next.lips_=lips_;
+    else next.lips_=std::make_shared<Lips>(db.root());
+    std::size_t budget=128*1024*1024;
+    next.track_=motion::load_hook(db,dialog.camera_model,"camerahook",budget);
+    std::map<std::string,Stunt> loaded;
+    for(const auto& pair:dialog.stunts) {
+        const auto name=lowered(pair.second);
+        auto entry=loaded.emplace(name,Stunt{});
+        if(entry.second) entry.first->second=motion::load_hook(db,name,{},budget);
+        next.models_[lowered(pair.first)]=entry.first->second;
+    }
+    if(db.has("animations",2017)) {
+        const auto table=db.table("animations");
+        const auto add=[&](int id) {
+            const int row=animationRow(id);
+            if(row<0 || std::size_t(row)>=table.rows()) return;
+            const std::string name=lowered(table.get(row,"name"));
+            if(name.empty() || name=="****") return;
+            next.actions_.emplace(id,Cue{name,table.integer(row,"looping",0)!=0});
+        };
+        for(int id=0;id<1000 && std::size_t(id)<table.rows();++id) add(id);
+        for(int id=10000;id<10166;++id) add(id);
+    }
+    *this=std::move(next);
+}
+
+void Cinematic::begin(const DialogNode& node,const Module& area) {
+    length_=0;
+    voice_=lowered(node.sound);
+    if(voice_.empty() || !lips_ || !lips_->lines.count(voice_)) voice_=lowered(node.voice);
+    actors_.clear();
+    shot_={};
+    if(node.camera_angle!=5) placed_=false;
+    auto name=cut(node.camera_animation);
+    if(!name.empty() && track_) {
+        const auto time=motion::duration(track_,name);
+        if(time>=0) {
+            placed_=false;
+            shot_={std::move(name),node.camera_animation>=1400,true,track_};
+            if(!shot_.loop) length_=time;
+            if(node.fov>0) view_.fov=node.fov;
+        }
+    }
+    if(!shot_.model && node.camera_angle==6) {
+        for(const auto& c:area.cameras) {
+            if(c.id!=node.camera_id) continue;
+            view_={c.pose.x,c.pose.y,c.pose.z+c.height};
+            if(c.fov>0) view_.fov=c.fov;
+            angle(view_,motion::placed_camera(c.orientation,c.pitch*radians));
+            placed_=true;
+            break;
+        }
+    }
+    for(const auto& pair:node.animations) {
+        auto tag=lowered(pair.first);
+        const int id=pair.second;
+        auto clip=cut(id);
+        if(clip.empty()) {
+            if(auto action=actions_.find(id);action!=actions_.end()) actors_[tag]=action->second;
+            continue;
+        }
+        Cue cue{std::move(clip),id>=1400,(id/200)%2==0};
+        if(auto model=models_.find(tag);model!=models_.end()) {
+            const auto time=motion::duration(model->second,cue.clip);
+            if(time<0) continue;
+            cue.model=model->second;
+            if(!cue.loop && ((node.wait_flags&4) || !shot_.model)) length_=std::max(length_,time);
+        }
+        actors_[tag]=std::move(cue);
+    }
+}
+
+bool Cinematic::camera(float elapsed,RoomCamera& out) const {
+    if(placed_) { out=view_;return true; }
+    Bone sampled;
+    if(!motion::sample_hook(shot_.model,shot_.clip,elapsed,shot_.loop,sampled)) return false;
+    out=view_;
+    out.x=sampled.m[0][3];out.y=sampled.m[1][3];out.z=sampled.m[2][3];
+    angle(out,sampled);
+    return true;
+}
+
+bool Cinematic::actor(std::string participant,float elapsed,Instance& out) const {
+    auto found=actors_.find(lowered(std::move(participant)));
+    if(found==actors_.end()) return false;
+    const auto& cue=found->second;
+    out.clip=cue.clip;
+    out.clipTime=std::max(0.f,elapsed);
+    out.loop=cue.loop;
+    out.stunt=cue.model;
+    if(cue.world) {
+        out.origin={};
+        out.yaw=out.pitch=out.roll=0;
+        out.lift=0;
+    }
+    return true;
+}
+bool Cinematic::speak(float elapsed,Instance& speaker) const {
+    speaker.speech={};
+    if(!lips_ || voice_.empty()) return false;
+    const auto line=lips_->lines.find(voice_);
+    if(line==lips_->lines.end()) return false;
+    const auto& frames=line->second.keys;
+    const float t=std::max(0.f,elapsed);
+    const float fade=std::max(0.f,t-line->second.length);
+    if(fade>=.5f) return false;
+    const auto after=std::upper_bound(frames.begin(),frames.end(),t,[](float time,const Lips::Key& v){
+        return time<v.time;
+    });
+    const auto& a=after==frames.begin()?frames.front():*(after-1);
+    const auto& b=after==frames.end()?frames.back():*after;
+    const float share=b.time>a.time ? (t-a.time)/(b.time-a.time) : 0;
+    speaker.speech={a.shape,b.shape,share,1.f-2*fade};
+    return true;
+}
+} // namespace k1

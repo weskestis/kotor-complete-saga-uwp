@@ -47,4 +47,11 @@ private:
     TwoDA damage, monster, bonus, melee, penalty, small_penalty;
 };
 void grant_class_feats(const Resources& db,Entity& actor);
+// The buyer is the player when buying is true. Prices are per unit. A
+// negative quote marks an unavailable transaction (quest items etc.).
+int price(const Entity& store,const Entity& item,bool buying,int bonus=0);
+bool trade(Campaign&,std::uint32_t store,std::uint32_t item,bool buying,int bonus=0);
+int item_power(const Entity& item);
+bool hostile_item(const Entity& item);
+bool use_item(Campaign&,std::uint32_t user,std::uint32_t item,std::uint32_t target=0);
 } // namespace k1

@@ -30,7 +30,7 @@ struct TestMotion final:k1::Motion {
     std::size_t count() const noexcept override {return 2;}
     const std::vector<k1::Influence>& influences() const noexcept override {return vertices;}
     float duration(std::string_view) const override {return 1;}
-    void sample(const k1::Instance&,float,k1::Playback&,k1::Bone* out) const override {
+    void sample(const k1::Instance&,float,k1::MotionState&,k1::Bone* out) const override {
         out[0].m[0][3]=-1.f;
         out[1].m[0][3]=-3.8f;
     }

@@ -13,4 +13,5 @@ cbuffer Material : register(b1)
     float4 rotation;    // cos(yaw), texture slice, movable, palette offset + 1
     float4 tint;        // RGB and mode. Negative W selects geometry inspection.
     float4 features;    // base texture, baked light, cube reflection, clamp UV
+    float4 tilt;        // cos(pitch), sin(pitch), cos(roll), sin(roll)
 };
