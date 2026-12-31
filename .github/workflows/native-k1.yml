@@ -35,6 +35,38 @@ jobs:
           if (!$vs) { throw "Visual Studio 2022 C++ x64 tools are missing." }
           & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
           ./native/test_windows.ps1
+      - name: Restore native media libraries
+        id: media
+        uses: actions/cache/restore@v4
+        with:
+          key: k1-av-x64-v1-${{ hashFiles('native/uwp/build-media.sh') }}
+          path: native/deps/media
+      - name: Get pinned FFmpeg source
+        if: steps.media.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: 9abe92e3af7fa7becc8f7f742b1457b4c28220a6
+          path: native/deps/FFmpeg
+          persist-credentials: false
+      - name: Compile the offline media decoders for AppContainer
+        if: steps.media.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $where = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $where -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $env:MSYSTEM = 'MSYS'
+          $env:CHERE_INVOKING = '1'
+          $env:MSYS2_PATH_TYPE = 'inherit'
+          & C:\msys64\usr\bin\bash.exe -lc 'bash native/uwp/build-media.sh'
+          if ($LASTEXITCODE) { throw 'Native media compilation failed' }
+      - name: Cache x64 decode libraries and headers
+        if: steps.media.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.media.outputs.cache-primary-key }}
+          path: native/deps/media
       - name: Build and validate the x64 AppContainer package
         shell: pwsh
         run: ./native/uwp/build.ps1

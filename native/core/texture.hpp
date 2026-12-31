@@ -38,6 +38,7 @@ class TextureSource {
 public:
     explicit TextureSource(const Resources& db, bool gui=false);
     Texture find(std::string ref);
+    bool has(std::string ref) const;
     std::size_t size() const noexcept { return index_.size(); }
 private:
     struct Entry { std::uint32_t offset, size; bool tpc; };

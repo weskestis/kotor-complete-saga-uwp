@@ -62,6 +62,7 @@ int wmain(int argc, wchar_t** argv) try {
     };
     view.load(device.Get(), argv[1], mesh);
     const auto first = frame();
+    std::printf("Depth probe %08x %08x %08x\n",first[80*240+60],first[80*240+180],first.front());
     need(first[80*240+60] != first[80*240+180], "Flat room output");
     auto behind = frame({0,0,0,3.14159265f,0});
     need(behind.front() != first.front() && (behind.front() >> 24) == 255 &&
@@ -96,6 +97,7 @@ int wmain(int argc, wchar_t** argv) try {
     view.load(device.Get(),argv[1],mesh);
     const auto layered=frame();
     const auto redPixel=layered[80*240+60],mixPixel=layered[80*240+180];
+    std::printf("Material probe %08x %08x\n",redPixel,mixPixel);
     need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");

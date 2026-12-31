@@ -244,6 +244,11 @@ TextureSource::TextureSource(const Resources& db,bool gui) : db_(db) {
     }
 }
 
+bool TextureSource::has(std::string ref) const {
+    ref=lower(std::move(ref));
+    return ref_ok(ref) && (index_.count(ref) || overrides_.count(ref+".tpc") ||
+                           overrides_.count(ref+".tga") || db_.has(ref,3));
+}
 Texture TextureSource::find(std::string ref) {
     ref=lower(std::move(ref));
     if(!ref_ok(ref)) return {};

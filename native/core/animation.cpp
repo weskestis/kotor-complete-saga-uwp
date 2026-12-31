@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PC Odyssey animation controls and model-local skinning. File-layout
+// cross-checks: reone MdlMdxReader and ClipPlayer (GPL-3.0-or-later).
+#include "animation.hpp"
+#include "resources.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <set>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+
+namespace k1 {
+namespace motion {
+using Bytes=std::vector<std::uint8_t>;
+using Size=std::size_t;
+using U=std::uint32_t;
+using V=Position;
+constexpr Size absent=~Size(0);
+void need(bool ok,const char* why) { if(!ok) throw std::runtime_error(why); }
+std::string lower(std::string s) {
+    for(auto& c:s) if(c>='A' && c<='Z') c=char(c-'A'+'a');
+    return s;
+}
+struct Reader {
+    const Bytes& b;
+    Size base;
+    void range(Size at,Size n,Size step=1) const {
+        need(base<=b.size() && at<=b.size()-base && n<=(b.size()-base-at)/step,
+             "Invalid MDL motion range");
+    }
+    U word(Size at) const {
+        range(at,2);
+        return U(b[base+at]) | (U(b[base+at+1])<<8);
+    }
+    U d(Size at) const {return word(at) | (word(at+2)<<16);}
+    float f(Size at) const {
+        U raw=d(at);
+        float x;
+        std::memcpy(&x,&raw,4);
+        need(std::isfinite(x) && std::abs(x)<1.e6f,"Nonfinite MDL motion");
+        return x;
+    }
+    V vec(Size at) const {return {f(at),f(at+4),f(at+8)};}
+    std::string name(Size at) const {
+        range(at,1);
+        std::string text;
+        for(Size i=0;i<32 && base+at+i<b.size() && b[base+at+i];++i) text+=char(b[base+at+i]);
+        return lower(std::move(text));
+    }
+};
+V operator+(V a,V b) {return {a.x+b.x,a.y+b.y,a.z+b.z};}
+V operator*(V a,float s) {return {a.x*s,a.y*s,a.z*s};}
+V mix(V a,V b,float t) {return a*(1-t)+b*t;}
+struct Quat {float w=1,x=0,y=0,z=0;};
+float dot(Quat a,Quat b) {return a.w*b.w+a.x*b.x+a.y*b.y+a.z*b.z;}
+Quat operator*(Quat q,float f) {return {q.w*f,q.x*f,q.y*f,q.z*f};}
+Quat unit(Quat q) {
+    float length=dot(q,q);
+    return length>1.e-12f ? q*(1.f/std::sqrt(length)) : Quat{};
+}
+Quat slerp(Quat a,Quat b,float t) {
+    float d=dot(a,b);
+    if(d<0) { d=-d; b=b*-1.f; }
+    float left=1-t,right=t;
+    if(d<.9995f) {
+        const float angle=std::acos(d),inv=1.f/std::sin(angle);
+        left=std::sin(angle*left)*inv; right=std::sin(angle*right)*inv;
+    }
+    a=a*left; b=b*right;
+    return unit({a.w+b.w,a.x+b.x,a.y+b.y,a.z+b.z});
+}
+Quat packed(U raw) {
+    // Three components occupy 11+11+10 bits. The format fixes the sign
+    // of the missing scalar component and quantisation can overshoot one.
+    Quat q{0,1.f-float(raw&2047)/1023.f,1.f-float((raw>>11)&2047)/1023.f,
+           1.f-float(raw>>22)/511.f};
+    q.w=-std::sqrt(std::max(0.f,1.f-dot(q,q)));
+    return unit(q);
+}
+struct Pose {
+    V translation{};
+    Quat rotation{};
+    float scale=1;
+};
+Bone matrix(const Pose& p) {
+    const auto [w,x,y,z]=p.rotation;
+    const auto [a,b,c]=p.translation;
+    const float s=p.scale;
+    return {{{s*(1-2*(y*y+z*z)),2*s*(x*y-z*w),2*s*(x*z+y*w),a},
+             {2*s*(x*y+z*w),s*(1-2*(x*x+z*z)),2*s*(y*z-x*w),b},
+             {2*s*(x*z-y*w),2*s*(y*z+x*w),s*(1-2*(x*x+y*y)),c}}};
+}
+Bone compose(const Bone& a,const Bone& b) {
+    Bone result;
+    for(int i=0;i<3;++i) {
+        for(int j=0;j<4;++j) result.m[i][j]=
+            a.m[i][0]*b.m[0][j]+a.m[i][1]*b.m[1][j]+a.m[i][2]*b.m[2][j];
+        result.m[i][3]+=a.m[i][3];
+    }
+    return result;
+}
+Bone inverseBind(const Bone& m) {
+    Bone out;
+    for(int i=0;i<3;++i) {
+        float value=0;
+        for(int j=0;j<3;++j) {
+            out.m[i][j]=m.m[j][i];
+            value-=out.m[i][j]*m.m[j][3];
+        }
+        out.m[i][3]=value;
+    }
+    return out;
+}
+
+struct Move {float time; V value,incoming{},outgoing{};};
+struct Turn {float time; Quat q;};
+struct Scale {float time; float value;};
+struct Track {
+    U parent=0;
+    bool curved=false;
+    std::vector<Move> moves;
+    std::vector<Turn> turns;
+    std::vector<Scale> scales;
+};
+struct Clip {
+    float seconds=0,transitionTime=0;
+    std::unordered_map<U,Track> tracks;
+};
+struct Library {
+    std::map<std::string,Clip,std::less<>> clips;
+    std::shared_ptr<const Library> parent;
+    float scale=1;
+};
+
+template<class F> void tree(Reader r,Size root,F visit) {
+    struct Next {Size at,parent,depth;};
+    std::vector<Next> stack{{root,absent,0}};
+    std::set<Size> seen;
+    while(!stack.empty()) {
+        auto current=stack.back(); stack.pop_back();
+        const Size at=current.at;
+        need(at>=196 && current.depth<128 && seen.insert(at).second && seen.size()<=4096,
+             "Invalid animated node tree");
+        r.range(at,80);
+        const Size parent=visit(at,current.parent);
+        const Size list=r.d(at+44),count=r.d(at+48);
+        need(count<=4096-stack.size(),"Too many animated children");
+        if(count) r.range(list,count,4);
+        for(Size i=count;i>0;--i) stack.push_back({r.d(list+4*(i-1)),parent,current.depth+1});
+    }
+}
+
+void controllers(Reader r,Size at,Track& t,Size& keysLeft) {
+    const Size keys=r.d(at+56),count=r.d(at+60),values=r.d(at+68),n=r.d(at+72);
+    need(count<=1024 && n<=(1<<23),"Oversized PC controller table");
+    if(!count) return;
+    r.range(keys,count,16);
+    if(n) r.range(values,n,4);
+    for(Size i=0;i<count;++i) {
+        const Size key=keys+i*16;
+        const U kind=r.d(key),width=r.word(key+12)&255;
+        const Size rows=r.word(key+6),time=r.word(key+8),first=r.word(key+10);
+        if(!rows) continue;
+        Size stride=0;
+        if(kind==8 && (width==3 || width==19)) stride=width==19 ? 9 : 3;
+        if(kind==20 && (width==2 || width==4)) stride=width==2 ? 1 : 4;
+        if(kind==36 && (width==1 || width==17)) stride=width==17 ? 3 : 1;
+        if(!stride) continue;
+        need(rows<=keysLeft && time+rows<=n && first+rows*stride<=n,"Invalid PC animation curve");
+        keysLeft-=rows;
+        if(kind==8) t.curved=stride==9;
+        for(Size row=0;row<rows;++row) {
+            const float seconds=r.f(values+(time+row)*4);
+            const Size value=values+(first+row*stride)*4;
+            if(kind==8) {
+                Move move{seconds,r.vec(value)};
+                if(t.curved) {move.incoming=r.vec(value+12);move.outgoing=r.vec(value+24);}
+                t.moves.push_back(move);
+            } else if(kind==20) {
+                Quat q=stride==1 ? packed(r.d(value)) :
+                    unit({r.f(value+12),r.f(value),r.f(value+4),r.f(value+8)});
+                t.turns.push_back({seconds,q});
+            } else t.scales.push_back({seconds,std::clamp(r.f(value),0.f,100.f)});
+        }
+    }
+    auto earlier=[](const auto& a,const auto& b){return a.time<b.time;};
+    std::sort(t.moves.begin(),t.moves.end(),earlier);
+    std::sort(t.turns.begin(),t.turns.end(),earlier);
+    std::sort(t.scales.begin(),t.scales.end(),earlier);
+}
+
+void clips(Reader r, Library& lib) {
+    r.range(0,196);
+    const Size table=r.d(88),count=r.d(92);
+    need(count<=2048,"Too many animations");
+    if(count) r.range(table,count,4);
+    Size keysLeft=1600000,nodesLeft=150000;
+    for(Size i=0;i<count;++i) {
+        const Size h=r.d(table+i*4);
+        r.range(h,132);
+        const std::string name=r.name(h+8);
+        if(name.empty() || !r.d(h+40)) continue;
+        Clip clip;
+        clip.seconds=std::max(0.f,r.f(h+80));
+        clip.transitionTime=std::clamp(r.f(h+84),0.f,.25f);
+        tree(r,r.d(h+40),[&](Size at,Size parent) {
+            need(nodesLeft>0,"Excessive animation tree");
+            --nodesLeft;
+            const U number=r.word(at+2);
+            if(r.d(at+60)) {
+                Track track;
+                track.parent=parent==absent ? 0 : static_cast<U>(parent);
+                controllers(r,at,track,keysLeft);
+                clip.tracks.emplace(number,std::move(track));
+            }
+            return number;
+        });
+        lib.clips.emplace(name,std::move(clip));
+    }
+}
+struct Choice {
+    const Clip* clip=nullptr;
+    float scale=1,seconds=0;
+};
+Choice find(const Library* lib,std::string_view name) {
+    float scale=1;
+    for(;lib;lib=lib->parent.get()) {
+        auto it=lib->clips.find(name);
+        if(it!=lib->clips.end()) return {&it->second,scale,0};
+        scale*=lib->scale;
+    }
+    return {};
+}
+Choice select(const Library* lib,std::string_view name,bool weapon,float time,bool loop) {
+    Choice chosen=weapon ? find(lib,"powered") : find(lib,name);
+    if(!chosen.clip && !weapon) {
+        for(const char* fallback:{"pause1","default","closed","pause","idle"}) {
+            chosen=find(lib,fallback);
+            if(chosen.clip) break;
+        }
+    }
+    if(chosen.clip && chosen.clip->seconds>1.e-6f)
+        chosen.seconds=loop ? std::fmod(time,chosen.clip->seconds) : std::min(time,chosen.clip->seconds);
+    return chosen;
+}
+template<class T,class F> void sampleTrack(const std::vector<T>& keys,float time,F interpolate) {
+    if(keys.empty()) return;
+    auto it=std::upper_bound(keys.begin(),keys.end(),time,[](float t,const T& key){return t<key.time;});
+    if(it==keys.begin()) interpolate(*it,*it,0.f);
+    else if(it==keys.end()) interpolate(keys.back(),keys.back(),0.f);
+    else {
+        const auto& a=*(it-1);
+        const float duration=it->time-a.time;
+        interpolate(a,*it,duration>0 ? (time-a.time)/duration : 0.f);
+    }
+}
+struct Joint {
+    U number=0,parentNumber=0;
+    Size parent=absent;
+    Pose rest;
+    Bone inverse;
+    bool enabled=false;
+};
+Pose evaluate(const Joint& joint,const Choice& chosen) {
+    Pose result=joint.rest;
+    if(!chosen.clip || !joint.enabled) return result;
+    auto found=chosen.clip->tracks.find(joint.number);
+    if(found==chosen.clip->tracks.end() || found->second.parent!=joint.parentNumber) return result;
+    const auto& track=found->second;
+    sampleTrack(track.moves,chosen.seconds,[&](const Move& a,const Move& b,float t) {
+        auto offset=mix(a.value,b.value,t);
+        if(track.curved) {
+            const V first=a.value+a.outgoing,second=b.value+b.incoming;
+            const float s=1.f-t;
+            offset=a.value*(s*s*s)+first*(3*s*s*t)+second*(3*s*t*t)+b.value*(t*t*t);
+        }
+        result.translation=result.translation+offset*chosen.scale;
+    });
+    sampleTrack(track.turns,chosen.seconds,[&](const Turn& a,const Turn& b,float t){
+        result.rotation=slerp(a.q,b.q,t);
+    });
+    sampleTrack(track.scales,chosen.seconds,[&](const Scale& a,const Scale& b,float t){
+        result.scale=a.value+(b.value-a.value)*t;
+    });
+    return result;
+}
+struct Part {
+    std::shared_ptr<const Library> lib;
+    Size first=0,end=0;
+    bool weapon=false;
+};
+struct Program final:Motion {
+    std::vector<Joint> joints;
+    std::vector<Influence> bindings;
+    std::vector<Part> parts;
+    Size count() const noexcept override {return joints.size();}
+    const std::vector<Influence>& influences() const noexcept override {return bindings;}
+    float duration(std::string_view clip) const override {
+        const auto c=find(parts.front().lib.get(),clip);
+        return c.clip ? c.clip->seconds : -1.f;
+    }
+    void sample(const Instance& pose,float clock,Playback& state,Bone* output) const override {
+        const auto& name=pose.clip;
+        if(state.clip!=name || state.absolute.empty()) {
+            state.previous=state.clip;
+            state.previousTime=state.last;
+            state.previousLoop=state.loop;
+            state.started=state.absolute.empty() ? 0.f : clock;
+            state.clip=name;
+        }
+        state.loop=pose.loop;
+        state.last=pose.clipTime>=0 ? pose.clipTime : std::max(0.f,clock-state.started);
+        const auto age=std::max(0.f,clock-state.started);
+        const bool transition=!state.absolute.empty() && age<.25f;
+        state.absolute.resize(joints.size());
+        for(const auto& part:parts) {
+            auto lib=part.lib.get();
+            const auto next=select(lib,name,part.weapon,state.last,pose.loop);
+            const float fade=next.clip ? next.clip->transitionTime : 0.f;
+            Choice previous;
+            if(transition && fade>age)
+                previous=select(lib,state.previous,part.weapon,state.previousTime+age,state.previousLoop);
+            for(Size i=part.first;i<part.end;++i) {
+                const auto& joint=joints[i];
+                auto current=evaluate(joint,next);
+                if(previous.clip) {
+                    const auto old=evaluate(joint,previous);
+                    const float x=age/fade, share=x*x*(3.f-2.f*x);
+                    current.translation=mix(old.translation,current.translation,share);
+                    current.rotation=slerp(old.rotation,current.rotation,share);
+                    current.scale=old.scale+(current.scale-old.scale)*share;
+                }
+                const Bone local=matrix(current);
+                state.absolute[i]=joint.parent==absent ? local : compose(state.absolute[joint.parent],local);
+                output[i]=compose(state.absolute[i],joint.inverse);
+            }
+        }
+    }
+};
+} // namespace motion
+
+struct AnimationCache {
+    std::map<std::string,std::shared_ptr<const motion::Library>> libraries;
+    std::map<std::array<std::string,4>,std::shared_ptr<const Motion>> programs;
+    std::size_t sourceBytes=0;
+};
+
+namespace motion {
+std::shared_ptr<const Library> source(AnimationCache& cache,const Resources& db,
+                                      const std::string& name,Reader mdl,Size depth=0) {
+    if(auto hit=cache.libraries.find(name);hit!=cache.libraries.end()) return hit->second;
+    need(depth<12 && cache.libraries.size()<2048,"Invalid PC supermodel hierarchy");
+    cache.sourceBytes+=mdl.b.size();
+    need(cache.sourceBytes<=256*1024*1024,"Excessive motion data");
+    auto lib=std::make_shared<Library>();
+    clips(mdl,*lib);
+    const auto parent=mdl.name(136);
+    if(parent!="null" && !parent.empty() && parent!=name) {
+        lib->scale=mdl.f(132);
+        if(lib->scale<=0 || lib->scale>10) lib->scale=1;
+        if(auto chain=cache.libraries.find(parent);chain!=cache.libraries.end()) lib->parent=chain->second;
+        else {
+            const auto other=db.read(parent,2002);
+            lib->parent=source(cache,db,parent,Reader{other,12},depth+1);
+        }
+    }
+    cache.libraries.emplace(name,lib);
+    return lib;
+}
+
+void weights(Program& program,Reader mdl,Reader mdx,Size node,Size index,Size first) {
+    const Size h=node+80;
+    mdl.range(h,332);
+    const Size count=mdl.word(h+304);
+    if(!count || !mdl.d(h+12) || !mdl.b[mdl.base+h+313]) return;
+    need(program.bindings.size()+count<=1000000,"Too many skin vertices");
+    Influence rigid;
+    rigid.nodes[0]=static_cast<std::uint16_t>(index);
+    if(!(mdl.word(node)&64u)) {
+        program.bindings.insert(program.bindings.end(),count,rigid);
+        return;
+    }
+    mdl.range(h+332,108);
+    const Size stride=mdl.d(h+252),base=mdl.d(h+324);
+    const Size offW=mdl.d(h+344),offI=mdl.d(h+348),map=mdl.d(h+352),bones=mdl.d(h+356);
+    need(stride<=4096 && offW+16<=stride && offI+16<=stride && bones<=4096,"Invalid skin stride");
+    mdx.range(base,count,stride);
+    mdl.range(map,bones,4);
+    std::array<Size,64> bySlot;
+    bySlot.fill(absent);
+    for(Size n=0;n<bones;++n) {
+        const float slot=mdl.f(map+4*n);
+        if(slot<0) continue;
+        need(slot<float(bySlot.size()) && std::floor(slot)==slot && first+n<65536,"Invalid skin palette");
+        bySlot[Size(slot)]=first+n;
+    }
+    for(Size i=0;i<count;++i) {
+        const Size at=base+i*stride;
+        Influence influence;
+        float total=0;
+        for(Size j=0;j<4;++j) {
+            const float w=mdx.f(at+offW+4*j);
+            influence.weights[j]=0;
+            if(w<=0) continue;
+            const float bone=mdx.f(at+offI+4*j);
+            need(bone>=0 && bone<float(bySlot.size()) && std::floor(bone)==bone &&
+                 bySlot[Size(bone)]!=absent,"Invalid skin weight");
+            influence.nodes[j]=static_cast<std::uint16_t>(bySlot[Size(bone)]);
+            influence.weights[j]=w;
+            total+=w;
+        }
+        if(total<1.e-6f) influence=rigid;
+        else for(float& w:influence.weights) w/=total;
+        program.bindings.push_back(influence);
+    }
+}
+
+struct Hooks {Size head=absent,right=absent,left=absent;};
+void part(AnimationCache& cache,Program& p,const Resources& db,const std::string& name,
+          std::vector<Bone>& bind,Size attachment,Hooks* hooks,bool weapon=false) {
+    const auto mdlBytes=db.read(name,2002), mdxBytes=db.read(name,3008);
+    Reader mdl{mdlBytes,12},mdx{mdxBytes,0};
+    mdl.range(0,196);
+    const auto lib=source(cache,db,name,mdl);
+    const Size root=mdl.d(40),animRoot=mdl.d(168),labels=mdl.d(184),names=mdl.d(188);
+    if(names) mdl.range(labels,names,4);
+    const Size first=p.joints.size();
+    const Size firstVertex=p.bindings.size();
+    tree(mdl,root,[&](Size node,Size localParent) {
+        const Size index=p.joints.size();
+        need(index<65536,"Too many animation bones");
+        Joint j;
+        j.number=mdl.word(node+2);
+        j.parent=localParent==absent ? attachment : localParent;
+        j.parentNumber=localParent==absent ? 0 : p.joints[j.parent].number;
+        j.enabled=node==animRoot || (localParent!=absent && p.joints[localParent].enabled);
+        j.rest.translation=mdl.vec(node+16);
+        j.rest.rotation=unit({mdl.f(node+28),mdl.f(node+32),mdl.f(node+36),mdl.f(node+40)});
+        auto transform=matrix(j.rest);
+        if(j.parent!=absent) transform=compose(bind[j.parent],transform);
+        bind.push_back(transform);
+        // The vertex stream was placed in model space at load time. Its
+        // inverse bind is therefore the inverse of each absolute joint.
+        j.inverse=inverseBind(transform);
+        p.joints.push_back(j);
+        const Size label=mdl.word(node+4);
+        if(hooks && label<names) {
+            const auto tag=mdl.name(mdl.d(labels+label*4));
+            if(tag=="headhook") hooks->head=index;
+            else if(tag=="rhand") hooks->right=index;
+            else if(tag=="lhand") hooks->left=index;
+        }
+        const auto flags=mdl.word(node);
+        if((flags&32) && !(flags&0x0a80)) weights(p,mdl,mdx,node,index,first);
+        return index;
+    });
+    for(Size i=firstVertex;i<p.bindings.size();++i)
+        for(auto node:p.bindings[i].nodes) need(node<p.joints.size(),"Missing palette joint");
+    p.parts.push_back({lib,first,p.joints.size(),weapon});
+}
+} // namespace motion
+
+std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
+    const Resources& db,const ModelSpec& spec) {
+    using namespace motion;
+    if(!cache) cache=std::make_shared<AnimationCache>();
+    const std::array<std::string,4> key={lower(spec.body),lower(spec.head),lower(spec.rightHand),lower(spec.leftHand)};
+    if(auto hit=cache->programs.find(key);hit!=cache->programs.end()) return hit->second;
+    auto program=std::make_shared<Program>();
+    std::vector<Bone> bind;
+    Hooks hooks;
+    part(*cache,*program,db,key[0],bind,absent,&hooks);
+    if(!key[1].empty()) part(*cache,*program,db,key[1],bind,hooks.head,nullptr);
+    if(!key[2].empty() && hooks.right!=absent) part(*cache,*program,db,key[2],bind,hooks.right,nullptr,true);
+    if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true);
+    bool hasMotion=false;
+    for(const auto& p:program->parts) if(p.lib->parent || !p.lib->clips.empty()) hasMotion=true;
+    if(!hasMotion) program.reset();
+    cache->programs.emplace(key,program);
+    return program;
+}
+} // namespace k1

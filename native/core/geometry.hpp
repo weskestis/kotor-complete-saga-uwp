@@ -3,12 +3,15 @@
 #include "texture.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace k1 {
 class Resources;
+class Motion;
+struct AnimationCache;
 struct Position { float x = 0, y = 0, z = 0; };
 struct Surface {
     Position normal{};
@@ -19,9 +22,13 @@ struct Instance {
     float yaw=0; // Radians from +Y toward +X. Actors face +Y at rest.
     bool visible=true;
     float lift=0; // Local Z offset for vertically sliding doors.
+    std::string clip{}; // Empty selects the model's idle animation.
+    float clipTime=-1; // Seconds. A negative value follows the render clock.
+    bool loop=true;
 };
 struct ModelSpec {
     std::string body, skin, head, face;
+    std::string rightHand{}, leftHand{};
 };
 struct Section {
     std::uint32_t start=0, count=0;
@@ -40,6 +47,12 @@ struct Geometry {
     std::vector<Section> sections;
     std::map<std::string,Texture> textures;
     std::vector<Instance> instances;
+    struct Rig {
+        std::uint32_t first;
+        std::shared_ptr<const Motion> motion;
+    };
+    std::vector<Rig> rigs;
+    std::shared_ptr<AnimationCache> animations{};
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");

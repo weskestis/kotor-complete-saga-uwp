@@ -14,7 +14,7 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     n *= rsqrt(max(dot(n, n), 1.0e-20));
     if (dot(n, viewer) < 0) n = -n;
     // Keep an inspection path for earlier compact geometry-only imports.
-    if (tint.w < 0) return float4(n, 1.0 / pixel.w);
+    [branch] if (tint.w < 0) return float4(n, dot(world - eye.xyz, forward.xyz));
 
     float3 uvw = float3(uv.xy, rotation.y);
     float4 base = 1;

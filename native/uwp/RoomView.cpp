@@ -285,10 +285,11 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->count = static_cast<UINT>(mesh.indices.size());
     next->positions = buffer(device, D3D11_BIND_VERTEX_BUFFER,
         static_cast<UINT>(mesh.vertices.size() * sizeof(Position)), mesh.vertices.data());
-    const Surface empty{};
+    std::vector<Surface> defaultSurfaces;
+    if(mesh.surfaces.empty()) defaultSurfaces.resize(mesh.vertices.size());
     next->surfaces = buffer(device,D3D11_BIND_VERTEX_BUFFER,
-        mesh.surfaces.empty() ? UINT(sizeof(Surface)) : static_cast<UINT>(mesh.surfaces.size()*sizeof(Surface)),
-        mesh.surfaces.empty() ? &empty : mesh.surfaces.data());
+        static_cast<UINT>(mesh.vertices.size()*sizeof(Surface)),
+        mesh.surfaces.empty() ? defaultSurfaces.data() : mesh.surfaces.data());
     next->indices = buffer(device, D3D11_BIND_INDEX_BUFFER, next->count * sizeof(uint32_t), mesh.indices.data());
     next->frame = buffer(device, D3D11_BIND_CONSTANT_BUFFER, sizeof(Frame), nullptr);
     next->material = buffer(device,D3D11_BIND_CONSTANT_BUFFER,sizeof(Material),nullptr);
@@ -315,8 +316,8 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     raster.SlopeScaledDepthBias=-.5f;
     check(device->CreateRasterizerState(&raster,next->decal.GetAddressOf()),"Cannot create decal state");
     next->instances=mesh.instances;
+    next->repeat=sampler(device,false); next->clamp=sampler(device,true);
     if(!mesh.textures.empty() || !mesh.instances.empty()) {
-        next->repeat=sampler(device,false); next->clamp=sampler(device,true);
         next->alpha=blending(device,false); next->additive=blending(device,true);
         D3D11_DEPTH_STENCIL_DESC ds{};
         ds.DepthEnable=TRUE;
@@ -379,7 +380,7 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     const auto data = makeFrame(camera, width, height);
     const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
     if(objects && objects->size()!=r.instances.size()) throw std::runtime_error("Scene poses do not match models");
-    const UINT strides[]={sizeof(Position),r.batches.empty() ? 0u : UINT(sizeof(Surface))}, offsets[2]{};
+    const UINT strides[]={sizeof(Position),sizeof(Surface)}, offsets[2]{};
     ID3D11Buffer* buffers[]={r.positions.Get(),r.surfaces.Get()};
     const float clear[4]{};
     ctx->UpdateSubresource(r.frame.Get(), 0, nullptr, &data, 0, 0);
@@ -408,7 +409,9 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         return;
     }
-    Material fallback;
+    ID3D11SamplerState* samplers[]={r.repeat.Get(),r.clamp.Get()};
+    ctx->PSSetSamplers(0,2,samplers);
+    Material fallback{};
     ctx->UpdateSubresource(r.material.Get(),0,nullptr,&fallback,0,0);
     ctx->DrawIndexed(r.count, 0, 0);
 
