@@ -13,3 +13,11 @@
 *.cer
 .build/
 __pycache__/
+deps/
+*.mod
+*.bik
+*.wav
+*.erf
+*.mp4
+*.ncs
+*.tpc

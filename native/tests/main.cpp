@@ -10,6 +10,10 @@ namespace fs=std::filesystem;
 void test_resources();
 void test_module();
 void test_geometry();
+void test_ncs();
+void test_ncs_pc(const fs::path&);
+void test_dialog();
+void test_dialog_pc(const fs::path&);
 void test_walk();
 void test_walk_pc(const fs::path&);
 void test_geometry_pc(const fs::path&);
@@ -78,14 +82,14 @@ struct Temp {
 };
 int main(int argc,char** argv) {
     try {
-        test_resources(); test_module(); test_geometry(); test_rules(); test_walk();
+        test_resources(); test_module(); test_geometry(); test_rules(); test_walk();test_dialog();test_ncs();
         Temp tmp;
         auto bad=tmp.path/"invalid.pack";
         std::ofstream(bad,std::ios::binary).write("K1PC0002\x33\x00\x00\x00\x01",13);
         bool rejected=false;
         try {k1::unpack_pc(bad,tmp.path/"bad");}catch(const std::runtime_error&){rejected=true;}
         require(rejected && !fs::exists(tmp.path/"bad"),"Incomplete pack accepted or not cleaned");
-        if(argc>=2) {test_private(argv[1]);test_geometry_pc(argv[1]);test_walk_pc(argv[1]);}
+        if(argc>=2) {test_private(argv[1]);test_geometry_pc(argv[1]);test_walk_pc(argv[1]);test_dialog_pc(argv[1]);test_ncs_pc(argv[1]);}
         if(argc>=3) {
             k1::unpack_pc(argv[2],tmp.path/"small");
             test_private(tmp.path/"small");

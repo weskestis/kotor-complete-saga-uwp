@@ -6,3 +6,11 @@ cbuffer Frame : register(b0)
     float4 right;  // XYZ scaled to frustum, W inverse pixel width
     float4 up;     // XYZ scaled to frustum, W inverse pixel height
 };
+
+cbuffer Material : register(b1)
+{
+    float4 translation; // offset.xyz, sin(yaw)
+    float4 rotation;    // cos(yaw), texture slice, unused, unused
+    float4 tint;        // RGB and mode. Negative W selects geometry inspection.
+    float4 features;    // base texture, baked light, cube reflection, clamp UV
+};

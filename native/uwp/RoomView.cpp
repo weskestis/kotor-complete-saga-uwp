@@ -4,9 +4,12 @@
 #include <DirectXMath.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <map>
 #include <stdexcept>
 #include <vector>
 
@@ -49,6 +52,93 @@ struct Frame {
 };
 static_assert(sizeof(Frame) == 128);
 static_assert(sizeof(Position) == 3 * sizeof(float));
+static_assert(sizeof(Surface) == 7 * sizeof(float));
+struct Material {
+    XMFLOAT4 translation{0,0,0,0}, rotation{1,0,0,0}, tint{1,1,1,-1}, features{0,0,0,0};
+};
+static_assert(sizeof(Material)==64);
+struct Draw {
+    UINT start=0, count=0, frames=1, fps=0;
+    int object=-1;
+    Material data;
+    Blend blend=Blend::Opaque;
+    bool decal=false;
+    std::array<ID3D11ShaderResourceView*,3> inputs{};
+    Position center{};
+    float radius=0;
+};
+
+ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const Texture& image) {
+    if (!image.width || image.width>4096 || !image.height || image.height>4096 ||
+        !image.levels || image.levels>13 || !image.slices || image.slices>256 ||
+        (image.cube && (image.slices!=6 || image.width!=image.height)))
+        throw std::runtime_error("Invalid texture dimensions for D3D11");
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=image.width; desc.Height=image.height;
+    desc.MipLevels=image.levels; desc.ArraySize=image.slices;
+    desc.Format=image.format==PixelFormat::BC1 ? DXGI_FORMAT_BC1_UNORM :
+                image.format==PixelFormat::BC3 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count=1;
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    desc.Usage=D3D11_USAGE_IMMUTABLE;
+    if (image.cube) desc.MiscFlags=D3D11_RESOURCE_MISC_TEXTURECUBE;
+    std::vector<D3D11_SUBRESOURCE_DATA> sources;
+    sources.reserve(image.slices*image.levels);
+    std::size_t offset=0;
+    for(UINT slice=0;slice<image.slices;++slice) {
+        UINT w=image.width,h=image.height;
+        for(UINT level=0;level<image.levels;++level) {
+            const UINT pitch=image.pitch(w), bytes=pitch*image.rows(h);
+            if (bytes>image.pixels.size()-offset) throw std::runtime_error("Texture mip data truncated");
+            sources.push_back({image.pixels.data()+offset,pitch,bytes});
+            offset+=bytes;
+            w=std::max(w/2,1u); h=std::max(h/2,1u);
+        }
+    }
+    if(offset!=image.pixels.size()) throw std::runtime_error("Unexpected texture mip data");
+    ComPtr<ID3D11Texture2D> texture;
+    check(device->CreateTexture2D(&desc,sources.data(),texture.GetAddressOf()),"Cannot create PC texture");
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.Format=desc.Format;
+    if(image.cube) {
+        view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURECUBE;
+        view.TextureCube.MipLevels=image.levels;
+    } else {
+        view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        view.Texture2DArray.MipLevels=image.levels;
+        view.Texture2DArray.ArraySize=image.slices;
+    }
+    ComPtr<ID3D11ShaderResourceView> input;
+    check(device->CreateShaderResourceView(texture.Get(),&view,input.GetAddressOf()),"Cannot bind PC texture");
+    return input;
+}
+
+ComPtr<ID3D11BlendState> blending(ID3D11Device* device,bool add) {
+    D3D11_BLEND_DESC desc{};
+    auto& slot=desc.RenderTarget[0];
+    slot.BlendEnable=TRUE;
+    slot.SrcBlend=D3D11_BLEND_SRC_ALPHA;
+    slot.DestBlend=add ? D3D11_BLEND_ONE : D3D11_BLEND_INV_SRC_ALPHA;
+    slot.BlendOp=slot.BlendOpAlpha=D3D11_BLEND_OP_ADD;
+    slot.SrcBlendAlpha=D3D11_BLEND_ONE;
+    slot.DestBlendAlpha=D3D11_BLEND_ZERO;
+    slot.RenderTargetWriteMask=D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
+    ComPtr<ID3D11BlendState> state;
+    check(device->CreateBlendState(&desc,state.GetAddressOf()),"Cannot create material blend state");
+    return state;
+}
+
+ComPtr<ID3D11SamplerState> sampler(ID3D11Device* device,bool clamp) {
+    D3D11_SAMPLER_DESC s{};
+    s.Filter=clamp ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_ANISOTROPIC;
+    s.AddressU=s.AddressV=s.AddressW=clamp ? D3D11_TEXTURE_ADDRESS_CLAMP : D3D11_TEXTURE_ADDRESS_WRAP;
+    s.MaxAnisotropy=8;
+    s.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    s.MaxLOD=D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> state;
+    check(device->CreateSamplerState(&s,state.GetAddressOf()),"Cannot create material sampler");
+    return state;
+}
 
 Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
     const float yaw = camera.yaw;
@@ -77,11 +167,19 @@ Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
 
 struct RoomView::Impl {
     ComPtr<ID3D11Device> device;
-    ComPtr<ID3D11Buffer> positions, indices, frame;
+    ComPtr<ID3D11Buffer> positions, surfaces, indices, frame, material;
     ComPtr<ID3D11VertexShader> meshVS, lightVS;
     ComPtr<ID3D11PixelShader> meshPS, lightPS;
     ComPtr<ID3D11InputLayout> layout;
-    ComPtr<ID3D11RasterizerState> twoSided;
+    ComPtr<ID3D11RasterizerState> twoSided, decal;
+    ComPtr<ID3D11DepthStencilState> transparentDepth;
+    ComPtr<ID3D11SamplerState> repeat, clamp;
+    ComPtr<ID3D11BlendState> alpha, additive;
+    std::map<std::string,ComPtr<ID3D11ShaderResourceView>> textures;
+    std::vector<Draw> batches;
+    std::vector<Instance> instances;
+    std::vector<std::pair<float,std::size_t>> transparent;
+    std::chrono::steady_clock::time_point began=std::chrono::steady_clock::now();
     ComPtr<ID3D11RenderTargetView> surface;
     ComPtr<ID3D11ShaderResourceView> surfaceInput;
     ComPtr<ID3D11DepthStencilView> depth;
@@ -102,15 +200,71 @@ struct RoomView::Impl {
         desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> texture;
-        check(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()), "Cannot allocate normal and depth texture");
-        check(device->CreateRenderTargetView(texture.Get(), nullptr, surface.GetAddressOf()), "Cannot bind room surface");
-        check(device->CreateShaderResourceView(texture.Get(), nullptr, surfaceInput.GetAddressOf()), "Cannot sample room surface");
+        if (batches.empty()) {
+            check(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()), "Cannot allocate normal and depth texture");
+            check(device->CreateRenderTargetView(texture.Get(), nullptr, surface.GetAddressOf()), "Cannot bind room surface");
+            check(device->CreateShaderResourceView(texture.Get(), nullptr, surfaceInput.GetAddressOf()), "Cannot sample room surface");
+        }
         desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
         desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
         check(device->CreateTexture2D(&desc, nullptr, texture.ReleaseAndGetAddressOf()), "Cannot allocate room depth");
         check(device->CreateDepthStencilView(texture.Get(), nullptr, depth.GetAddressOf()), "Cannot bind room depth");
         width = w;
         height = h;
+    }
+
+    void render(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects) {
+        const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+        ID3D11SamplerState* samplers[]={repeat.Get(),clamp.Get()};
+        ctx->PSSetSamplers(0,2,samplers);
+        transparent.clear();
+        auto submit=[&](const Draw& draw) {
+            auto data=draw.data;
+            if(draw.object>=0) {
+                const auto& pose=objects[static_cast<UINT>(draw.object)];
+                data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
+                data.rotation.x=std::cos(pose.yaw);
+            }
+            if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
+            ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
+            ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
+            ctx->PSSetShaderResources(0,3,draw.inputs.data());
+            ctx->DrawIndexed(draw.count,draw.start,0);
+        };
+        const auto& f=view.forward;
+        for(std::size_t i=0;i<batches.size();++i) {
+            const auto& draw=batches[i];
+            auto center=draw.center;
+            if(draw.object>=0) {
+                const auto& pose=objects[static_cast<UINT>(draw.object)];
+                if(!pose.visible) continue;
+                const float c=std::cos(pose.yaw),s=std::sin(pose.yaw);
+                center={pose.origin.x+c*center.x+s*center.y,pose.origin.y+c*center.y-s*center.x,
+                        pose.origin.z+pose.lift+center.z};
+            }
+            const float x=center.x-view.eye.x,y=center.y-view.eye.y,z=center.z-view.eye.z;
+            const float depth=f.x*x+f.y*y+f.z*z;
+            if(depth+draw.radius<.05f || depth-draw.radius>750.f) continue;
+            const auto outside=[&](const DirectX::XMFLOAT4& axis) {
+                const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
+                return std::abs(x*axis.x+y*axis.y+z*axis.z)>depth*size2+draw.radius*std::sqrt(size2*(1+size2));
+            };
+            if(outside(view.right) || outside(view.up)) continue;
+            if(draw.blend==Blend::Add || draw.blend==Blend::Alpha)
+                transparent.emplace_back(-depth,i);
+            else submit(draw);
+        }
+        std::sort(transparent.begin(),transparent.end());
+        ctx->OMSetDepthStencilState(transparentDepth.Get(),0);
+        for(const auto& item:transparent) {
+            const auto& draw=batches[item.second];
+            ctx->OMSetBlendState(draw.blend==Blend::Add ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
+            submit(draw);
+        }
+        ID3D11ShaderResourceView* nulls[3]{};
+        ctx->PSSetShaderResources(0,3,nulls);
+        ctx->OMSetBlendState(nullptr,nullptr,0xffffffffu);
+        ctx->OMSetDepthStencilState(nullptr,0);
     }
 };
 
@@ -120,7 +274,8 @@ void RoomView::reset() noexcept { impl_.reset(); }
 
 void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, const Geometry& mesh) {
     if (!device || mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0 ||
-        mesh.vertices.size() > UINT32_MAX / sizeof(Position) || mesh.indices.size() > UINT32_MAX / sizeof(uint32_t))
+        mesh.vertices.size() > UINT32_MAX / sizeof(Surface) || mesh.indices.size() > UINT32_MAX / sizeof(uint32_t) ||
+        ((!mesh.surfaces.empty() || !mesh.textures.empty()) && mesh.surfaces.size()!=mesh.vertices.size()))
         throw std::runtime_error("Invalid room geometry");
     for (const auto index : mesh.indices)
         if (index >= mesh.vertices.size()) throw std::runtime_error("Out-of-range room vertex");
@@ -130,8 +285,13 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->count = static_cast<UINT>(mesh.indices.size());
     next->positions = buffer(device, D3D11_BIND_VERTEX_BUFFER,
         static_cast<UINT>(mesh.vertices.size() * sizeof(Position)), mesh.vertices.data());
+    const Surface empty{};
+    next->surfaces = buffer(device,D3D11_BIND_VERTEX_BUFFER,
+        mesh.surfaces.empty() ? UINT(sizeof(Surface)) : static_cast<UINT>(mesh.surfaces.size()*sizeof(Surface)),
+        mesh.surfaces.empty() ? &empty : mesh.surfaces.data());
     next->indices = buffer(device, D3D11_BIND_INDEX_BUFFER, next->count * sizeof(uint32_t), mesh.indices.data());
     next->frame = buffer(device, D3D11_BIND_CONSTANT_BUFFER, sizeof(Frame), nullptr);
+    next->material = buffer(device,D3D11_BIND_CONSTANT_BUFFER,sizeof(Material),nullptr);
     const auto vs = shader(root / L"RoomMeshVS.cso");
     const auto ps = shader(root / L"RoomMeshPS.cso");
     const auto lightVS = shader(root / L"RoomLightVS.cso");
@@ -140,43 +300,116 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     check(device->CreatePixelShader(ps.data(), ps.size(), nullptr, next->meshPS.GetAddressOf()), "Cannot create room pixel shader");
     check(device->CreateVertexShader(lightVS.data(), lightVS.size(), nullptr, next->lightVS.GetAddressOf()), "Cannot create lighting vertex shader");
     check(device->CreatePixelShader(lightPS.data(), lightPS.size(), nullptr, next->lightPS.GetAddressOf()), "Cannot create lighting pixel shader");
-    const D3D11_INPUT_ELEMENT_DESC attr = {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0};
-    check(device->CreateInputLayout(&attr, 1, vs.data(), vs.size(), next->layout.GetAddressOf()), "Cannot create room input layout");
+    const D3D11_INPUT_ELEMENT_DESC attrs[]={
+        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,1,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,12,D3D11_INPUT_PER_VERTEX_DATA,0}
+    };
+    check(device->CreateInputLayout(attrs,3,vs.data(),vs.size(),next->layout.GetAddressOf()), "Cannot create room input layout");
     D3D11_RASTERIZER_DESC raster{};
     raster.FillMode = D3D11_FILL_SOLID;
     raster.CullMode = D3D11_CULL_NONE;
     raster.DepthClipEnable = TRUE;
     check(device->CreateRasterizerState(&raster, next->twoSided.GetAddressOf()), "Cannot create two-sided room state");
+    raster.DepthBias=-2;
+    raster.SlopeScaledDepthBias=-.5f;
+    check(device->CreateRasterizerState(&raster,next->decal.GetAddressOf()),"Cannot create decal state");
+    next->instances=mesh.instances;
+    if(!mesh.textures.empty() || !mesh.instances.empty()) {
+        next->repeat=sampler(device,false); next->clamp=sampler(device,true);
+        next->alpha=blending(device,false); next->additive=blending(device,true);
+        D3D11_DEPTH_STENCIL_DESC ds{};
+        ds.DepthEnable=TRUE;
+        ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        check(device->CreateDepthStencilState(&ds,next->transparentDepth.GetAddressOf()),"Cannot set transparent depth");
+        for(const auto& pair:mesh.textures) next->textures.emplace(pair.first,upload(device,pair.second));
+        std::size_t at=0;
+        for(const auto& part:mesh.sections) {
+            if(part.start!=at || !part.count || part.count%3 || part.count>mesh.indices.size()-at ||
+               (part.object>=0 && static_cast<unsigned>(part.object)>=mesh.instances.size()))
+                throw std::runtime_error("Invalid room mesh section");
+            Draw draw;
+            draw.start=part.start; draw.count=part.count;
+            draw.object=part.object;
+            draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
+            auto& modes=draw.data.features;
+            if(auto base=mesh.textures.find(part.base);base!=mesh.textures.end() && !base->second.cube) {
+                const auto& image=base->second;
+                modes.x=1;
+                modes.w=image.clamp ? 1.f : 0.f;
+                draw.inputs[0]=next->textures.at(base->first).Get();
+                draw.frames=image.slices; draw.fps=image.fps;
+                draw.blend=image.blend; draw.decal=image.decal;
+                const auto env=mesh.textures.find(image.environment);
+                if(env!=mesh.textures.end() && env->second.cube) {
+                    modes.z=1;
+                    draw.inputs[2]=next->textures.at(env->first).Get();
+                }
+            }
+            if(auto lm=mesh.textures.find(part.lightmap);lm!=mesh.textures.end() && !lm->second.cube) {
+                modes.y=1;
+                draw.inputs[1]=next->textures.at(lm->first).Get();
+            }
+            draw.data.tint={part.tint.x,part.tint.y,part.tint.z,float(static_cast<int>(draw.blend))};
+            Position lo=mesh.vertices[mesh.indices[at]],hi=lo;
+            const auto end=at+part.count;
+            while(at<end) {
+                const auto& p=mesh.vertices[mesh.indices[at++]];
+                lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+                hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
+            }
+            draw.center={(lo.x+hi.x)/2,(lo.y+hi.y)/2,(lo.z+hi.z)/2};
+            const float x=hi.x-lo.x,y=hi.y-lo.y,z=hi.z-lo.z;
+            draw.radius=.5f*std::sqrt(x*x+y*y+z*z)+.001f;
+            next->batches.push_back(draw);
+        }
+        if(at!=mesh.indices.size()) throw std::runtime_error("Incomplete scene batch coverage");
+    }
     impl_ = std::move(next);
 }
 
 void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
-                    unsigned width, unsigned height, const RoomCamera& camera) {
+                    unsigned width, unsigned height, const RoomCamera& camera,
+                    const std::vector<Instance>* objects) {
     if (!width || !height) return;
     if (!ctx || !target || !ready()) throw std::runtime_error("Missing room render target or geometry");
     auto& r = *impl_;
     r.resize(width, height);
     const auto data = makeFrame(camera, width, height);
     const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
-    const UINT stride = sizeof(Position), offset = 0;
+    if(objects && objects->size()!=r.instances.size()) throw std::runtime_error("Scene poses do not match models");
+    const UINT strides[]={sizeof(Position),r.batches.empty() ? 0u : UINT(sizeof(Surface))}, offsets[2]{};
+    ID3D11Buffer* buffers[]={r.positions.Get(),r.surfaces.Get()};
     const float clear[4]{};
     ctx->UpdateSubresource(r.frame.Get(), 0, nullptr, &data, 0, 0);
     ctx->RSSetViewports(1, &viewport);
     ctx->RSSetState(r.twoSided.Get());
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
     ctx->OMSetDepthStencilState(nullptr, 0);
-    ctx->OMSetRenderTargets(1, r.surface.GetAddressOf(), r.depth.Get());
-    ctx->ClearRenderTargetView(r.surface.Get(), clear);
+    ID3D11RenderTargetView* destination=r.batches.empty() ? r.surface.Get() : target;
+    const float background[4]={.013f,.021f,.032f,1.f};
+    ctx->OMSetRenderTargets(1,&destination,r.depth.Get());
+    ctx->ClearRenderTargetView(destination,r.batches.empty() ? clear : background);
     ctx->ClearDepthStencilView(r.depth.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->IASetInputLayout(r.layout.Get());
-    ctx->IASetVertexBuffers(0, 1, r.positions.GetAddressOf(), &stride, &offset);
+    ctx->IASetVertexBuffers(0,2,buffers,strides,offsets);
     ctx->IASetIndexBuffer(r.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
     ctx->VSSetConstantBuffers(0, 1, r.frame.GetAddressOf());
     ctx->PSSetConstantBuffers(0, 1, r.frame.GetAddressOf());
+    ctx->VSSetConstantBuffers(1, 1, r.material.GetAddressOf());
+    ctx->PSSetConstantBuffers(1, 1, r.material.GetAddressOf());
     ctx->GSSetShader(nullptr, nullptr, 0);
     ctx->VSSetShader(r.meshVS.Get(), nullptr, 0);
     ctx->PSSetShader(r.meshPS.Get(), nullptr, 0);
+    if(!r.batches.empty()) {
+        r.render(ctx,data,objects ? *objects : r.instances);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        return;
+    }
+    Material fallback;
+    ctx->UpdateSubresource(r.material.Get(),0,nullptr,&fallback,0,0);
     ctx->DrawIndexed(r.count, 0, 0);
 
     // Full-screen triangle covers the entire back buffer, including the

@@ -3,6 +3,7 @@
 // and src/RoomLoader.cpp at 85cb0bb. No VM addresses or legacy renderer state.
 #include "geometry.hpp"
 #include "resources.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <locale>
@@ -45,6 +46,23 @@ struct View {
     Position vector(Size offset) const {
         return {number(offset),number(offset+4),number(offset+8)};
     }
+    float uv(Size at) const {
+        // The retail Manaan and Korriban wall assets have uninitialised
+        // texel coordinates on isolated seams. Keep position checks strict.
+        const auto bits=dword(at);
+        if(bits==0xfeffffeeu || bits==0xf149f2cau) return 0;
+        return number(at);
+    }
+    std::string name(Size at,Size cap) const {
+        check(at,1);
+        std::string out;
+        for(Size i=0;i<cap && at+i<length && data[at+i];++i) {
+            const auto c=data[at+i];
+            if(c<32 || c>126 || c=='/' || c=='\\' || c==':') return {};
+            out+=static_cast<char>(c>='A' && c<='Z' ? c+32 : c);
+        }
+        return out=="null" ? std::string{} : out;
+    }
 };
 
 Position operator+(Position a, Position b) { return {a.x+b.x,a.y+b.y,a.z+b.z}; }
@@ -79,6 +97,10 @@ struct Model {
     Geometry& scene;
     std::set<Size> visited;
     Size facesLeft=2000000;
+    int object=-1;
+    std::string replacement;
+    Transform hook{};
+    bool hasHook=false;
 
     void mesh(Size h, const Transform& pose) {
         mdl.check(h,332);
@@ -96,6 +118,24 @@ struct Model {
             require(stride<=4096 && pos+12<=stride,"Invalid MDX position stride");
             mdx.check(base,count,stride);
         }
+        const std::uint32_t mask=mdl.dword(h+256);
+        const Size normal=mdl.dword(h+264),uv=mdl.dword(h+272),light=mdl.dword(h+276);
+        const bool normals=stride && (mask&32) && normal!=0xffffffffu;
+        const bool baseUv=stride && (mask&2) && uv!=0xffffffffu;
+        const bool lightUv=stride && (mask&4) && light!=0xffffffffu;
+        if(embedded && (normals || baseUv || lightUv)) {
+            require(stride<=4096,"Invalid MDX stride");
+            mdx.check(base,count,stride);
+        }
+        require((!normals || normal+12<=stride) && (!baseUv || uv+8<=stride) &&
+                (!lightUv || light+8<=stride),"Invalid MDX normal or UV stride");
+        Section part;
+        part.start=static_cast<std::uint32_t>(scene.indices.size());
+        part.object=object;
+        part.tint=mdl.vector(h+60);
+        if(squared(part.tint)<1.0e-5f) part.tint={1,1,1};
+        if(baseUv) part.base=replacement.empty() ? mdl.name(h+88,32) : replacement;
+        if(lightUv && mdl.data[h+308]) part.lightmap=mdl.name(h+120,32);
         // The usual draw list is doubly indirect. A model with no draw list
         // can instead carry the indices in the last six bytes of each face.
         const bool packed=mdl.dword(h+192)==1;
@@ -109,6 +149,12 @@ struct Model {
             const auto world=pose.point(v);
             require(squared(world) <= 1.0e12f, "Invalid transformed vertex");
             scene.vertices.push_back(world);
+            const Size at=base+i*stride;
+            Surface surface;
+            if(normals) surface.normal=pose.rotate(mdx.vector(at+normal));
+            if(baseUv) { surface.u=mdx.uv(at+uv); surface.v=mdx.uv(at+uv+4); }
+            if(lightUv) { surface.lightU=mdx.uv(at+light); surface.lightV=mdx.uv(at+light+4); }
+            scene.surfaces.push_back(surface);
         }
         for (Size i=0; i<faces; ++i) {
             const Size at=offset+i*step+(packed ? 0 : 26);
@@ -119,6 +165,11 @@ struct Model {
             if (squared(n)<1.0e-16f) continue;
             for (auto ix : {a,b,c}) scene.indices.push_back(static_cast<std::uint32_t>(first+ix));
         }
+        part.count=static_cast<std::uint32_t>(scene.indices.size())-part.start;
+        if(part.count) {
+            require(scene.sections.size()<65536,"Too many scene mesh sections");
+            scene.sections.push_back(std::move(part));
+        }
     }
     void node(Size at, const Transform& parent, unsigned depth) {
         require(at>=196 && depth<128 && visited.size()<32768 && visited.insert(at).second,
@@ -126,8 +177,17 @@ struct Model {
         mdl.check(at,80);
         const auto pose=parent.child(mdl,at);
         const auto flags=mdl.word(at);
-        // Exclude walkmeshes, skins, animation-only and effect geometry.
-        if ((flags&0x20) && !(flags&0x0ac0)) mesh(at+80,pose);
+        // Separate PC heads attach in the animated hierarchy's headhook space.
+        if(object>=0) {
+            const Size names=mdl.dword(184), n=mdl.dword(188), index=mdl.word(at+4);
+            if(index<n && mdl.name(mdl.dword(names+index*4),32)=="headhook") {
+                hook=pose;
+                hasHook=true;
+            }
+        }
+        // Include skinned actor surfaces in their rest pose. Room models keep
+        // the original draw filter, excluding walkmeshes and effect geometry.
+        if ((flags&0x20) && !(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
         const Size children=mdl.dword(at+44), count=mdl.dword(at+48);
         require(count<=32768-visited.size(),"Too many MDL child nodes");
         if (count) mdl.check(children,count,4);
@@ -135,7 +195,8 @@ struct Model {
     }
 };
 
-void room(Geometry& out, const Bytes& mdl, const Bytes& mdx, Position origin) {
+Transform decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Transform& root,
+                 int object=-1, const std::string& replacement={}) {
     const View file{mdl.data(),mdl.size()};
     file.check(0,12);
     const Size length=file.dword(4), vertices=file.dword(8);
@@ -143,11 +204,29 @@ void room(Geometry& out, const Bytes& mdl, const Bytes& mdx, Position origin) {
             "Incomplete PC room model");
     const View body{mdl.data()+12,length}; // MDL offsets exclude the file header.
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
-    Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{}};
-    Transform root;
-    root.origin=origin;
+    Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
     model.node(body.dword(40),root,0);
-    ++out.rooms;
+    return model.hasHook ? model.hook : root;
+}
+
+void resolve(Geometry& scene,TextureSource& source,Size start) {
+    Size total=0;
+    for(const auto& item:scene.textures) total+=item.second.pixels.size();
+    std::set<std::string> missing;
+    auto get=[&](const std::string& ref)->const Texture* {
+        if(ref.empty() || missing.count(ref)) return nullptr;
+        if(auto entry=scene.textures.find(ref);entry!=scene.textures.end()) return &entry->second;
+        auto image=source.find(ref);
+        if(!image.width) { missing.insert(ref); return nullptr; }
+        total+=image.pixels.size();
+        require(total<=384*1024*1024 && scene.textures.size()<8192,"Area texture limit exceeded");
+        return &scene.textures.emplace(ref,std::move(image)).first->second;
+    };
+    for(Size i=start;i<scene.sections.size();++i) {
+        const auto& part=scene.sections[i];
+        if(auto image=get(part.base)) get(image->environment);
+        get(part.lightmap);
+    }
 }
 } // namespace
 
@@ -166,13 +245,49 @@ Geometry load_geometry(const Resources& db, std::string layout) {
         Position origin;
         require((input>>name>>origin.x>>origin.y>>origin.z) && squared(origin)<=1.0e12f,
                 "Invalid room placement in layout");
+        if(name=="****") continue; // cinematic subset of a complete area
         try {
-            room(scene,db.read(name,2002),db.read(name,3008),origin);
+            Transform root;
+            root.origin=origin;
+            decode(scene,db.read(name,2002),db.read(name,3008),root);
+            ++scene.rooms;
         } catch (const std::runtime_error& e) {
             throw std::runtime_error(name+": "+e.what());
         }
     }
     require(!scene.indices.empty(),"No visible room triangles in this layout");
+    TextureSource source(db);
+    resolve(scene,source,0);
     return scene;
+}
+
+void append_models(Geometry& scene,const Resources& db,
+                   const std::vector<std::pair<ModelSpec, Instance>>& models) {
+    if(models.empty()) return;
+    require(models.size()<=2048 && scene.instances.size()<=2048-models.size(),"Too many actor instances");
+    const auto start=scene.sections.size(), v=scene.vertices.size(), i=scene.indices.size();
+    const auto objects=scene.instances.size();
+    require(v==scene.surfaces.size(),"Incomplete vertex attributes");
+    try {
+        for(const auto& pair:models) {
+            const auto& spec=pair.first;
+            const int id=static_cast<int>(scene.instances.size());
+            const auto first=scene.indices.size();
+            const auto hook=decode(scene,db.read(spec.body,2002),db.read(spec.body,3008),{},id,spec.skin);
+            if(!spec.head.empty()) decode(scene,db.read(spec.head,2002),db.read(spec.head,3008),hook,id,spec.face);
+            require(scene.indices.size()>first,"No visible PC model surfaces");
+            scene.instances.push_back(pair.second);
+        }
+        TextureSource source(db);
+        resolve(scene,source,start);
+    } catch(...) {
+        scene.vertices.resize(v); scene.surfaces.resize(v); scene.indices.resize(i);
+        scene.sections.resize(start); scene.instances.resize(objects);
+        throw;
+    }
+}
+
+void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance) {
+    append_models(scene,db,{{model,instance}});
 }
 } // namespace k1

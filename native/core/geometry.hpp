@@ -1,22 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "texture.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace k1 {
 class Resources;
 struct Position { float x = 0, y = 0, z = 0; };
+struct Surface {
+    Position normal{};
+    float u=0, v=0, lightU=0, lightV=0;
+};
+struct Instance {
+    Position origin{};
+    float yaw=0; // Radians from +Y toward +X. Actors face +Y at rest.
+    bool visible=true;
+    float lift=0; // Local Z offset for vertically sliding doors.
+};
+struct ModelSpec {
+    std::string body, skin, head, face;
+};
+struct Section {
+    std::uint32_t start=0, count=0;
+    std::string base, lightmap;
+    Position tint{1,1,1};
+    int object=-1;
+};
 
-// Pose-transformed, Z-up world coordinates, ready for R32_UINT indexed draws.
-// Visual geometry only. Walkability and collision require the WOK resources.
+// Room positions are already in world coordinates. Actor sections use
+// local coordinates with a separately updateable instance transform.
 struct Geometry {
     std::vector<Position> vertices;
     std::vector<std::uint32_t> indices;
     std::size_t rooms = 0;
+    std::vector<Surface> surfaces;
+    std::vector<Section> sections;
+    std::map<std::string,Texture> textures;
+    std::vector<Instance> instances;
 };
 
-// Loading is atomic. A missing room or invalid stream fails the whole layout.
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
+void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance);
+void append_models(Geometry& scene,const Resources& db,
+                   const std::vector<std::pair<ModelSpec, Instance>>& models);
 } // namespace k1

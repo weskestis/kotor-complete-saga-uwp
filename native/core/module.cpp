@@ -1,178 +1,341 @@
-// GOG PC 1.03 new-game module ingestion. See NOTICE-reconstruction.txt.
-// Native data-oriented port of the loading sequence, not the x86 heap layout.
+// GOG PC 1.03 module ingestion. See NOTICE-reconstruction.txt.
 // References below are swkotor1-reconstruction/src/derived at ac462c8c2cab.
 #include "module.hpp"
+#include "archive.hpp"
 #include "resources.hpp"
-
-#include <cmath>
-#include <cstring>
-#include <fstream>
-#include <map>
-#include <stdexcept>
-#include <string_view>
-#include <utility>
 
 namespace k1 {
 namespace {
-using Bytes = std::vector<std::uint8_t>;
-using View = std::string_view;
-using U32 = std::uint32_t;
+using namespace archive;
 namespace fs = std::filesystem;
 
-void ensure(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
-}
-
-View view(const Bytes& b) {
-    ensure(!b.empty(), "Empty PC module resource");
-    return {reinterpret_cast<const char*>(b.data()), b.size()};
-}
-
-// All address arithmetic takes place at host width. A view is relative to its
-// own section, so a bad list index cannot walk into adjacent resource data.
-View sub(View b, std::size_t offset, std::size_t size) {
-    ensure(offset <= b.size() && size <= b.size()-offset, "Invalid RIM or GFF offset");
-    return b.substr(offset, size);
-}
-U32 u32(View b, std::size_t offset) {
-    const auto v = sub(b, offset, 4);
-    U32 result = 0;
-    for (unsigned i = 0; i < 4; ++i)
-        result |= static_cast<U32>(static_cast<unsigned char>(v[i])) << (8*i);
-    return result;
-}
-View field16(View data, std::size_t offset) {
-    const auto name = sub(data, offset, 16);
-    return name.substr(0, name.find('\0'));
-}
-std::string lower(View name) {
-    std::string value(name);
-    for (char& c : value)
-        if ('A' <= c && c <= 'Z') c = static_cast<char>(c + ('a'-'A'));
-    return value;
-}
-
-// An archive owns no data. The caller keeps both backing buffers alive until
-// all selected resources have been converted into independent C++ objects.
-class Rim {
-    std::map<std::pair<std::string, U32>, View> entries_;
-public:
-    explicit Rim(const Bytes& bytes) {
-        const auto b = view(bytes);
-        ensure(sub(b, 0, 8) == "RIM V1.0", "Expected PC RIM V1.0");
-        const std::size_t n = u32(b, 12), offset = u32(b, 16);
-        ensure(offset >= 120 && n <= 65536, "Invalid RIM index");
-        const auto table = sub(b, offset, n*32);
-        for (std::size_t i = 0; i < n; ++i) {
-            const auto pos = i*32;
-            auto ref = lower(field16(table, pos));
-            const auto type = u32(table, pos+16);
-            const auto start = u32(table, pos+24), size = u32(table, pos+28);
-            ensure(!ref.empty() && start >= offset+table.size() && size, "Invalid RIM entry");
-            ensure(entries_.emplace(std::make_pair(ref, type), sub(b, start, size)).second,
-                   "Duplicate RIM resource name and type");
-        }
+void index_rim(Module& m, const Bytes& source) {
+    const auto b=view(source);
+    ensure(sub(b,0,8)=="RIM V1.0","Expected PC RIM V1.0");
+    const std::size_t n=u32(b,12), offset=u32(b,16);
+    ensure(offset>=120 && n<=65536 && b.size()<=64*1024*1024,"Invalid RIM index");
+    const auto table=sub(b,offset,n*32);
+    std::size_t left=b.size()-offset-table.size();
+    for (std::size_t i=0;i<n;++i) {
+        const auto pos=i*32;
+        auto ref=lower(field16(table,pos));
+        const auto type=u32(table,pos+16);
+        const auto start=u32(table,pos+24), size=u32(table,pos+28);
+        ensure(!ref.empty() && type<=65535 && start>=offset+table.size() && size && size<=left,
+               "Invalid RIM entry");
+        left-=size;
+        auto raw=sub(b,start,size);
+        ensure(m.files.emplace(std::make_pair(ref,static_cast<std::uint16_t>(type)),
+                               Bytes(raw.begin(),raw.end())).second,"Duplicate RIM resource");
     }
-    View get(const std::string& ref, U32 type, bool required = true) const {
-        auto it = entries_.find({ref, type});
-        if (it != entries_.end()) return it->second;
-        if (required) throw std::runtime_error("Missing module resource: " + ref);
-        return {};
+}
+
+Pose facing(float x,float y,float z,float angle) {
+    return {x,y,z,-std::sin(angle),std::cos(angle),0};
+}
+
+void items(const Gff& g,ObjectSpawn& o) {
+    auto bag=g.list("ItemList");
+    auto worn=g.list("Equip_ItemList");
+    ensure(bag.size()<=512 && worn.size()<=64,"Oversized inventory");
+    for (auto r:bag)
+        o.items.push_back({g.ref(r,"InventoryRes"),0,g.integer(r,"Dropable",1)!=0,g.integer(r,"Infinite")!=0});
+    for (auto r:worn)
+        o.items.push_back({g.ref(r,"EquippedRes"),g.kind(r),g.integer(r,"Dropable",1)!=0,false});
+}
+
+void creature(const Gff& g,ObjectSpawn& o) {
+    auto val=[&](View name,int fallback=0){return g.integer(0,name,fallback);};
+    auto script=[&](View name){return g.ref(0,name,false);};
+    o.name_ref=g.localized("FirstName",0,true,&o.local_name);
+    o.last_name_ref=g.localized("LastName",0,false);
+    o.appearance=g.word("Appearance_Type");
+    o.gender=val("Gender");
+    o.race=val("Race");
+    o.subrace=val("SubraceIndex");
+    o.portrait=val("PortraitId");
+    o.faction=val("FactionID");
+    o.alignment=val("GoodEvil",50);
+    o.body_variation=val("BodyVariation");
+    o.texture_variation=val("TextureVar");
+    o.natural_ac=val("NaturalAC");
+    o.walk_rate=val("WalkRate");
+    o.base_hp=val("HitPoints");
+    o.max_hp=val("MaxHitPoints",o.base_hp);
+    o.hp=val("CurrentHitPoints",o.max_hp);
+    o.max_force=val("ForcePoints");
+    o.force=val("CurrentForce",o.max_force);
+    o.sound_set=val("SoundSetFile");
+    o.challenge=g.number(0,"ChallengeRating");
+    o.abilities={val("Str"),val("Dex"),val("Con"),val("Int"),val("Wis"),val("Cha")};
+    o.save_bonus={val("FortBonus",val("fortbonus")),val("RefBonus",val("refbonus")),
+                  val("WillBonus",val("willbonus"))};
+    o.on_heartbeat=script("ScriptHeartbeat");
+    o.on_notice=script("ScriptOnNotice");
+    o.on_spell=script("ScriptSpellAt");
+    o.on_attacked=script("ScriptAttacked");
+    o.on_damaged=script("ScriptDamaged");
+    o.on_disturbed=script("ScriptDisturbed");
+    o.on_end_round=script("ScriptEndRound");
+    o.on_end_dialogue=script("ScriptEndDialogu");
+    o.on_dialogue=script("ScriptDialogue");
+    o.on_spawn=script("ScriptSpawn");
+    o.on_rest=script("ScriptRested");
+    o.on_death=script("ScriptDeath");
+    o.on_user=script("ScriptUserDefine");
+    o.on_blocked=script("ScriptOnBlocked");
+    auto skills=g.list("SkillList");
+    ensure(skills.size()<=o.skills.size(),"Too many K1 skills");
+    for (std::size_t i=0;i<skills.size();++i) o.skills[i]=g.integer(skills[i],"Rank");
+    for (auto r:g.list("FeatList")) o.feats.push_back(g.integer(r,"Feat"));
+    for (auto r:g.list("SpecAbilityList")) o.special_powers.push_back(g.integer(r,"Spell"));
+    auto classes=g.list("ClassList");
+    ensure(classes.size()<=8,"Too many K1 classes");
+    for (auto r:classes) {
+        SpawnClass c;
+        c.id=g.integer(r,"Class");
+        c.level=g.integer(r,"ClassLevel");
+        for (auto spell:g.list("KnownList0",false,r)) c.powers.push_back(g.integer(spell,"Spell"));
+        o.classes.push_back(std::move(c));
     }
+    items(g,o);
+}
+
+ObjectSpawn decode_spawn(ObjectKind kind, const std::string& ref, const Gff& g) {
+    using K=ObjectKind;
+    ObjectSpawn o;
+    o.kind=kind;
+    o.resref=ref;
+    ensure(g.ref(0,kind==K::Store ? "ResRef" : "TemplateResRef")==ref,"Mismatched object template");
+    auto n=[&](View name,int fallback=0){return g.integer(0,name,fallback);};
+    auto script=[&](View name){return g.ref(0,name,false);};
+    o.tag=g.text(0,"Tag");
+    o.plot=n("Plot")!=0;
+    o.min_one_hp=n("Min1HP")!=0;
+    o.party_interact=n("PartyInteract",1)!=0;
+    o.conversation=script("Conversation");
+    if (kind==K::Creature) {
+        creature(g,o);
+        return o;
+    }
+    const bool long_name=kind==K::Waypoint || kind==K::Trigger || kind==K::Encounter || kind==K::Item;
+    o.name_ref=g.localized(long_name?"LocalizedName":"LocName",0,false,&o.local_name);
+    o.appearance=n("Appearance");
+    o.faction=n("Faction");
+    o.type=n("Type");
+    o.portrait=n("PortraitId");
+    o.active=n("Active",1)!=0;
+    o.on_heartbeat=script("OnHeartbeat");
+    o.on_user=script("OnUserDefined");
+    if (kind==K::Trigger || kind==K::Door || kind==K::Placeable) {
+        o.trap=n("TrapFlag")!=0;
+        o.trap_once=n("TrapOneShot")!=0;
+        o.trap_type=n("TrapType");
+        o.disarm_dc=n("DisarmDC");
+        o.detect_dc=n("TrapDetectDC");
+        o.key_name=g.text(0,"KeyName",false);
+        o.remove_key=n("AutoRemoveKey")!=0;
+        o.on_disarm=script("OnDisarm");
+        o.on_trap=script("OnTrapTriggered");
+        o.on_click=script("OnClick");
+    }
+    if (kind==K::Door || kind==K::Placeable) {
+        o.generic_type=n("GenericType");
+        o.animation_state=n("AnimationState");
+        o.locked=n("Locked")!=0;
+        o.lockable=n("Lockable")!=0;
+        o.key_required=n("KeyRequired")!=0;
+        o.open_dc=n("OpenLockDC");
+        o.close_dc=n("CloseLockDC");
+        o.is_static=n("Static")!=0;
+        o.usable=n("Useable",kind==K::Door ? 1:0)!=0;
+        o.has_inventory=n("HasInventory")!=0;
+        o.computer=n("IsComputer")!=0;
+        o.base_hp=o.max_hp=n("HP");
+        o.hp=n("CurrentHP",o.max_hp);
+        o.hardness=n("Hardness");
+        o.save_bonus={n("Fort"),n("Ref"),n("Will")};
+        o.on_open=script("OnOpen");
+        o.on_closed=script("OnClosed");
+        o.on_damaged=script("OnDamaged");
+        o.on_death=script("OnDeath");
+        o.on_lock=script("OnLock");
+        o.on_unlock=script("OnUnlock");
+        o.on_attacked=script("OnMeleeAttacked");
+        o.on_spell=script("OnSpellCastAt");
+        o.on_fail_to_open=script("OnFailToOpen");
+        o.on_end_dialogue=script("OnEndDialogue");
+        o.on_disturbed=script("OnInvDisturbed");
+        o.on_used=script("OnUsed");
+        items(g,o);
+    } else if (kind==K::Trigger) {
+        o.on_heartbeat=script("ScriptHeartbeat");
+        o.on_enter=script("ScriptOnEnter");
+        o.on_exit=script("ScriptOnExit");
+        o.on_user=script("ScriptUserDefine");
+    } else if (kind==K::Waypoint) {
+        o.has_map_note=n("HasMapNote")!=0;
+        o.map_note_enabled=n("MapNoteEnabled")!=0;
+        o.map_note_ref=g.localized("MapNote",0,false);
+    } else if (kind==K::Encounter) {
+        o.max_creatures=n("MaxCreatures");
+        o.respawns=n("Respawns");
+        o.reset=n("Reset")!=0;
+        o.reset_time=n("ResetTime");
+        o.player_only=n("PlayerOnly")!=0;
+        o.on_enter=script("OnEntered");
+        o.on_exit=script("OnExit");
+        o.on_exhausted=script("OnExhausted");
+        for (auto r:g.list("CreatureList"))
+            o.choices.push_back({g.ref(r,"ResRef"),g.number(r,"CR"),g.integer(r,"SingleSpawn")!=0});
+    } else if (kind==K::Store) {
+        o.on_open=script("OnOpenStore");
+        o.mark_up=n("MarkUp");
+        o.mark_down=n("MarkDown");
+        o.buy_sell=n("BuySellFlag");
+        items(g,o);
+    } else if (kind==K::Sound) {
+        o.volume=n("Volume");
+        o.interval=n("Interval");
+        o.interval_variation=n("IntervalVrtn");
+        o.near_distance=g.number(0,"MinDistance");
+        o.far_distance=g.number(0,"MaxDistance");
+        o.looping=n("Looping")!=0;
+        o.positional=n("Positional")!=0;
+        o.continuous=n("Continuous")!=0;
+        o.random=n("Random")!=0;
+        for (auto r:g.list("Sounds")) o.sounds.push_back(g.ref(r,"Sound"));
+    }
+    return o;
+}
+
+struct ObjectType { ObjectKind kind; std::uint16_t type; View signature, list; U32 record; };
+constexpr ObjectType object_types[]={
+    {ObjectKind::Creature,2027,"UTC V3.2","Creature List",4},
+    {ObjectKind::Door,2042,"UTD V3.2","Door List",8},
+    {ObjectKind::Placeable,2044,"UTP V3.2","Placeable List",9},
+    {ObjectKind::Trigger,2032,"UTT V3.2","TriggerList",1},
+    {ObjectKind::Waypoint,2058,"UTW V3.2","WaypointList",5},
+    {ObjectKind::Encounter,2040,"UTE V3.2","Encounter List",7},
+    {ObjectKind::Item,2025,"UTI V3.2","List",0},
+    {ObjectKind::Store,2051,"UTM V3.2","StoreList",11},
+    {ObjectKind::Sound,2035,"UTS V3.2","SoundList",6}
 };
 
-// Typed GFF V3.2 reads. 0866/0904 distinguish IFO and ARE even though they
-// share a layout. 0891/0939 resolve a label before reading the field's type.
-class Gff {
-    View structs_, fields_, labels_, data_, indices_, lists_;
-    struct Field { U32 type, value; };
-    Field find(U32 record, View name, U32 expected, bool required = true) const {
-        const auto row = sub(structs_, 12ull*record, 12);
-        const std::size_t offset = u32(row, 4), count = u32(row, 8);
-        ensure(count <= 2048, "Too many fields in GFF record");
-        if (count > 1) {
-            ensure(offset%4 == 0, "Unaligned GFF field index");
-            sub(indices_, offset, 4*count);
+void place(ObjectSpawn& o,const Gff& git,U32 r) {
+    using K=ObjectKind;
+    auto f=[&](View field){return git.number(r,field);};
+    if (o.kind==K::Door || o.kind==K::Placeable) {
+        o.bearing=f("Bearing");
+        o.pose=facing(f("X"),f("Y"),f("Z"),o.bearing);
+    } else {
+        o.pose={f("XPosition"),f("YPosition"),f("ZPosition"),
+                f("XOrientation"),f("YOrientation"),f("ZOrientation")};
+        if (o.pose.dir_x || o.pose.dir_y) o.bearing=std::atan2(-o.pose.dir_x,o.pose.dir_y);
+    }
+    if (o.kind==K::Door || o.kind==K::Trigger || o.kind==K::Waypoint) {
+        auto tag=git.text(r,"Tag",false);
+        if (!tag.empty()) o.tag=std::move(tag);
+        o.linked_to=git.text(r,"LinkedTo",false);
+        o.linked_module=git.ref(r,"LinkedToModule",false);
+        o.link_flags=git.integer(r,"LinkedToFlags");
+        o.destination_ref=git.localized("TransitionDestin",r,false);
+    }
+    if (o.kind==K::Waypoint) {
+        o.name_ref=git.localized("LocalizedName",r,false,&o.local_name);
+        o.has_map_note=git.integer(r,"HasMapNote")!=0;
+        o.map_note_enabled=git.integer(r,"MapNoteEnabled")!=0;
+        o.map_note_ref=git.localized("MapNote",r,false);
+    }
+    if (o.kind==K::Trigger || o.kind==K::Encounter) {
+        auto points=git.list("Geometry",false,r);
+        ensure(points.size()<=512,"Too many trigger vertices");
+        for (auto p:points) {
+            const bool t=o.kind==K::Trigger;
+            auto x=o.pose.x+git.number(p,t ? "PointX":"X");
+            auto y=o.pose.y+git.number(p,t ? "PointY":"Y");
+            auto z=o.pose.z+git.number(p,t ? "PointZ":"Z");
+            ensure(std::isfinite(x)&&std::isfinite(y)&&std::isfinite(z),"Nonfinite trigger point");
+            o.polygon.push_back({x,y,z});
         }
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto id = count == 1 ? offset : u32(indices_, offset+4*i);
-            const auto field = sub(fields_, 12*id, 12);
-            if (field16(labels_, 16ull*u32(field, 4)) != name) continue;
-            const auto type = u32(field, 0);
-            ensure(type == expected, "Unexpected GFF field type");
-            return {type, u32(field, 8)};
+        for (auto p:git.list("SpawnPointList",false,r))
+            o.spawn_points.push_back(facing(git.number(p,"X"),git.number(p,"Y"),git.number(p,"Z"),
+                                            git.number(p,"Orientation")));
+    }
+}
+
+void load_objects(Module& m,const Gff& git,const Resources* db) {
+    // 0959 area_creatures_00504a70, then the other GIT lists. Repeated rows
+    // sharing one template receive independent state and authored transforms.
+    for (const auto& spec:object_types) {
+        const auto rows=git.list(spec.list);
+        ensure(rows.empty() || git.uses_templates(),"Embedded save objects unsupported");
+        ensure(rows.size()<=1024 && m.objects.size()+rows.size()<=2048,"Oversized object list");
+        std::map<std::string,ObjectSpawn> loaded;
+        for (auto r:rows) {
+            if (git.kind(r)!=spec.record) continue;
+            auto ref=git.ref(r,spec.kind==ObjectKind::Store ? "ResRef":"TemplateResRef",false);
+            if (ref.empty()) {
+                ensure(spec.kind!=ObjectKind::Creature,"Missing creature reference");
+                continue;
+            }
+            auto found=loaded.find(ref);
+            if (found==loaded.end()) {
+                if (!m.has(ref,spec.type,db) && spec.kind!=ObjectKind::Creature) {
+                    // Early room-only installs omit shared templates.bif. Keep
+                    // placement and transitions usable with a partial archive.
+                    ObjectSpawn o;
+                    o.kind=spec.kind;
+                    o.resref=ref;
+                    found=loaded.emplace(ref,std::move(o)).first;
+                } else {
+                    found=loaded.emplace(ref,m.spawn(spec.kind,ref,db)).first;
+                }
+            }
+            auto& o=m.objects.emplace_back(found->second);
+            place(o,git,r);
+            if (o.kind==ObjectKind::Creature) m.creatures.push_back(o);
         }
-        if (required) throw std::runtime_error("Missing GFF field: " + std::string(name));
-        return {0xffffffffu, 0};
     }
-public:
-    Gff(View bytes, View signature) {
-        ensure(sub(bytes, 0, 8) == signature, "Unexpected GFF signature");
-        std::size_t end = 56;
-        auto section = [&](std::size_t at, std::size_t stride) {
-            const std::size_t pos = u32(bytes, at), n = u32(bytes, at+4);
-            ensure(pos >= end, "Overlapping GFF sections");
-            auto result = sub(bytes, pos, n*stride);
-            end = pos + result.size();
-            return result;
-        };
-        structs_ = section(8, 12);
-        fields_ = section(16, 12);
-        labels_ = section(24, 16);
-        data_ = section(32, 1);
-        indices_ = section(40, 1);
-        lists_ = section(48, 1);
-        ensure(kind(0) == 0xffffffffu, "Invalid GFF root");
+    for (auto r:git.list("CameraList")) {
+        ModuleCamera camera;
+        camera.id=git.integer(r,"CameraID");
+        auto pos=git.vector(r,"Position",false);
+        camera.pose={pos[0],pos[1],pos[2]};
+        camera.orientation=git.vector(r,"Orientation",true);
+        camera.pitch=git.number(r,"Pitch");
+        camera.height=git.number(r,"Height");
+        camera.fov=git.number(r,"FieldOfView");
+        m.cameras.push_back(camera);
     }
-    U32 kind(U32 id) const { return u32(structs_, 12ull*id); }
-    std::vector<U32> list(View name, bool required = false) const {
-        const auto f = find(0, name, 15, required);
-        if (f.type != 15) return {};
-        const std::size_t at = f.value, n = u32(lists_, at);
-        ensure(at%4 == 0 && n <= 8192, "Invalid GFF list");
-        const auto payload = sub(lists_, at+4, 4*n);
-        std::vector<U32> rows;
-        rows.reserve(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            const auto id = u32(payload, 4*i);
-            ensure(id && id < structs_.size()/12, "Invalid GFF list record");
-            rows.push_back(id);
+    auto props=git.child("AreaProperties");
+    if (props!=absent) {
+        m.music_day=git.integer(props,"MusicDay");
+        m.music_night=git.integer(props,"MusicNight");
+        m.music_battle=git.integer(props,"MusicBattle");
+        m.ambient_day=git.integer(props,"AmbientSndDay");
+        m.ambient_night=git.integer(props,"AmbientSndNight");
+    }
+}
+void paths(Module& m,const Gff& g) {
+    auto points=g.list("Path_Points"), links=g.list("Path_Conections");
+    std::size_t total=0;
+    for (auto r:points) {
+        PathPoint pt;
+        pt.x=g.number(r,"X");
+        pt.y=g.number(r,"Y");
+        const std::size_t first=g.field(r,"First_Conection",4), n=g.field(r,"Conections",4);
+        ensure(!n || (first<=links.size() && n<=links.size()-first),"Bad PTH span");
+        total+=n;
+        ensure(total<=65536,"Too many PTH edges");
+        for (std::size_t i=0;i<n;++i) {
+            auto target=g.field(links[first+i],"Destination",4,absent);
+            ensure(target<points.size(),"Bad PTH destination");
+            pt.links.push_back(target);
         }
-        return rows;
+        m.path_points.push_back(std::move(pt));
     }
-    std::string ref(U32 row, View name, bool required = true) const {
-        const auto f = find(row, name, 11, required);
-        if (f.type != 11) return {};
-        const auto n = static_cast<unsigned char>(sub(data_, f.value, 1)[0]);
-        const auto value = sub(data_, f.value+1ull, n);
-        ensure(n <= 16 && (!required || n) && value.find('\0') == View::npos,
-               "Invalid GFF resource reference");
-        return lower(value);
-    }
-    std::string text(U32 row, View name) const {
-        const auto at = find(row, name, 10).value, n = u32(data_, at);
-        ensure(n <= 1024, "Oversized module label");
-        return std::string(sub(data_, at+4ull, n));
-    }
-    U32 localized(View name) const {
-        const auto at = find(0, name, 12).value;
-        const auto block = sub(data_, at+4ull, u32(data_, at));
-        ensure(block.size() >= 8, "Invalid GFF localized name");
-        return u32(block, 0); // 0xffffffff means no TLK entry
-    }
-    std::uint16_t word(View name) const {
-        return static_cast<std::uint16_t>(find(0, name, 2).value);
-    }
-    float number(U32 row, View name) const {
-        const auto bits = find(row, name, 8, false).value;
-        float value;
-        static_assert(sizeof(value) == sizeof(bits), "GFF requires 32-bit floats");
-        std::memcpy(&value, &bits, sizeof(value));
-        ensure(std::isfinite(value), "Nonfinite GFF position or orientation");
-        return value;
-    }
-    bool uses_templates() const { return (find(0, "UseTemplates", 0).value & 255u) != 0; }
-};
+}
 
 Bytes read_file(const fs::path& path) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -199,64 +362,126 @@ fs::path locate(const fs::path& root, const std::string& name, bool directory) {
 }
 } // namespace
 
-Module parse_module(const Bytes& area_rim, const Bytes& template_rim, const Resources* global) {
-    const Rim archive(area_rim), templates(template_rim);
-    const Gff ifo(archive.get("module", 2014), "IFO V3.2");
+bool ObjectSpawn::contains(float x,float y) const {
+    if (polygon.size()<3) return false;
+    bool in=false;
+    const auto* prev=&polygon.back();
+    for (const auto& p:polygon) {
+        if ((p.y>y)!=(prev->y>y)) {
+            const double t=(static_cast<double>(y)-p.y)/(static_cast<double>(prev->y)-p.y);
+            if (x<p.x+t*(static_cast<double>(prev->x)-p.x)) in=!in;
+        }
+        prev=&p;
+    }
+    return in;
+}
+
+const ObjectSpawn* Module::find(std::string name,std::size_t nth) const {
+    name=lower(name);
+    if (!name.empty()) for (const auto& o:objects)
+        if (lower(o.tag)==name && !nth--) return &o;
+    return nullptr;
+}
+
+bool Module::has(std::string ref,std::uint16_t type,const Resources* global) const {
+    return files.count({lower(ref),type}) || (global && global->has(ref,type));
+}
+
+Bytes Module::read(std::string ref,std::uint16_t type,const Resources* global) const {
+    ref=lower(ref);
+    auto it=files.find({ref,type});
+    if (it!=files.end()) return it->second;
+    if (global) return global->read(ref,type);
+    throw std::runtime_error("Missing module resource: "+ref);
+}
+
+ObjectSpawn Module::spawn(ObjectKind kind,std::string ref,const Resources* global) const {
+    ref=lower(ref);
+    for (const auto& spec:object_types) if (spec.kind==kind) {
+        auto bytes=read(ref,spec.type,global);
+        return decode_spawn(kind,ref,Gff(view(bytes),spec.signature));
+    }
+    throw std::runtime_error("Invalid spawn type");
+}
+
+ItemTemplate Module::item(std::string ref,const Resources* global) const {
+    ref=lower(ref);
+    auto bytes=read(ref,2025,global);
+    const Gff g(view(bytes),"UTI V3.2");
+    ItemTemplate t;
+    t.resref=ref;
+    t.tag=g.text(0,"Tag");
+    t.name_ref=g.localized("LocalizedName",0,false,&t.local_name);
+    t.description_ref=g.localized("Description",0,false);
+    t.identified_ref=g.localized("DescIdentified",0,false);
+    t.base_item=g.integer(0,"BaseItem");
+    t.stack=g.integer(0,"StackSize",1);
+    t.charges=g.integer(0,"Charges");
+    t.cost=g.integer(0,"Cost");
+    t.add_cost=g.integer(0,"AddCost");
+    t.model_variation=g.integer(0,"ModelVariation");
+    t.body_variation=g.integer(0,"BodyVariation");
+    t.texture_variation=g.integer(0,"TextureVar");
+    t.plot=g.integer(0,"Plot")!=0;
+    t.identified=g.integer(0,"Identified")!=0;
+    for (auto r:g.list("PropertiesList"))
+        t.properties.push_back({g.integer(r,"PropertyName"),g.integer(r,"Subtype"),g.integer(r,"CostTable"),
+                                g.integer(r,"CostValue"),g.integer(r,"Param1"),g.integer(r,"Param1Value"),
+                                g.integer(r,"ChanceAppear",100),g.integer(r,"UpgradeType",-1)});
+    return t;
+}
+
+Module parse_module(const Bytes& area_rim,const Bytes& template_rim,const Resources* global) {
+    Module result;
+    index_rim(result,area_rim);
+    index_rim(result,template_rim);
+    auto resource=[&](const std::string& ref,std::uint16_t type) {
+        auto it=result.files.find({ref,type});
+        if (it==result.files.end()) throw std::runtime_error("Missing module resource: "+ref);
+        return view(it->second);
+    };
+    const Gff ifo(resource("module",2014),"IFO V3.2");
     // 0890 module_load_004c9050 selects Area_Name in Mod_Area_list[0].
     const auto areas = ifo.list("Mod_Area_list", true);
     ensure(!areas.empty(), "Empty module area list");
-    Module result;
     result.area = ifo.ref(areas.front(), "Area_Name");
     ensure(result.area == ifo.ref(0, "Mod_Entry_Area"), "Module entry area mismatch");
     result.entry = {ifo.number(0, "Mod_Entry_X"), ifo.number(0, "Mod_Entry_Y"),
                     ifo.number(0, "Mod_Entry_Z"), ifo.number(0, "Mod_Entry_Dir_X"),
                     ifo.number(0, "Mod_Entry_Dir_Y"), 0};
+    result.vo_id=ifo.text(0,"Mod_VO_ID",false);
+    result.on_load=ifo.ref(0,"Mod_OnModLoad",false);
+    result.on_start=ifo.ref(0,"Mod_OnModStart",false);
+    result.on_client_enter=ifo.ref(0,"Mod_OnClientEntr",false);
+    result.on_client_leave=ifo.ref(0,"Mod_OnClientLeav",false);
+    result.on_acquire=ifo.ref(0,"Mod_OnAcquirItem",false);
+    result.on_unacquire=ifo.ref(0,"Mod_OnUnAqreItem",false);
+    result.on_activate=ifo.ref(0,"Mod_OnActvtItem",false);
+    result.on_player_death=ifo.ref(0,"Mod_OnPlrDeath",false);
+    result.on_player_dying=ifo.ref(0,"Mod_OnPlrDying",false);
+    result.on_player_level=ifo.ref(0,"Mod_OnPlrLvlUp",false);
+    result.on_module_heartbeat=ifo.ref(0,"Mod_OnHeartbeat",false);
+    result.on_module_user=ifo.ref(0,"Mod_OnUsrDefined",false);
 
     // 0901 area_load_0050e190 reads the properties and rooms before objects.
-    const Gff area(archive.get(result.area, 2012), "ARE V3.2");
+    const Gff area(resource(result.area, 2012), "ARE V3.2");
     result.name_ref = area.localized("Name");
     result.tag = area.text(0, "Tag");
     result.on_enter = area.ref(0, "OnEnter", false);
+    result.on_exit=area.ref(0,"OnExit",false);
+    result.on_heartbeat=area.ref(0,"OnHeartbeat",false);
+    result.on_user=area.ref(0,"OnUserDefined",false);
+    result.unescapable=area.integer(0,"Unescapable")!=0;
+    result.no_hang_back=area.integer(0,"NoHangBack")!=0;
     for (auto room : area.list("Rooms"))
         result.rooms.push_back(lower(area.text(room, "RoomName")));
 
-    const Gff git(archive.get(result.area, 2023), "GIT V3.2");
+    const Gff git(resource(result.area, 2023), "GIT V3.2");
     result.doors = git.list("Door List").size();
     result.placeables = git.list("Placeable List").size();
-    // 0959 area_creatures_00504a70, template path. Keep GIT instance order,
-    // accept only type 4 and default an absent coordinate to zero. Stop at
-    // authored transforms. Spawning into the world requires the walkmesh.
-    const auto actors = git.list("Creature List");
-    ensure(actors.empty() || git.uses_templates(), "Embedded save creatures unsupported");
-    std::map<std::string, CreatureSpawn> loaded;
-    for (auto record : actors) {
-        if (git.kind(record) != 4) continue;
-        const auto name = git.ref(record, "TemplateResRef");
-        auto found = loaded.find(name);
-        if (found == loaded.end()) {
-            Bytes fallback;
-            View raw = templates.get(name, 2027, false);
-            if (raw.empty() && global) {
-                fallback = global->read(name, 2027);
-                raw = view(fallback);
-            }
-            if (raw.empty()) throw std::runtime_error("Missing creature template: " + name);
-            const Gff utc(raw, "UTC V3.2");
-            ensure(utc.ref(0, "TemplateResRef") == name, "Mismatched creature template");
-            CreatureSpawn actor;
-            actor.resref = name;
-            actor.tag = utc.text(0, "Tag");
-            actor.appearance = utc.word("Appearance_Type");
-            actor.name_ref = utc.localized("FirstName");
-            found = loaded.emplace(name, std::move(actor)).first;
-        }
-        result.creatures.push_back(found->second);
-        result.creatures.back().pose = {
-            git.number(record, "XPosition"), git.number(record, "YPosition"),
-            git.number(record, "ZPosition"), git.number(record, "XOrientation"),
-            git.number(record, "YOrientation"), git.number(record, "ZOrientation")
-        };
-    }
+    load_objects(result,git,global);
+    if (result.has(result.area,3003))
+        paths(result,Gff(resource(result.area,3003),"PTH V3.2"));
     return result;
 }
 

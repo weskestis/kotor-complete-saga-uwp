@@ -1,0 +1,116 @@
+// Synthetic graph tests and optional validation against a private PC install.
+#include "dialog.hpp"
+#include "module.hpp"
+#include "resources.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+void require(bool value) {
+    if (!value) throw std::runtime_error("K1 dialogue check failed");
+}
+template<class F> void rejects(const F& test) {
+    try { test(); }
+    catch (const std::exception&) {return;}
+    throw std::runtime_error("Invalid dialogue accepted");
+}
+}
+
+void test_dialog() {
+    using namespace k1;
+    Dialog d;
+    d.entries.resize(3); d.replies.resize(3);
+    d.starts={{1,"locked"},{0,""}};
+    d.entries[0].script="unlock";
+    d.entries[0].links={{2,"forbidden"},{1,"open"},{0,""}};
+    d.replies[1].links={{0,"forbidden"},{2,"passed"}};
+    d.replies[1].script="pass";
+    d.replies[0].links={{0,"",true}};
+    d.on_end="done";
+    d.on_abort="abort";
+    bool open=false,passed=false;
+    std::vector<std::string> actions;
+    DialogCallbacks cb;
+    cb.condition=[&](const std::string& name) {
+        return (open && name=="open") || (passed && name=="passed");
+    };
+    cb.action=[&](const std::string& name) {
+        if(name=="unlock") open=true;
+        if(name=="pass") passed=true;
+        actions.push_back(name);
+    };
+    Conversation c;
+    require(c.start(d,cb) && c.entry==0 && c.active && c.replies==std::vector<std::size_t>({1,0}));
+    rejects([&]{ c.start(d,cb); });
+    rejects([&]{ c.advance(d,2,cb); });
+    require(c.advance(d,1,cb) && c.entry==0); // cycle advances by one choice
+    require(c.advance(d,0,cb) && c.entry==2 && c.replies.empty());
+    require(!c.advance(d,0,cb) && !c.active && !c.advance(d,0,cb));
+    require(actions==std::vector<std::string>({"unlock","unlock","pass","done"}));
+    require(c.start(d,cb));
+    c.abort(d,cb);
+    c.abort(d,cb);
+    require(!c.active && actions.size()==6 && actions.back()=="abort");
+    d.starts={{0,"locked"}};
+    require(!c.start(d,cb) && !c.active);
+    rejects([&]{ parse_dialog({}); });
+    rejects([&]{ parse_dialog({'D','L','G',' ','V','3','.','2'}); });
+    ObjectSpawn trigger;
+    trigger.polygon={{4,8,0},{4,1,0},{1,1,0},{1,5,0},{2,4,0}};
+    require(trigger.contains(3,4) && !trigger.contains(2,6) && !trigger.contains(0,4));
+}
+
+void test_dialog_pc(const std::filesystem::path& root) {
+    using namespace k1;
+    Resources db(root);
+    const auto m=load_module(root,"end_m01aa",&db);
+    require(m.objects.size()==218 && m.cameras.size()==40 && m.path_points.size()==77);
+    require(m.has(m.on_enter,2010,&db) && m.has("end_trask01",2029));
+    auto d=load_dialog(m,db,"end_trask01");
+    require(d.starts.size()==19 && d.entries.size()>55 && d.replies.size()>71);
+    Conversation c;
+    DialogCallbacks cb;
+    std::string fired;
+    cb.condition=[&](const std::string& s){return s==d.starts.front().active;};
+    cb.action=[&](const std::string& s){fired=s;};
+    require(c.start(d,cb) && c.entry==54 && c.replies.front()==71 && !fired.empty());
+    require(m.has(fired,2010,&db) && c.advance(d,0,cb) && c.entry==55);
+    c.abort(d,cb);
+    cb.condition={};
+    require(c.start(d,cb) && c.entry==0 && !d.entries[c.entry].text.empty());
+    require(!c.advance(d,0,cb));
+    auto raw=m.read("end_trask01",2029);
+    for (auto i : {8,16,24,32,40,48}) {
+        auto broken=raw;
+        std::fill_n(broken.begin()+i,4,255);
+        rejects([&]{parse_dialog(broken,&db);});
+    }
+    raw.pop_back();
+    rejects([&]{parse_dialog(raw,&db);});
+    if(!db.has("g_w_blstrpstl001",2025)) return; // 0.3.0 room-only fixture
+    std::size_t areas=0, objects=0, dialogs=0, entries=0, replies=0, items=0;
+    for (auto& f:std::filesystem::directory_iterator(root/"modules")) {
+        auto name=f.path().stem().string();
+        auto ext=f.path().extension().string();
+        if ((ext!=".rim" && ext!=".RIM") ||
+            (name.size()>=2 && (name.substr(name.size()-2)=="_s" || name.substr(name.size()-2)=="_S"))) continue;
+        auto area=load_module(root,name,&db);
+        ++areas; objects+=area.objects.size();
+        for (const auto& o:area.objects)
+            for (const auto& i:o.items) {
+                require(!area.item(i.resref,&db).resref.empty());
+                ++items;
+            }
+        for (const auto& file:area.files) {
+            if (file.first.second!=2029) continue;
+            auto graph=parse_dialog(file.second,&db);
+            ++dialogs; entries+=graph.entries.size(); replies+=graph.replies.size();
+        }
+    }
+    if (areas==117)
+        require(objects==11857 && dialogs==1135 && entries==21581 && replies==23854 && items==5147);
+}

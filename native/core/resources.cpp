@@ -138,7 +138,7 @@ std::string english(const std::uint8_t* bytes, std::size_t length) {
 }
 } // namespace
 
-Resources::Resources(const std::filesystem::path& root) {
+Resources::Resources(const std::filesystem::path& root) : root_(root) {
     const auto files = list(root, true);
     File key(required(files, "chitin.key"));
     const Bytes raw = key.part(0, key.size, 16 * MiB);
@@ -209,6 +209,21 @@ std::string Resources::text(std::uint32_t ref) const {
     const auto len = le32(dialog_,pos+32);
     check(len <= MiB, "TLK string too large");
     return english(dialog_.data() + textOffset_ + le32(dialog_,pos+28),len);
+}
+
+std::string Resources::sound(std::uint32_t ref) const {
+    if(ref==0xffffffffu) return {};
+    check(ref<strings_,"Invalid TLK sound reference");
+    const std::size_t pos=20+40ull*ref;
+    return (le32(dialog_,pos)&2)?field(dialog_,pos+4,16):std::string{};
+}
+
+bool Resources::has(std::string ref, std::uint16_t type) const {
+    ref=lower(std::move(ref));
+    if (const auto ext=extension(type))
+        if (overrides_.count(ref+"."+ext)) return true;
+    const auto it=index_.find({ref,type});
+    return it!=index_.end() && data_.count(archives_[it->second>>20].name)!=0;
 }
 
 std::vector<std::uint8_t> Resources::read(std::string ref, std::uint16_t type) const {

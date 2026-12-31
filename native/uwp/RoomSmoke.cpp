@@ -17,7 +17,8 @@ static void need(bool ok, const char* message) {
 }
 
 static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* context, k1::RoomView& view,
-                                 k1::RoomCamera camera, UINT w, UINT h) {
+                                 k1::RoomCamera camera, UINT w, UINT h,
+                                 const std::vector<k1::Instance>* objects=nullptr) {
     D3D11_TEXTURE2D_DESC t{};
     t.Width = w;
     t.Height = h;
@@ -32,7 +33,7 @@ static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* cont
     t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     t.BindFlags = 0;
     need(SUCCEEDED(device->CreateTexture2D(&t, nullptr, staging.GetAddressOf())), "Test staging texture");
-    view.draw(context, target.Get(), w, h, camera);
+    view.draw(context, target.Get(), w, h, camera,objects);
     context->CopyResource(staging.Get(), output.Get());
     std::vector<Pixel> pixels(w * h);
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -74,9 +75,39 @@ int wmain(int argc, wchar_t** argv) try {
     need(first[80*240+60] == wall[80*240+60] && first[80*240+180] != wall[80*240+180], "Panel mirrored or missing");
     (void)frame({}, 173, 101);
     need(wall == frame(), "Resize round trip");
+    // A BC1 red wall sampled through a quarter-intensity baked lightmap.
+    // Put a half-transparent BC3 blue object in front and move it left.
+    auto& red=mesh.textures["red"];
+    red.width=red.height=4;
+    red.format=k1::PixelFormat::BC1;
+    red.pixels={0,248,0,0,0,0,0,0};
+    auto& light=mesh.textures["lm"];
+    light.width=light.height=1;
+    light.pixels={64,64,64,255};
+    auto& blue=mesh.textures["blue"];
+    blue.width=blue.height=4;
+    blue.format=k1::PixelFormat::BC3;
+    blue.blend=k1::Blend::Alpha;
+    blue.pixels={128,0,0,0,0,0,0,0,31,0,0,0,0,0,0,0};
+    mesh.indices.insert(mesh.indices.end(),{0,1,2,0,2,3});
+    mesh.surfaces.resize(mesh.vertices.size());
+    mesh.sections={{0,6,"red","lm"},{6,6,"blue","lm",{1,1,1},0}};
+    mesh.instances.resize(1);
+    view.load(device.Get(),argv[1],mesh);
+    const auto layered=frame();
+    const auto redPixel=layered[80*240+60],mixPixel=layered[80*240+180];
+    need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
+    need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
+         (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
+    mesh.instances.front().origin.x=-1.7f;
+    auto moved=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
+    need(moved[80*240+60]==mixPixel && moved[80*240+180]==redPixel,"Instance transform");
+    mesh.instances.front().visible=false;
+    auto hidden=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
+    need(hidden[80*240+60]==redPixel && hidden[80*240+180]==redPixel,"Hidden model");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed packaged shaders, depth, handedness, yaw, resize and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

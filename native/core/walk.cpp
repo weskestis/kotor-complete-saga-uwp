@@ -327,6 +327,7 @@ WalkMesh load_walk(const Resources& db,std::string layout) {
         if(!(input>>name>>origin.x>>origin.y>>origin.z) || !valid(origin))
             throw std::runtime_error("Invalid walk layout record");
         for(char& c:name)if(c>='A' && c<='Z')c=char(c-'A'+'a');
+        if(name=="****")continue;
         if(!seen.insert(name).second)throw std::runtime_error("Duplicate walk room");
         try {
             auto part=decodeWalkmesh(db.read(name,2016));

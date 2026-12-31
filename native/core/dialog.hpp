@@ -1,0 +1,55 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace k1 {
+class Resources;
+struct Module;
+
+struct DialogLink {
+    std::size_t index = 0;
+    std::string active; // predicate resref
+    bool child = false;
+};
+struct DialogNode {
+    std::string text, speaker, listener, voice, sound, script, quest;
+    std::uint32_t text_ref = 0xffffffffu, delay = 0xffffffffu, wait_flags = 0;
+    int quest_entry = 0, plot_index = -1, camera_id = -1, camera_angle = 0,
+        camera_animation = -1, fade_type = 0;
+    float plot_xp = 1, fov = 0, fade_delay = 0, fade_length = 0;
+    std::vector<std::pair<std::string,int>> animations;
+    std::vector<DialogLink> links;
+};
+struct Dialog {
+    std::string resref, on_end, on_abort, camera_model, vo_id, ambient;
+    bool skippable = false, animated_cut = false, unequip_items = false, unequip_hands = false;
+    int type = 0, computer_type = 0, entry_delay = 0, reply_delay = 0;
+    std::vector<std::pair<std::string,std::string>> stunts;
+    std::vector<DialogLink> starts;
+    std::vector<DialogNode> entries, replies;
+};
+Dialog parse_dialog(const std::vector<std::uint8_t>& bytes, const Resources* db = nullptr);
+Dialog load_dialog(const Module& module, const Resources& db, const std::string& ref);
+
+struct DialogCallbacks {
+    std::function<bool(const std::string&)> condition;
+    std::function<void(const std::string&)> action;
+    std::function<void(const DialogNode&)> visit; // journal, plot, camera, voice
+};
+// Entry is an index into Dialog::entries. Each replies element indexes
+// Dialog::replies. A single empty reply is a continuation. If there are no
+// replies, advance(d,0,cb) ends the conversation after the final spoken line.
+struct Conversation {
+    bool active = false;
+    std::size_t entry = 0;
+    std::vector<std::size_t> replies;
+    bool start(const Dialog& d, const DialogCallbacks& cb);
+    bool advance(const Dialog& d, std::size_t choice, const DialogCallbacks& cb);
+    void abort(const Dialog& d, const DialogCallbacks& cb);
+};
+} // namespace k1

@@ -35,6 +35,9 @@ private:
 class Resources {
 public:
     explicit Resources(const std::filesystem::path& root);
+    const std::filesystem::path& root() const noexcept { return root_; }
+    std::string sound(std::uint32_t strref) const;
+    bool has(std::string resref, std::uint16_t type) const;
     std::size_t count() const noexcept { return index_.size(); } // KEY entries
     std::vector<std::uint8_t> read(std::string resref, std::uint16_t type) const;
     TwoDA table(std::string resref) const;
@@ -45,6 +48,7 @@ private:
         std::string name;
         std::uint32_t size;
     };
+    std::filesystem::path root_;
     std::vector<Archive> archives_;
     std::map<std::pair<std::string, std::uint16_t>, std::uint32_t> index_;
     std::map<std::string, std::filesystem::path> data_, overrides_;

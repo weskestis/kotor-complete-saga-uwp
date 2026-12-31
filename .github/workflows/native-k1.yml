@@ -16,6 +16,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Get pinned zlib for the native PC data importer
+        uses: actions/checkout@v4
+        with:
+          repository: madler/zlib
+          ref: da607da739fa6047df13e66a2af6b8bec7c2a498
+          path: native/deps/zlib
+          persist-credentials: false
       - uses: microsoft/setup-msbuild@v2
         with:
           vs-version: '[17.0,18.0)'

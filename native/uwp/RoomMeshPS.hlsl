@@ -1,11 +1,53 @@
 #include "RoomFrame.hlsli"
 
-// Geometric face normals require only the original PC position and index
-// streams. Face the eye for two-sided architecture and mirrored pieces.
-float4 main(float4 pixel : SV_Position, float3 position : TEXCOORD0) : SV_Target
+Texture2DArray<float4> colorTexture : register(t0);
+Texture2DArray<float4> bakedTexture : register(t1);
+TextureCube<float4> environment : register(t2);
+SamplerState repeatSampler : register(s0);
+SamplerState clampSampler : register(s1);
+
+float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
+            float3 normal : TEXCOORD1, float4 uv : TEXCOORD2) : SV_Target
 {
-    float3 n = cross(ddx(position), ddy(position));
+    float3 viewer = eye.xyz - world;
+    float3 n = cross(ddx(world), ddy(world));
     n *= rsqrt(max(dot(n, n), 1.0e-20));
-    if (dot(n, eye.xyz - position) < 0) n = -n;
-    return float4(n, 1.0 / pixel.w);
+    if (dot(n, viewer) < 0) n = -n;
+    // Keep an inspection path for earlier compact geometry-only imports.
+    if (tint.w < 0) return float4(n, 1.0 / pixel.w);
+
+    float3 uvw = float3(uv.xy, rotation.y);
+    float4 base = 1;
+    if (features.x > 0)
+    {
+        if (features.w > 0) base = colorTexture.Sample(clampSampler, uvw);
+        else base = colorTexture.Sample(repeatSampler, uvw);
+    }
+    if (dot(normal, normal) > .0001) n = normalize(normal);
+    if (dot(n, viewer) < 0) n = -n;
+    float3 light = 1;
+    if (features.y > 0)
+    {
+        // The original BIF lightmaps are modulated in display color space.
+        light = bakedTexture.Sample(clampSampler, float3(uv.zw, 0)).rgb * 2;
+    }
+    else if (rotation.z > 0)
+    {
+        // Movable meshes do not include baked lightmap coordinates.
+        float3 viewDir = viewer * rsqrt(max(dot(viewer,viewer), .001));
+        float key = saturate(dot(n, normalize(float3(-.35,-.24,.75) + .35*viewDir)));
+        light = float3(.54,.57,.60) + key * float3(.66,.65,.60) + .18*saturate(dot(viewDir,n));
+    }
+    float3 result = base.rgb * tint.rgb * light;
+    if (features.z > 0)
+    {
+        // On reflective surfaces alpha is the inverse reflection weight.
+        float3 direction = reflect(-viewer, n);
+        result += environment.Sample(clampSampler, direction).rgb * (1 - base.a);
+        base.a = 1;
+    }
+    if (tint.w > 2.5) clip(base.a - .5);
+    if (tint.w < .5 && features.x > 0 && features.z == 0) clip(base.a - .001);
+    float opacity = tint.w > .5 && tint.w < 2.5 ? base.a : 1.0;
+    return float4(result, opacity);
 }
