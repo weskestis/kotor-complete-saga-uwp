@@ -297,7 +297,7 @@ public:
     }
     virtual void SetWindow(CoreWindow^ w) {
         Windows::UI::Core::SystemNavigationManager::GetForCurrentView()->BackRequested+=
-            ref new TypedEventHandler<SystemNavigationManager^,BackRequestedEventArgs^>(this,&K1View::back);
+            ref new EventHandler<BackRequestedEventArgs^>(this,&K1View::back);
         w->Closed+=ref new TypedEventHandler<CoreWindow^,CoreWindowEventArgs^>(this,&K1View::close);
         w->VisibilityChanged+=ref new TypedEventHandler<CoreWindow^,VisibilityChangedEventArgs^>(this,&K1View::visibility);
     }
@@ -318,7 +318,7 @@ public:
     virtual void Uninitialize() {}
 private:
     void activate(CoreApplicationView^,IActivatedEventArgs^) {CoreWindow::GetForCurrentThread()->Activate();}
-    void back(SystemNavigationManager^,BackRequestedEventArgs^ e) {
+    void back(Platform::Object^,BackRequestedEventArgs^ e) {
         // Gamepad B is handled by the input loop while a character is active.
         if (app_ && app_->state) e->Handled=true;
     }
