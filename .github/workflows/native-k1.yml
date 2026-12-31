@@ -67,6 +67,9 @@ jobs:
         with:
           key: ${{ steps.media.outputs.cache-primary-key }}
           path: native/deps/media
+      - name: Check native offline media decode
+        shell: pwsh
+        run: ./native/media/smoke.ps1
       - name: Build and validate the x64 AppContainer package
         shell: pwsh
         run: ./native/uwp/build.ps1
@@ -80,3 +83,14 @@ jobs:
             native/uwp/dist/Microsoft.VCLibs.x64.14.00.appx
           if-no-files-found: error
           retention-days: 14
+
+  graphics:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check lighting, textures, skeleton and depth on WARP
+        shell: pwsh
+        run: ./native/uwp/fast-graphics.ps1

@@ -10,7 +10,7 @@ cbuffer Frame : register(b0)
 cbuffer Material : register(b1)
 {
     float4 translation; // offset.xyz, sin(yaw)
-    float4 rotation;    // cos(yaw), texture slice, unused, unused
+    float4 rotation;    // cos(yaw), texture slice, movable, palette offset + 1
     float4 tint;        // RGB and mode. Negative W selects geometry inspection.
     float4 features;    // base texture, baked light, cube reflection, clamp UV
 };

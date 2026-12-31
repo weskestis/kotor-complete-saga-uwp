@@ -1,4 +1,5 @@
 #include "RoomFrame.hlsli"
+Buffer<float4> palette : register(t0);
 
 struct Output
 {
@@ -14,9 +15,24 @@ float3 localToWorld(float3 p)
     return float3(rotated, p.z);
 }
 
-Output main(float3 position : POSITION, float3 normal : NORMAL, float4 uv : TEXCOORD)
+Output main(float3 position : POSITION, float3 normal : NORMAL, float4 uv : TEXCOORD,
+            uint4 joints : BLENDINDICES, float4 weights : BLENDWEIGHT)
 {
     Output output;
+    [branch] if (rotation.w > 0)
+    {
+        float4 r0 = 0, r1 = 0, r2 = 0;
+        [unroll] for (uint i = 0; i < 4; i++)
+        {
+            uint at = (uint(rotation.w) - 1u + joints[i]) * 3;
+            r0 += weights[i] * palette[at];
+            r1 += weights[i] * palette[at+1];
+            r2 += weights[i] * palette[at+2];
+        }
+        float4 p = float4(position, 1);
+        position = float3(dot(r0,p), dot(r1,p), dot(r2,p));
+        normal = float3(dot(r0.xyz,normal), dot(r1.xyz,normal), dot(r2.xyz,normal));
+    }
     output.world = tint.w < 0 ? position : localToWorld(position) + translation.xyz;
     output.normal = localToWorld(normal);
     output.uv = uv;

@@ -357,7 +357,9 @@ std::shared_ptr<const Library> source(AnimationCache& cache,const Resources& db,
     auto lib=std::make_shared<Library>();
     clips(mdl,*lib);
     const auto parent=mdl.name(136);
-    if(parent!="null" && !parent.empty() && parent!=name) {
+    // A few stock heads reference supermodels that were never shipped.
+    // Their own motion and attachment to the body's headhook remain usable.
+    if(parent!="null" && !parent.empty() && parent!=name && db.has(parent,2002)) {
         lib->scale=mdl.f(132);
         if(lib->scale<=0 || lib->scale>10) lib->scale=1;
         if(auto chain=cache.libraries.find(parent);chain!=cache.libraries.end()) lib->parent=chain->second;

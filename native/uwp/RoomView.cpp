@@ -1,5 +1,6 @@
 #include "RoomView.hpp"
 #include "geometry.hpp"
+#include "animation.hpp"
 #include <d3d11.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
@@ -53,6 +54,8 @@ struct Frame {
 static_assert(sizeof(Frame) == 128);
 static_assert(sizeof(Position) == 3 * sizeof(float));
 static_assert(sizeof(Surface) == 7 * sizeof(float));
+static_assert(sizeof(Influence)==24 && offsetof(Influence,weights)==8);
+static_assert(sizeof(Bone)==3*sizeof(XMFLOAT4));
 struct Material {
     XMFLOAT4 translation{0,0,0,0}, rotation{1,0,0,0}, tint{1,1,1,-1}, features{0,0,0,0};
 };
@@ -168,6 +171,12 @@ Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
 struct RoomView::Impl {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11Buffer> positions, surfaces, indices, frame, material;
+    ComPtr<ID3D11Buffer> influences,palette;
+    ComPtr<ID3D11ShaderResourceView> paletteInput;
+    std::vector<Geometry::Rig> rigs;
+    std::vector<Playback> playback;
+    std::vector<Bone> rows;
+    std::vector<UINT> offsets;
     ComPtr<ID3D11VertexShader> meshVS, lightVS;
     ComPtr<ID3D11PixelShader> meshPS, lightPS;
     ComPtr<ID3D11InputLayout> layout;
@@ -184,6 +193,38 @@ struct RoomView::Impl {
     ComPtr<ID3D11ShaderResourceView> surfaceInput;
     ComPtr<ID3D11DepthStencilView> depth;
     UINT count = 0, width = 0, height = 0;
+
+    void loadRigs(const Geometry& mesh) {
+        if(!mesh.rigs.empty() && mesh.rigs.size()!=mesh.instances.size())
+            throw std::runtime_error("Actor rig count does not match models");
+        rigs=mesh.rigs;
+        playback.resize(rigs.size());
+        offsets.resize(mesh.instances.size());
+        std::vector<Influence> weights(mesh.vertices.size());
+        for(std::size_t i=0;i<rigs.size();++i) {
+            const auto& rig=rigs[i];
+            if(!rig.motion) continue;
+            const auto& data=rig.motion->influences();
+            const auto n=rig.motion->count();
+            if(!n || n>65536 || rows.size()+n>262144 || rig.first>weights.size() ||
+               data.size()>weights.size()-rig.first) throw std::runtime_error("Invalid model palette");
+            for(const auto& w:data) for(auto joint:w.nodes)
+                if(joint>=n) throw std::runtime_error("Unknown model joint");
+            std::copy(data.begin(),data.end(),weights.begin()+rig.first);
+            offsets[i]=static_cast<UINT>(rows.size()+1);
+            rows.resize(rows.size()+n);
+        }
+        influences=buffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,
+            static_cast<UINT>(weights.size()*sizeof(Influence)),weights.data());
+        if(rows.empty()) rows.resize(1);
+        palette=buffer(device.Get(),D3D11_BIND_SHADER_RESOURCE,static_cast<UINT>(rows.size()*sizeof(Bone)),nullptr);
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+        desc.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+        desc.Buffer.NumElements=static_cast<UINT>(3*rows.size());
+        check(device->CreateShaderResourceView(palette.Get(),&desc,paletteInput.GetAddressOf()),
+              "Cannot create animated palette");
+    }
 
     void resize(UINT w, UINT h) {
         if (width == w && height == h) return;
@@ -215,6 +256,12 @@ struct RoomView::Impl {
 
     void render(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects) {
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+        for(std::size_t i=0;i<rigs.size();++i) {
+            if(!objects[i].visible || !rigs[i].motion) continue;
+            rigs[i].motion->sample(objects[i],static_cast<float>(elapsed),playback[i],rows.data()+offsets[i]-1);
+        }
+        ctx->UpdateSubresource(palette.Get(),0,nullptr,rows.data(),0,0);
+        ctx->VSSetShaderResources(0,1,paletteInput.GetAddressOf());
         ID3D11SamplerState* samplers[]={repeat.Get(),clamp.Get()};
         ctx->PSSetSamplers(0,2,samplers);
         transparent.clear();
@@ -244,12 +291,15 @@ struct RoomView::Impl {
             }
             const float x=center.x-view.eye.x,y=center.y-view.eye.y,z=center.z-view.eye.z;
             const float depth=f.x*x+f.y*y+f.z*z;
-            if(depth+draw.radius<.05f || depth-draw.radius>750.f) continue;
+            // Room bounds are rigid. Animated actors can move away from their
+            // bind-pose sphere, especially a hand, a door or a fallen body.
+            const bool dynamic=draw.data.rotation.w>0;
+            if(!dynamic && (depth+draw.radius<.05f || depth-draw.radius>750.f)) continue;
             const auto outside=[&](const DirectX::XMFLOAT4& axis) {
                 const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
                 return std::abs(x*axis.x+y*axis.y+z*axis.z)>depth*size2+draw.radius*std::sqrt(size2*(1+size2));
             };
-            if(outside(view.right) || outside(view.up)) continue;
+            if(!dynamic && (outside(view.right) || outside(view.up))) continue;
             if(draw.blend==Blend::Add || draw.blend==Blend::Alpha)
                 transparent.emplace_back(-depth,i);
             else submit(draw);
@@ -263,6 +313,7 @@ struct RoomView::Impl {
         }
         ID3D11ShaderResourceView* nulls[3]{};
         ctx->PSSetShaderResources(0,3,nulls);
+        ctx->VSSetShaderResources(0,1,nulls);
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffffu);
         ctx->OMSetDepthStencilState(nullptr,0);
     }
@@ -282,6 +333,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
 
     auto next = std::make_unique<Impl>();
     next->device = device;
+    next->loadRigs(mesh);
     next->count = static_cast<UINT>(mesh.indices.size());
     next->positions = buffer(device, D3D11_BIND_VERTEX_BUFFER,
         static_cast<UINT>(mesh.vertices.size() * sizeof(Position)), mesh.vertices.data());
@@ -304,9 +356,11 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     const D3D11_INPUT_ELEMENT_DESC attrs[]={
         {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
         {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,1,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,12,D3D11_INPUT_PER_VERTEX_DATA,0}
+        {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,2,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,2,8,D3D11_INPUT_PER_VERTEX_DATA,0}
     };
-    check(device->CreateInputLayout(attrs,3,vs.data(),vs.size(),next->layout.GetAddressOf()), "Cannot create room input layout");
+    check(device->CreateInputLayout(attrs,5,vs.data(),vs.size(),next->layout.GetAddressOf()), "Cannot create room input layout");
     D3D11_RASTERIZER_DESC raster{};
     raster.FillMode = D3D11_FILL_SOLID;
     raster.CullMode = D3D11_CULL_NONE;
@@ -334,6 +388,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             draw.start=part.start; draw.count=part.count;
             draw.object=part.object;
             draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
+            if(draw.object>=0) draw.data.rotation.w=static_cast<float>(next->offsets[static_cast<UINT>(draw.object)]);
             auto& modes=draw.data.features;
             if(auto base=mesh.textures.find(part.base);base!=mesh.textures.end() && !base->second.cube) {
                 const auto& image=base->second;
@@ -380,8 +435,8 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     const auto data = makeFrame(camera, width, height);
     const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
     if(objects && objects->size()!=r.instances.size()) throw std::runtime_error("Scene poses do not match models");
-    const UINT strides[]={sizeof(Position),sizeof(Surface)}, offsets[2]{};
-    ID3D11Buffer* buffers[]={r.positions.Get(),r.surfaces.Get()};
+    const UINT strides[]={sizeof(Position),sizeof(Surface),sizeof(Influence)}, offsets[3]{};
+    ID3D11Buffer* buffers[]={r.positions.Get(),r.surfaces.Get(),r.influences.Get()};
     const float clear[4]{};
     ctx->UpdateSubresource(r.frame.Get(), 0, nullptr, &data, 0, 0);
     ctx->RSSetViewports(1, &viewport);
@@ -395,7 +450,7 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     ctx->ClearDepthStencilView(r.depth.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->IASetInputLayout(r.layout.Get());
-    ctx->IASetVertexBuffers(0,2,buffers,strides,offsets);
+    ctx->IASetVertexBuffers(0,3,buffers,strides,offsets);
     ctx->IASetIndexBuffer(r.indices.Get(), DXGI_FORMAT_R32_UINT, 0);
     ctx->VSSetConstantBuffers(0, 1, r.frame.GetAddressOf());
     ctx->PSSetConstantBuffers(0, 1, r.frame.GetAddressOf());

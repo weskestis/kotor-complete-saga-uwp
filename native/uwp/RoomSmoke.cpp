@@ -1,6 +1,7 @@
 // Host-only test. The synthetic planes and readback code are never packaged.
 #include "RoomView.hpp"
 #include "geometry.hpp"
+#include "animation.hpp"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -15,6 +16,25 @@ using Pixel = std::uint32_t;
 static void need(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
+
+// Deliberately use two distinct matrix rows and non-unit weights. Their
+// weighted sum is the translation used by the separate instance check.
+struct TestMotion final:k1::Motion {
+    std::vector<k1::Influence> vertices;
+    TestMotion() {
+        k1::Influence influence;
+        influence.nodes={0,1,0,0};
+        influence.weights={.75f,.25f,0,0};
+        vertices.assign(4,influence);
+    }
+    std::size_t count() const noexcept override {return 2;}
+    const std::vector<k1::Influence>& influences() const noexcept override {return vertices;}
+    float duration(std::string_view) const override {return 1;}
+    void sample(const k1::Instance&,float,k1::Playback&,k1::Bone* out) const override {
+        out[0].m[0][3]=-1.f;
+        out[1].m[0][3]=-3.8f;
+    }
+};
 
 static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* context, k1::RoomView& view,
                                  k1::RoomCamera camera, UINT w, UINT h,
@@ -107,9 +127,14 @@ int wmain(int argc, wchar_t** argv) try {
     mesh.instances.front().visible=false;
     auto hidden=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
     need(hidden[80*240+60]==redPixel && hidden[80*240+180]==redPixel,"Hidden model");
+    mesh.instances.front()={};
+    mesh.rigs.push_back({0,std::make_shared<TestMotion>()});
+    view.load(device.Get(),argv[1],mesh);
+    auto skinned=frame();
+    need(skinned[80*240+60]==mixPixel && skinned[80*240+180]==redPixel,"Weighted joint transform");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../core/geometry.hpp"
+#include "../core/animation.hpp"
 #include "../core/resources.hpp"
 #include <algorithm>
 #include <chrono>
@@ -168,10 +169,75 @@ void textures() {
     try { k1::TextureSource broken(db); } catch(const std::runtime_error&) { invalid=true; }
     check(invalid);
 }
+
+void animation() {
+    Data files;
+    stub_index(files);
+    auto actor=model();
+    // The actor's mesh is a child of its root. Matching the supermodel
+    // controller uses node number 7, independent of its order in the file.
+    u32(actor,meshNode+2,7);
+    u32(actor,12+168,196); f32(actor,12+132,1.5f);
+    std::memcpy(actor.data()+12+136,"ancestor",8);
+    auto library=actor;
+    library.resize(12+1120);
+    u32(library,4,1120); u32(library,12+136,0);
+    u32(library,12+88,736); u32(library,12+92,1); u32(library,12+736,740);
+    const auto clip=12+740, root=12+872, child=12+956, control=12+1036, values=12+1068;
+    std::memcpy(library.data()+clip+8,"Stride",6);
+    u32(library,clip+40,872); f32(library,clip+80,1);
+    u32(library,root+44,952); u32(library,root+48,1); u32(library,12+952,956);
+    u32(library,child+2,7);
+    u32(library,child+56,1036); u32(library,child+60,2);
+    u32(library,child+68,1068); u32(library,child+72,10);
+    u32(library,control,8); u32(library,control+6,2); u32(library,control+10,2);
+    library.at(control+12)=3;
+    u32(library,control+16,20); u32(library,control+22,2); u32(library,control+26,8);
+    library.at(control+28)=2;
+    f32(library,values+4,1); f32(library,values+20,2);
+    // Packed identity and a half-turn about Z with negative scalar sign.
+    u32(library,values+32,1023u|(1023u<<11)|(511u<<22));
+    u32(library,values+36,1023u|(1023u<<11));
+    Bytes mdx(36); f32(mdx,12,1); f32(mdx,28,1);
+    files.save("Override/actor.mdl",actor); files.save("Override/actor.mdx",mdx);
+    files.save("Override/ancestor.mdl",library);
+    const k1::Resources db(files.root);
+    k1::Geometry scene;
+    const k1::ModelSpec spec{"actor","","",""};
+    k1::append_models(scene,db,{{spec,{}},{spec,{}}});
+    check(scene.rigs.size()==2 && scene.rigs[1].first==3 && scene.rigs[0].motion==scene.rigs[1].motion);
+    const auto& rig=*scene.rigs[0].motion;
+    check(rig.count()==2 && rig.duration("stride")==1 && rig.influences().at(0).nodes[0]==1);
+    k1::Playback cursor;
+    k1::Instance pose;
+    pose.clip="stride"; pose.loop=false; pose.clipTime=.5f;
+    std::vector<k1::Bone> palette(rig.count());
+    rig.sample(pose,1.f,cursor,palette.data());
+    auto near=[](float a,float b){return std::abs(a-b)<.0001f;};
+    auto v=palette[1].point(scene.vertices[0]);
+    check(near(v.x,1) && near(v.y,3.5f));
+    const auto tip=palette[1].point(scene.vertices[1]);
+    check(near(std::abs(tip.x-v.x),1.f) && near(tip.y,v.y));
+    pose.clipTime=2.f;
+    rig.sample(pose,2,cursor,palette.data());
+    v=palette[1].point(scene.vertices[1]);
+    check(near(v.x,1) && near(v.y,4));
+    pose.loop=true;
+    rig.sample(pose,2,cursor,palette.data());
+    v=palette[1].point(scene.vertices[1]);
+    check(near(v.x,1) && near(v.y,3));
+    u32(library,control+10,65535); library.at(control+12)=3;
+    files.save("Override/ancestor.mdl",library);
+    k1::Geometry corrupt;
+    bool rejected=false;
+    try { k1::append_model(corrupt,db,spec,{}); } catch(const std::runtime_error&) { rejected=true; }
+    check(rejected && corrupt.vertices.empty() && corrupt.rigs.empty());
+}
 } // namespace
 
 void test_geometry() {
     textures();
+    animation();
     Data files;
     stub_index(files);
     files.layout("beginlayout\r\n roomcount 2\r\n left 10 5 -3\r\n right -10 4 1\r\n donelayout");
@@ -239,5 +305,32 @@ void test_geometry_pc(const std::filesystem::path& root) {
         float high=0;
         for(auto point:actor.vertices) high=std::max(point.z,high);
         check(high>1.7f && high<1.9f);
+        k1::append_model(actor,db,{"pmbam","","pmhc01","","w_blstrpstl_001"},{});
+        const auto& rig=actor.rigs.at(1);
+        check(rig.motion && rig.motion->count()==99 && rig.motion->influences().size()==2118);
+        check(std::abs(rig.motion->duration("walk")-1.06667f)<.001f &&
+              std::abs(rig.motion->duration("run")-.73333f)<.001f);
+        k1::Playback state;
+        std::vector<k1::Bone> rows(rig.motion->count());
+        for(const auto clip:{"pause1","walk","run","b5a1","dead"}) {
+            k1::Instance pose;
+            pose.clip=clip;
+            pose.clipTime=0;
+            rig.motion->sample(pose,1,state,rows.data());
+            rig.motion->sample(pose,2,state,rows.data());
+            float height=0;
+            for(std::size_t i=0;i<rig.motion->influences().size();++i) {
+                const auto& link=rig.motion->influences()[i];
+                float z=0,total=0;
+                for(unsigned j=0;j<4;++j) {
+                    total+=link.weights[j];
+                    z+=rows.at(link.nodes[j]).point(actor.vertices.at(rig.first+i)).z*link.weights[j];
+                }
+                check(std::isfinite(z) && std::abs(total-1)<1.e-5f);
+                height=std::max(height,z);
+            }
+            if(std::string(clip)=="dead") check(height>.15f && height<.45f);
+            else check(height>1.5f && height<2.0f);
+        }
     }
 }

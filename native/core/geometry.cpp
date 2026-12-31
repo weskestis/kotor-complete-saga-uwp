@@ -2,6 +2,7 @@
 // KOTOR PC static scene path adapted from this project's src/RoomModel.cpp
 // and src/RoomLoader.cpp at 85cb0bb. No VM addresses or legacy renderer state.
 #include "geometry.hpp"
+#include "animation.hpp"
 #include "resources.hpp"
 #include <algorithm>
 #include <cmath>
@@ -92,6 +93,10 @@ struct Transform {
     }
 };
 
+struct Attachments {
+    Transform head{},right{},left{};
+    bool hasRight=false,hasLeft=false;
+};
 struct Model {
     View mdl,mdx;
     Geometry& scene;
@@ -99,8 +104,7 @@ struct Model {
     Size facesLeft=2000000;
     int object=-1;
     std::string replacement;
-    Transform hook{};
-    bool hasHook=false;
+    Attachments hooks{};
 
     void mesh(Size h, const Transform& pose) {
         mdl.check(h,332);
@@ -180,9 +184,11 @@ struct Model {
         // Separate PC heads attach in the animated hierarchy's headhook space.
         if(object>=0) {
             const Size names=mdl.dword(184), n=mdl.dword(188), index=mdl.word(at+4);
-            if(index<n && mdl.name(mdl.dword(names+index*4),32)=="headhook") {
-                hook=pose;
-                hasHook=true;
+            if(index<n) {
+                const auto label=mdl.name(mdl.dword(names+index*4),32);
+                if(label=="headhook") hooks.head=pose;
+                else if(label=="rhand") {hooks.right=pose; hooks.hasRight=true;}
+                else if(label=="lhand") {hooks.left=pose; hooks.hasLeft=true;}
             }
         }
         // Include skinned actor surfaces in their rest pose. Room models keep
@@ -195,7 +201,7 @@ struct Model {
     }
 };
 
-Transform decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Transform& root,
+Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Transform& root,
                  int object=-1, const std::string& replacement={}) {
     const View file{mdl.data(),mdl.size()};
     file.check(0,12);
@@ -206,7 +212,7 @@ Transform decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Transf
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
     Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
     model.node(body.dword(40),root,0);
-    return model.hasHook ? model.hook : root;
+    return model.hooks;
 }
 
 void resolve(Geometry& scene,TextureSource& source,Size start) {
@@ -273,16 +279,26 @@ void append_models(Geometry& scene,const Resources& db,
             const auto& spec=pair.first;
             const int id=static_cast<int>(scene.instances.size());
             const auto first=scene.indices.size();
+            const auto base=scene.vertices.size();
             const auto hook=decode(scene,db.read(spec.body,2002),db.read(spec.body,3008),{},id,spec.skin);
-            if(!spec.head.empty()) decode(scene,db.read(spec.head,2002),db.read(spec.head,3008),hook,id,spec.face);
-            require(scene.indices.size()>first,"No visible PC model surfaces");
+            if(!spec.head.empty()) decode(scene,db.read(spec.head,2002),db.read(spec.head,3008),hook.head,id,spec.face);
+            if(hook.hasRight && !spec.rightHand.empty())
+                decode(scene,db.read(spec.rightHand,2002),db.read(spec.rightHand,3008),hook.right,id);
+            if(hook.hasLeft && !spec.leftHand.empty())
+                decode(scene,db.read(spec.leftHand,2002),db.read(spec.leftHand,3008),hook.left,id);
+            // An emitter-only placeable still has a script and an instance.
+            // Preserve that slot even though it has no triangles to submit.
+            auto motion=scene.indices.size()>first ?
+                load_motion(scene.animations,db,spec) : std::shared_ptr<const Motion>{};
+            require(!motion || motion->influences().size()==scene.vertices.size()-base,"Rig does not match model");
+            scene.rigs.push_back({static_cast<std::uint32_t>(base),std::move(motion)});
             scene.instances.push_back(pair.second);
         }
         TextureSource source(db);
         resolve(scene,source,start);
     } catch(...) {
         scene.vertices.resize(v); scene.surfaces.resize(v); scene.indices.resize(i);
-        scene.sections.resize(start); scene.instances.resize(objects);
+        scene.sections.resize(start); scene.instances.resize(objects); scene.rigs.resize(objects);
         throw;
     }
 }

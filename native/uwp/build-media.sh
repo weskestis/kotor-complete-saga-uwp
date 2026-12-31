@@ -21,9 +21,15 @@ grep -q '^#define HAVE_UWP 1' config.h
 grep -q '^#define CONFIG_BINK_DECODER 1' config_components.h
 grep -q '^#define CONFIG_MP3FLOAT_DECODER 1' config_components.h
 trap - ERR
-make -j4
+# Fresh tree per build, so MSYS2's broken MSVC header-dependency awk
+# command is unnecessary. Keep the actual compiler and linker unchanged.
+make -j4 CCDEP= CXXDEP= ASDEP= HOSTCCDEP=
 mkdir -p ../media
-cp libavcodec/avcodec.lib libavformat/avformat.lib libavutil/avutil.lib ../media/
+for name in avcodec avformat avutil; do
+  lib=$(find "lib$name" -maxdepth 1 \( -name '*.lib' -o -name '*.a' \) -type f -print -quit)
+  test -s "$lib"
+  cp "$lib" "../media/$name.lib"
+done
 cp COPYING.LGPLv2.1 ../media/
 for lib in libavcodec libavformat libavutil; do
   mkdir -p "../media/$lib"
