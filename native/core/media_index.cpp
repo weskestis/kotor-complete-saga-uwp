@@ -40,6 +40,7 @@ fs::path MediaIndex::movie(std::string ref) const {
 fs::path MediaIndex::speech(std::string ref) const {
     return find(voices_,std::move(ref));
 }
+fs::path MediaIndex::music(std::string ref) const {return find(songs_,std::move(ref));}
 fs::path MediaIndex::music(int n,bool ambient) const {
     const auto& list=ambient?ambient_:music_;
     if(n<0||static_cast<std::size_t>(n)>=list.size())return {};

@@ -153,7 +153,7 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
         it=entities.erase(it);
     }
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();
-    perceived.clear();spatial_cursor.clear();next_notice=0;minigame_command={};line_of_sight={};
+    perceived.clear();spatial_cursor.clear();next_notice=0;minigame_command={};line_of_sight={};navigate={};sound_variance.clear();attack_event={};
     talk={};loot=focus=0;transition={};
     code=key(std::move(name));module=std::move(next);
     populate();

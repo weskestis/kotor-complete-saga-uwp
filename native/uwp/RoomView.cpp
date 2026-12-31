@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -161,11 +162,15 @@ Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
     const auto up = XMVector3Cross(right, forward);
     // In the Z-up room a viewer facing +Y sees +X on screen right.
     const auto view = XMMatrixLookToRH(eye, forward, up);
-    const auto projection = XMMatrixPerspectiveFovRH(fov, aspect, .05f, 750.f);
+    const float nearPlane=std::clamp(camera.near_clip,.001f,1000.f);
+    const float farPlane=std::clamp(camera.far_clip,nearPlane+.1f,1000000.f);
+    const auto projection = XMMatrixPerspectiveFovRH(fov, aspect, nearPlane, farPlane);
     Frame result{};
     XMStoreFloat4x4(&result.viewProjection, XMMatrixMultiply(view, projection));
     XMStoreFloat4(&result.eye, eye);
     XMStoreFloat4(&result.forward, forward);
+    result.eye.w=nearPlane;
+    result.forward.w=farPlane;
     XMStoreFloat4(&result.right, XMVectorScale(right, slope * aspect));
     XMStoreFloat4(&result.up, XMVectorScale(up, slope));
     result.right.w = 1.f / width;
@@ -185,7 +190,7 @@ struct RoomView::Impl {
     std::vector<UINT> offsets;
     ComPtr<ID3D11VertexShader> meshVS, lightVS;
     ComPtr<ID3D11PixelShader> meshPS, lightPS;
-    ComPtr<ID3D11InputLayout> layout;
+    ComPtr<ID3D11InputLayout> layout,spriteLayout;
     ComPtr<ID3D11RasterizerState> twoSided, decal;
     ComPtr<ID3D11DepthStencilState> transparentDepth;
     ComPtr<ID3D11SamplerState> repeat, clamp;
@@ -268,14 +273,16 @@ struct RoomView::Impl {
     void effects(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects,float elapsed) {
         if(!sprites) return;
         auto xyz=[](const XMFLOAT4& a) {return Position{a.x,a.y,a.z};};
-        particles.draw(emitters,objects,xyz(view.eye),xyz(view.right),xyz(view.up),xyz(view.forward),elapsed);
+        particles.draw(emitters,objects,xyz(view.eye),xyz(view.right),xyz(view.up),xyz(view.forward),elapsed,view.forward.w);
         if(particles.vertices.empty()) return;
         const UINT used=static_cast<UINT>(particles.vertices.size()*sizeof(materials::Vertex));
-        const D3D11_BOX area{0,0,0,used,1,1};
-        ctx->UpdateSubresource(sprites.Get(),0,&area,particles.vertices.data(),0,0);
-        ID3D11Buffer* streams[]={sprites.Get(),sprites.Get(),sprites.Get()};
-        const UINT strides[]={64,64,64},starts[]={0,12,40};
-        ctx->IASetVertexBuffers(0,3,streams,strides,starts);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(sprites.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Particle buffer unavailable");
+        std::memcpy(mapped.pData,particles.vertices.data(),used);
+        ctx->Unmap(sprites.Get(),0);
+        const UINT stride=sizeof(materials::Vertex),start=0;
+        ctx->IASetInputLayout(spriteLayout.Get());
+        ctx->IASetVertexBuffers(0,1,sprites.GetAddressOf(),&stride,&start);
         ctx->RSSetState(twoSided.Get());
         Material sprite;
         sprite.tint.w=1;
@@ -347,7 +354,7 @@ struct RoomView::Impl {
             // Room bounds are rigid. Animated actors can move away from their
             // bind-pose sphere, especially a hand, a door or a fallen body.
             const bool dynamic=draw.data.rotation.w>0;
-            if(!dynamic && (viewDepth+draw.radius<.05f || viewDepth-draw.radius>750.f)) continue;
+            if(!dynamic && (viewDepth+draw.radius<view.eye.w || viewDepth-draw.radius>view.forward.w)) continue;
             const auto outside=[&](const DirectX::XMFLOAT4& axis) {
                 const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
                 return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+draw.radius*std::sqrt(size2*(1+size2));
@@ -427,8 +434,24 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->areaLights=mesh.lights;
     next->actorLights.resize(mesh.instances.size());
     next->emitters=mesh.emitters;
-    if(!mesh.emitters.empty()) next->sprites=buffer(device,D3D11_BIND_VERTEX_BUFFER,
-        static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex)),nullptr);
+    if(!mesh.emitters.empty()) {
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth=static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex));
+        desc.Usage=D3D11_USAGE_DYNAMIC;
+        desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+        check(device->CreateBuffer(&desc,nullptr,next->sprites.GetAddressOf()),"Cannot create particle buffer");
+        // Sprite corners arrive as one interleaved stream.
+        D3D11_INPUT_ELEMENT_DESC vertices[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,48,D3D11_INPUT_PER_VERTEX_DATA,0}
+        };
+        check(device->CreateInputLayout(vertices,5,vs.data(),vs.size(),next->spriteLayout.GetAddressOf()),
+              "Cannot create particle input layout");
+    }
     next->repeat=sampler(device,false); next->clamp=sampler(device,true);
     if(!mesh.textures.empty() || !mesh.instances.empty()) {
         next->alpha=blending(device,false); next->additive=blending(device,true);

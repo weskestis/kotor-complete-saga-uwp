@@ -6,6 +6,8 @@
 #include "geometry.hpp"
 #include "media_index.hpp"
 #include "movement.hpp"
+#include "minigame.hpp"
+#include "navigation.hpp"
 #include "module.hpp"
 #include "walk.hpp"
 namespace k1 {
@@ -16,6 +18,8 @@ struct Session {
     Geometry geometry;
     WalkMesh walk;
     Movement movement;
+    Navigation navigator;
+    Minigame mini;
     std::unique_ptr<Campaign> game;
     std::unique_ptr<Appearance> appearance;
     std::unique_ptr<MediaIndex> media;

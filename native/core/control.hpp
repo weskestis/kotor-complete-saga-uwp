@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "session.hpp"
+#include "pazaak.hpp"
+#include "upgrade.hpp"
+#include "galaxy.hpp"
 #include <string>
 namespace k1 {
-enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store };
+enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store, Cards, Workshop, Galaxy };
 struct Buttons {
     bool a=false,b=false,x=false,y=false,lb=false,rb=false,menu=false,view=false;
     bool up=false,down=false,left=false,right=false;
+    bool held=false;
     float forward=0,side=0,yaw=0,pitch=0;
 };
 struct Camera {
@@ -21,6 +25,9 @@ public:
     std::size_t row=0;
     std::vector<Id> list;
     Id target=0,shop=0;
+    Pazaak cards;
+    UpgradeScreen workshop;
+    GalaxyMap galaxy;
     bool buying=true;
     int markup=0,markdown=0;
     int quote(Id id) const;

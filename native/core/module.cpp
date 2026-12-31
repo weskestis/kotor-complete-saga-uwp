@@ -506,6 +506,18 @@ Module load_module(const fs::path& root, std::string id, const Resources* global
         templates = locate(root, id + "_s.rim", false);
     }
     if (area.empty() || templates.empty()) throw std::runtime_error("Missing RIM pair: " + id);
-    return parse_module(read_file(area), read_file(templates), global);
+    auto result=parse_module(read_file(area), read_file(templates), global);
+    // On the English PC release a dialogue in the first section references a
+    // script shipped only in the second section. Keep overrides authoritative.
+    if(id=="end_m01aa"&&!result.has("k_pend_carth11",2010,global)){
+        auto sibling=locate(folder,"end_m01ab_s.rim",false);
+        if(!sibling.empty()){
+            Module shared;
+            index_rim(shared,read_file(sibling));
+            auto script=shared.files.extract({"k_pend_carth11",2010});
+            if(!script.empty())result.files.insert(std::move(script));
+        }
+    }
+    return result;
 }
 } // namespace k1

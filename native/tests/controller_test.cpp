@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Private PC-data integration test. No script injection, quest writes, actor
+// teleports or unlocked-door overrides. Replays gamepad events on the live host.
+#include "control.hpp"
+#include "chargen.hpp"
+#include "picture.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+void need(bool ok,const char* report){if(!ok)throw std::runtime_error(report);}
+}
+void test_bitmaps(){
+    using namespace k1;
+    Texture t;t.width=1;t.height=2;t.pixels={255,0,0,128,0,0,255,255};
+    need(bitmap_pixels(t)==std::vector<std::uint8_t>({255,0,0,255,0,0,128,128}),"UI RGBA conversion");
+    t.format=PixelFormat::BC1;t.pixels={0,0,255,255,3,1,0,0};
+    need(bitmap_pixels(t)==std::vector<std::uint8_t>({255,255,255,255,0,0,0,0}),"BC1 alpha");
+    t.format=PixelFormat::BC3;t.pixels={128,0,0,0,0,0,0,0,0,248,0,0,0,0,0,0};
+    auto pixels=bitmap_pixels(t);
+    need(pixels[2]==128&&pixels[3]==128,"BC3 alpha");
+}
+void test_controller_pc(const std::filesystem::path& root){
+    using namespace k1;
+    auto s=load_session(root);
+    Chargen hero(*s.database,s.rules);
+    hero.set_name("Tester");
+    s.hero=hero.hero;s.choice=hero.choice;
+    TextureSource art(*s.database,true);
+    need(!bitmap_pixels(art.find(hero.portrait_ref())).empty(),"Player portrait");
+    need(!bitmap_pixels(art.find("load_end_m01aa")).empty(),"Title bitmap");
+    s.start("Tester",hero.appearance(),[&](Entity& entity){hero.apply(entity);});
+    auto& g=*s.game;
+    Control pad(s);
+    g.interface_command=[&](const ncs::Call& call){
+        if(pad.handle(call))return true;
+        return call.name=="DoSinglePlayerAutoSave"||call.name=="ShowTutorialWindow"||
+               call.name=="RevealMap"||call.name=="SetDialogPlaceableCamera"||
+               call.name.substr(0,5)=="Music"||call.name.substr(0,7)=="Ambient";
+    };
+    g.flush_interface();
+    auto frame=[&](Buttons b={}){
+        if(!g.movies.empty())g.movies.pop_front();
+        else pad.step(b,.05f);
+    };
+    auto wait=[&](int count) {
+        for(int i=0;i<count;++i){
+            Buttons b;
+            b.menu=pad.panel==Panel::Roster;
+            b.a=g.talk.cursor.active&&!g.talk.paused&&pad.elapsed>1;
+            frame(b);
+        }
+    };
+    auto look=[&](Id id) {
+        auto e=g.get(id);need(e,"Missing target");
+        auto& p=g.entities.at(g.leader).pose;
+        float delta=std::atan2(e->pose.x-p.x,e->pose.y-p.y)-pad.yaw;
+        delta=std::atan2(std::sin(delta),std::cos(delta));
+        for(unsigned i=0;i<26&&std::abs(delta)>.001f;++i){
+            Buttons b;b.yaw=std::clamp(delta/.1375f,-1.f,1.f);frame(b);
+            delta-=b.yaw*.1375f;
+        }
+        for(int j=0;j<20&&pad.target!=id;++j){Buttons b;b.rb=true;frame(b);}
+    };
+    auto walk=[&](int count){Buttons b;b.forward=1;for(int i=0;i<count;++i)frame(b);};
+    auto press=[&](bool Buttons::*key){Buttons b;b.*key=true;frame(b);};
+    wait(520);
+    need(!g.busy()&&g.story.numbers.at("end_trasktalk")==1,"Opening input");
+    auto locker=g.find("end_locker01"),door=g.find("end_door01");
+    look(locker);walk(12);press(&Buttons::a);
+    need(pad.panel==Panel::Container&&pad.list.size()>=4,"Loot interaction");
+    press(&Buttons::y);press(&Buttons::y);
+    need(pad.panel==Panel::Inventory,"Open inventory");
+    for(auto slot:{2u,16u}){
+        for(std::size_t i=0;i<pad.list.size();++i){
+            auto item=g.get(pad.list.at(pad.row));
+            if(item&&g.gear.slot(g.entities.at(g.player),*item)==slot){press(&Buttons::a);break;}
+            press(&Buttons::down);
+        }
+        bool equipped=false;
+        for(auto id:pad.list)if(g.entities.at(id).equipped==slot)equipped=true;
+        need(equipped,"Equip from locker");
+    }
+    press(&Buttons::b);wait(450);
+    need(g.story.party.size()==2,"Companion did not join");
+    press(&Buttons::right);
+    need(g.leader!=g.player,"Switch to companion");
+    look(door);walk(31);press(&Buttons::a);wait(200);
+    need(g.entities.at(door).open&&g.leader==g.player,"Scripted door did not open");
+    look(door);walk(53);wait(250);
+    need(g.entities.at(g.leader).pose.x>21.2f,"Cannot walk through opened door");
+    need(!g.busy()&&!g.faults.size()&&g.missing.empty(),"Conversation after door");
+    std::cout<<"Controller replay passed through character creation, locker, equipment, party, first door and corridor.\n";
+}

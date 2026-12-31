@@ -88,6 +88,10 @@ bool Campaign::task_step(Task& task,float dt) {
         return now>=task.at;
     };
     if(task.action){execute(n,actor->id,task.event,task.action);return true;}
+    if(n=="Listen"){
+        if(actor->active&&!actor->dying)run(actor->on_dialogue,actor->id,task.event);
+        return true;
+    }
     if(n=="DestroyObject"){remove(actor->id);return true;}
     if(n=="ActionWait")return delay(a.at(0).f);
     if(n=="ActionRandomWalk"){
@@ -112,10 +116,9 @@ bool Campaign::task_step(Task& task,float dt) {
         if(d<.06f||now>=task.at)return true;
         auto stats=magic.stats(actor->id);
         if(stats.disabled||stats.rooted)return true;
-        face(p,dest);
         auto step=std::min(d,dt*1.8f*stats.speed);
-        p.x+=p.dir_x*step;p.y+=p.dir_y*step;
-        return step>=d;
+        advance(*actor,dest,step);
+        return dist(p,dest)<.06f;
     }
     if(n=="ActionPlayAnimation") {
         if(!task.started){actor->animation=number(0);actor->anim_time=a.at(2).f;}
@@ -139,13 +142,13 @@ bool Campaign::task_step(Task& task,float dt) {
        n=="ActionForceFollowObject"||n=="ActionFollowLeader") {
         bool loc=n.find("Location")!=n.npos,away=n.find("Away")!=n.npos;
         bool follow=n.find("Follow")!=n.npos;
+        if(n=="ActionFollowLeader"&&(solo||actor->id==leader||actor->target))return true;
         auto target=n=="ActionFollowLeader"?leader:who(0);
         if(!loc&&!get(target))return true;
         auto dest=loc?locations[target]:get(target)->pose;
         auto range=follow?(a.size()>1?std::max(1.f,a[1].f):1.5f):a.size()>2&&!loc?a[2].f:away?a.at(2).f:.08f;
         auto& p=actor->pose;float length=dist(p,dest);
         if((away?length>=range:length<=range)||length<.001f)return true;
-        face(p,dest);
         if(!task.started){
             task.started=true;
             auto timeout=n=="ActionForceMoveToObject"?a.at(3).f:n=="ActionForceMoveToLocation"?a.at(2).f:30.f;
@@ -154,9 +157,14 @@ bool Campaign::task_step(Task& task,float dt) {
         auto stats=magic.stats(actor->id);
         if(stats.disabled||stats.rooted)return now>=task.at;
         float delta=std::min(std::abs(length-range),dt*(follow||number(1)?4.3f:1.8f)*stats.speed);
-        p.x+=p.dir_x*(away?-delta:delta);p.y+=p.dir_y*(away?-delta:delta);
-        p.z+=(dest.z-p.z)*delta/length;
-        return now>=task.at || std::abs(length-range)<=delta+.001f;
+        auto approach=dest;
+        if(away){
+            approach.x=p.x+(p.x-dest.x)/length*3;
+            approach.y=p.y+(p.y-dest.y)/length*3;
+            approach.z=p.z;
+        }
+        advance(*actor,approach,delta);
+        return now>=task.at || (away?dist(p,dest)>=range-.001f:dist(p,dest)<=range+.001f);
     }
     if(n=="ActionOpenDoor"||n=="ActionCloseDoor"){open_object(who(0),n=="ActionOpenDoor");return true;}
     if(n=="ActionInteractObject"){interact(who(0));return true;}
@@ -184,7 +192,7 @@ bool Campaign::task_step(Task& task,float dt) {
     }
     if(n=="ActionPickUpItem"||n=="ActionTakeItem"){transfer(who(0),actor->id);return true;}
     if(n=="ActionGiveItem"){transfer(who(0),who(1));return true;}
-    if(n=="ActionSpeakString"){speak(a.at(0).s);return true;}
+    if(n=="ActionSpeakString"){signal_speech(actor->id,a.at(0).s,number(1));return true;}
     if(n=="ActionSpeakStringByStrRef"||n=="ActionBarkString"){speak({},number(0));return true;}
     if(n=="ActionUseSkill"){
         auto target=get(who(1));
@@ -232,6 +240,7 @@ bool Campaign::unlock(Id id) {
     if(!key&&leader!=player&&!e->key_name.empty())key=owned(player,e->key_name);
     if(!key&&(e->key_required||pc->skills[6]<=0||pc->skills[6]+20<e->open_dc)){
         run(e->on_fail_to_open,id,{leader});
+        if(!e->locked)return true;
         notification="Locked";return false;
     }
     if(key&&e->remove_key)remove(key);
@@ -269,7 +278,7 @@ bool Campaign::interact(Id id) {
         case ObjectKind::Creature:
             if(e->dying){loot=id;return true;}
             if(reputation(pc,e)<=10&&!party_member(id)){attack(leader,id);return true;}
-            if(!e->on_dialogue.empty())run(e->on_dialogue,id,{leader});
+            if(!e->on_dialogue.empty())run(e->on_dialogue,id,{leader,0,-1});
             else start_talk(id,e->conversation);
             break;
         case ObjectKind::Item:transfer(id,leader);break;
@@ -307,6 +316,59 @@ void Campaign::move_to(float x,float y,float z,float yaw){
         if(busy())break;
     }
 }
+void Campaign::companions(float dt,bool assess) {
+    if(restricted||busy()||minigame_command||now<input_after)return;
+    auto pc=get(leader);
+    if(!pc||pc->dying)return;
+    auto available=[&](const Entity& actor){
+        if(!actor.active||actor.removed||actor.dying||!actor.commandable||actor.target)return false;
+        // The game's generic scripts reserve local booleans 60..62 for
+        // commoners, spectators, and actors with AI deliberately disabled.
+        for(int bit:{60,61,62})if(auto flag=actor.flags.find(bit);flag!=actor.flags.end()&&flag->second)return false;
+        auto it=queues.find(actor.id);
+        return it==queues.end()||it->second.empty();
+    };
+    const auto party=story.party;
+    if(!solo)for(auto id:party){
+        auto e=get(id);
+        if(!e||id==leader||!available(*e))continue;
+        auto stats=magic.stats(id);
+        if(stats.disabled)continue;
+        if(assess&&party_ai!=2){
+            Id choice=0;
+            float best=18;
+            for(auto& [enemy,foe]:entities){
+                if(foe.kind!=ObjectKind::Creature||!foe.active||foe.removed||foe.dying||party_member(enemy))continue;
+                if(party_ai==1&&!party_member(foe.target)&&pc->target!=enemy)continue;
+                float d=dist(e->pose,foe.pose);
+                if(d>18||reputation(e,&foe)>10||!(perception(e,&foe)&1))continue;
+                if(pc->target==enemy)d-=18;
+                if(d<best){best=d;choice=enemy;}
+            }
+            if(choice){attack(id,choice);continue;}
+        }
+        if(stats.rooted||e->walk_rate==1)continue;
+        float d=dist(e->pose,pc->pose);
+        if(d<=1.65f)continue;
+        float pace=d>6?6.f:d>2.6f?4.4f:2.2f;
+        advance(*e,pc->pose,std::min(d-1.65f,dt*pace*stats.speed));
+    }
+    // An NPC's authored perception script owns its response to the party.
+    // Only unguided, hostile creatures need the generic reaction here.
+    if(!assess)return;
+    auto maximum=next_id;
+    for(auto& [id,e]:entities){
+        if(id>=maximum||busy())break;
+        if(e.kind!=ObjectKind::Creature||!e.on_notice.empty()||!e.on_heartbeat.empty()||
+           party_member(id)||!available(e)||magic.stats(id).disabled)continue;
+        for(auto member:party) {
+            auto target=get(member);
+            if(target&&reputation(&e,target)<=10&&(perception(&e,target)&1)){
+                attack(id,member);break;
+            }
+        }
+    }
+}
 void Campaign::tick(float seconds) {
     if(!began||!movies.empty()||!transition.module.empty()||!std::isfinite(seconds))return;
     float dt=std::clamp(seconds,0.f,.25f);
@@ -314,7 +376,8 @@ void Campaign::tick(float seconds) {
     magic.tick(*this,dt);
     tick_tasks(dt);process_talk();
     if(busy())return;
-    if(now>=next_notice) {
+    const bool assess=now>=next_notice;
+    if(assess) {
         next_notice=now+.5;
         perceive();
         if(busy())return;
@@ -328,6 +391,7 @@ void Campaign::tick(float seconds) {
             if(e.active&&!e.removed&&!e.dying&&!e.on_heartbeat.empty())run(e.on_heartbeat,id);
         }
     }
+    companions(dt,assess);
     tick_combat(dt);
 }
 }

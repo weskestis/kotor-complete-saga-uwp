@@ -16,6 +16,7 @@ namespace motion { struct Library; }
 // +X. Positive pitch looks up. Vertical field of view is in degrees.
 struct RoomCamera {
     float x=0,y=0,z=0,yaw=0,pitch=0,roll=0,fov=67;
+    float near_clip=.05f,far_clip=750.f;
 };
 
 class Cinematic {

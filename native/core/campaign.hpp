@@ -119,6 +119,10 @@ public:
     std::map<std::string,ScriptDiagnostic> faults;
     std::function<void(const std::string&,const ncs::Call&)> observer;
     std::function<bool(const Pose&,const Pose&)> line_of_sight;
+    std::function<void(Id,Id,int,bool,bool)> attack_event;
+    std::function<bool(Entity&,const Pose&,float)> navigate;
+    bool advance(Entity& actor,const Pose& destination,float distance);
+    std::map<Id,float> sound_variance;
     std::function<bool(const ncs::Call&)> interface_command;
     std::function<ncs::Value(const ncs::Call&)> minigame_command;
     void flush_interface();
@@ -193,6 +197,8 @@ private:
     void perceive();
     void surrender(Id id,bool retain_buffs=false);
     void speak(std::string words,int ref=-1);
+    void signal_speech(Id speaker,const std::string& words,int volume);
+    void companions(float dt,bool assess);
     void schedule(const ncs::Call& call);
     void tick_tasks(float dt);
     void tick_combat(float dt);

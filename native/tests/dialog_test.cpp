@@ -138,7 +138,9 @@ void test_dialog_pc(const std::filesystem::path& root) {
             else if(mounted_elsewhere.count(pair.first))cross_refs+=pair.second;
             else unresolved+=pair.second;
         }
-        require(script_refs==17982 && empty_refs==11 && cross_refs==17 && unresolved==27);
+        const auto neighbor=load_module(root,"end_m01ab",&db);
+        require(m.read("k_pend_carth11",2010,&db)==neighbor.read("k_pend_carth11",2010,&db));
+        require(script_refs==17982 && empty_refs==11 && cross_refs==16 && unresolved==27);
         for(const auto& ref:db.names(2029)) {
             auto global=parse_dialog(db.read(ref,2029),&db);
             ++dialogs; entries+=global.entries.size(); replies+=global.replies.size();

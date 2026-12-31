@@ -56,7 +56,7 @@ struct Particles {
     std::vector<std::pair<float,std::size_t>> queue;
 
     void draw(const std::vector<Emitter>& effects,const std::vector<Instance>& poses,
-              Position eye,Position right,Position up,Position forward,float time) {
+              Position eye,Position right,Position up,Position forward,float time,float farClip=750.f) {
         vertices.clear();draws.clear();queue.clear();
         right=unit(right);up=unit(up);
         for(std::size_t i=0;i<effects.size();++i) {
@@ -68,7 +68,7 @@ struct Particles {
                 center=place(poses[slot],center);
             }
             const float depth=dot(forward,sub(center,eye));
-            if(depth< -40.f || depth>790.f || p.life<=0) continue;
+            if(depth< -40.f || depth>farClip+40.f || p.life<=0) continue;
             queue.emplace_back(-depth,i);
         }
         std::sort(queue.begin(),queue.end());

@@ -74,9 +74,10 @@ void Session::travel(){
 void Session::refresh(bool change_area) {
     if(!game||(!change_area&&drawn==game->model_revision))return;
     const auto& current=game->module;
+    if(change_area)mini.open(*game);
     std::vector<Id> ids;
     std::vector<std::pair<ModelSpec,Instance>> models;
-    for(auto& [id,e]:game->entities) {
+    if(!mini.active())for(auto& [id,e]:game->entities) {
         if(e.removed||e.owner||!e.active||id==Campaign::area||id==Campaign::module_id)continue;
         auto model=appearance->model(*game,e);
         if(model.body.empty())continue;
@@ -88,13 +89,15 @@ void Session::refresh(bool change_area) {
         if(match){drawn=game->model_revision;return;}
     }
     auto updated=load_geometry(*database,current.area);
-    append_models(updated,*database,models);
+    if(mini.active())mini.append(updated);
+    else append_models(updated,*database,models);
     if(change_area){
         auto floors=load_walk(*database,current.area);
         walk=std::move(floors);layout=current.area;
         location=database->text(current.name_ref);
     }
     movement.rebuild(updated,database.get());
+    if(!mini.active())navigator.attach(*game,walk,movement);
     game->line_of_sight=[this](const Pose& a,const Pose& b) {return movement.visible({a.x,a.y,a.z+1.4f},{b.x,b.y,b.z+1.4f});};
     geometry=std::move(updated);actors=std::move(ids);
     specs.clear();for(auto& m:models)specs.push_back(std::move(m.first));
@@ -104,6 +107,7 @@ void Session::refresh(bool change_area) {
 void Session::pose(float dt) {
     if(!game)return;
     movement.blockers.clear();
+    if(mini.active()){mini.pose(geometry);return;}
     for(std::size_t j=0;j<actors.size();++j) {
         auto& instance=geometry.instances[j];
         auto e=game->get(actors[j]);
@@ -137,6 +141,7 @@ void Session::pose(float dt) {
         if((door&&!e->open)||(prop&&(e->usable||e->has_inventory))||
             (creature&&!e->dying&&!game->party_member(e->id))) {
             auto block=movement.obstacle(geometry,j,creature);
+            block.owner=e->id;
             if(block.valid())movement.blockers.push_back(block);
         }
     }

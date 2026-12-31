@@ -112,6 +112,30 @@ void Campaign::speak(std::string words,int ref) {
     }
     if(!words.empty())notification=expand(words);
 }
+void Campaign::signal_speech(Id speaker,const std::string& words,int volume){
+    auto source=get(speaker);
+    if(!source||words.empty())return;
+    if(volume<3&&words.compare(0,4,"GEN_")!=0)speak(words);
+    const float radius=volume==1?4.f:(volume==2||volume==4)?35.f:15.f;
+    std::vector<std::pair<Id,int>> receivers;
+    for(auto& [id,enabled]:listening){
+        if(!enabled||id==speaker)continue;
+        auto e=get(id);
+        if(!e||!e->active||e->dying||e->on_dialogue.empty()||gap(e->pose,source->pose)>radius)continue;
+        auto found=patterns.find(id);
+        if(found==patterns.end())continue;
+        for(auto& [number,pattern]:found->second)if(fold(pattern)==fold(words)){
+            receivers.emplace_back(id,number);
+            break;
+        }
+    }
+    // Defer by one tick to avoid recursive shouts while a listener is
+    // still clearing or editing its own queue during the current event.
+    for(auto [id,number]:receivers) {
+        if(timers.size()>=8192)break;
+        timers.push_back({id,now,"Listen",{},nullptr,{speaker,0,number}});
+    }
+}
 void Campaign::surrender(Id id,bool retain_buffs) {
     auto who=get(id);
     if(!who||id==player||who->kind!=ObjectKind::Creature)return;
@@ -181,7 +205,11 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return answer(handled);
     }
     if(n.substr(0,5)=="SWMG_" && minigame_command)return minigame_command(c);
-    if(n=="AurPostString"||n=="SpeakString"){speak(str(0));return done;}
+    if(n=="SpeakString"){signal_speech(c.self,str(0),num(1));return done;}
+    if(n=="AurPostString"){
+        if(str(0).compare(0,4,"GEN_")!=0)speak(str(0));
+        return done;
+    }
     if(n=="BarkString"){speak({},num(1));return done;}
     if(n=="PlaySound"){
         if(!str(0).empty() && sound_queue.size()<64)sound_queue.push_back(str(0));
@@ -202,6 +230,14 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="SoundObjectSetVolume"){
         if(auto e=who(0))e->volume=std::clamp(num(1),0,127);
         return done;
+    }
+    if(n=="SoundObjectSetFixedVariance"){
+        if(auto e=who(0))sound_variance[e->id]=std::clamp(arg(1).f,.01f,4.f);
+        return done;
+    }
+    if(n=="SoundObjectGetPitchVariance"){
+        auto it=sound_variance.find(obj(0));
+        return V::real(it!=sound_variance.end()?it->second:1.f);
     }
     if(n=="SoundObjectStop" || n=="SoundObjectFadeAndStop"){
         if(auto e=who(0)){
@@ -322,7 +358,12 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetPartyMemberCount")return answer(static_cast<int>(story.party.size()));
     if(n=="GetPartyMemberByIndex"){
         auto index=static_cast<std::size_t>(num(0));
-        return V::obj(index<story.party.size()?story.party[index]:0);
+        if(index>=story.party.size())return V::obj(0);
+        // The party list is persistent, but the script API always enumerates
+        // the controlled actor first, even after a controller switch.
+        if(!index)return V::obj(leader);
+        for(auto member:story.party)if(member!=leader&&!--index)return V::obj(member);
+        return V::obj(0);
     }
     if(n=="GetIsPC")return answer(obj(0)==player);
     if(n=="IsObjectPartyMember")return answer(party_member(obj(0)));
@@ -480,6 +521,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="RemoveJournalQuestEntry"){story.quests.erase(s0());return done;}
     if(n=="SetCustomToken"){story.strings["custom"+std::to_string(num(0))]=str(1);return done;}
     if(n=="GetListenPatternNumber")return answer(context.number);
+    if(n=="GetIsListening")return answer(listening.count(obj(0))&&listening.at(obj(0)));
     if(n=="ResetDialogState"){
         if(!talk.cursor.active){talk={};conversations.clear();}
         return done;
@@ -622,6 +664,14 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetObjectSeen"||n=="GetObjectHeard")
         return answer((perception(who(1),who(0))&(n=="GetObjectSeen"?1:2))!=0);
     if(n=="GetLastPerceived")return V::obj(context.who);
+    if(n=="GetBlockingDoor"||n=="GetBlockingCreature"||n=="GetFoundEnemyCreature"){
+        auto obstacle=get(context.who);
+        if(!obstacle)return V::obj(0);
+        if(n=="GetBlockingDoor")return V::obj(obstacle->kind==ObjectKind::Door?obstacle->id:0);
+        if(obstacle->kind!=ObjectKind::Creature)return V::obj(0);
+        if(n=="GetFoundEnemyCreature"&&relation(reputation(who(0),obstacle))!=1)return V::obj(0);
+        return V::obj(obstacle->id);
+    }
     if(n=="GetLastPerceptionSeen")return answer((context.number&1)!=0);
     if(n=="GetLastPerceptionHeard")return answer((context.number&2)!=0);
     if(n=="GetLastPerceptionVanished")return answer((context.number&4)!=0);

@@ -199,6 +199,7 @@ struct Lab {
     enum class Page {Title, Character, Start, Restore, Game, Preview} page=Page::Title;
     std::size_t row=0,tab=0;
     unsigned slot=1;
+    int fixed_camera=-1;
     std::uint64_t revision=0,shot=0;
     float dt=0,notice=0;
     k1::RoomCamera camera;
@@ -237,6 +238,7 @@ struct Lab {
         unsigned bits=static_cast<unsigned>(p.Buttons),edge=bits&~last;last=bits;
         auto hit=[edge](GamepadButtons b){return (edge&static_cast<unsigned>(b))!=0;};
         using B=GamepadButtons;
+        btn.held=p.RightTrigger>.32||(bits&static_cast<unsigned>(B::A));
         btn.a=hit(B::A);btn.b=hit(B::B);btn.x=hit(B::X);btn.y=hit(B::Y);
         btn.lb=hit(B::LeftShoulder);btn.rb=hit(B::RightShoulder);
         btn.menu=hit(B::Menu);btn.view=hit(B::View);
@@ -304,7 +306,12 @@ struct Lab {
         auto& game=*state->game;
         game.interface_command=[this](const k1::ncs::Call& c){
             if(c.name=="DoSinglePlayerAutoSave"){deferred_save=true;return true;}
-            if(play->handle(c))return true;
+            if(play->handle(c)||playback.command(c))return true;
+            if(c.name=="SetDialogPlaceableCamera"){fixed_camera=c.args.at(0).i;shot=0;return true;}
+            if(c.name=="ShowTutorialWindow"){
+                play->message("D-pad for party and journal.  Y for equipment.  Menu to pause.");
+                return true;
+            }
             if(c.name=="EndGame"){play->open(Panel::Dead);return true;}
             return false;
         };
@@ -335,14 +342,18 @@ struct Lab {
     void update_shot(Buttons& input){
         auto& g=*state->game;
         auto& d=g.talk;
-        if(!d.cursor.active){clip.clear();shot=0;return;}
+        if(!d.cursor.active){clip.clear();fixed_camera=-1;shot=0;return;}
         auto& e=d.data.entries.at(d.cursor.entry);
         if(clip!=d.data.resref){
             clip=d.data.resref;
             movie.prepare(*state->database,d.data);
         }
         if(shot!=d.revision){
-            shot=d.revision;movie.begin(e,g.module);
+            shot=d.revision;
+            if(fixed_camera>=0){
+                auto placed=e;placed.camera_id=fixed_camera;placed.camera_angle=6;
+                movie.begin(placed,g.module);fixed_camera=-1;
+            }else movie.begin(e,g.module);
         }
         bool automatic=d.responses.empty()||(d.responses.size()==1&&
             d.responses[0].find_first_not_of(" \t\r\n")==string::npos);
@@ -380,6 +391,7 @@ struct Lab {
         }
         const auto& v=play->camera;
         camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
+        if(state->mini.active())mini_camera(state->mini.view());
         if(g.talk.cursor.active&&g.talk.revision==shot){
             movie.camera(float(play->elapsed),camera);
             for(std::size_t i=0;i<state->actors.size();++i){
@@ -545,6 +557,22 @@ struct Lab {
         }else if(p==Panel::Dead){
             heading(g,"CAMPAIGN","Game over","A    Load game          Left / Right    Save slot          B    Main menu");
             g.label(150,340,35,paper,slot_name()+(fs::exists(save_file())?"":"    Empty"));
+        }else if(p==Panel::Cards||p==Panel::Workshop||p==Panel::Galaxy){
+            bool cards=p==Panel::Cards,galaxy=p==Panel::Galaxy;
+            auto& labels=galaxy?play->galaxy.options:cards?play->cards.options:play->workshop.options;
+            auto& body=galaxy?play->galaxy.text:cards?play->cards.text:play->workshop.text;
+            auto& title=galaxy?play->galaxy.title:cards?play->cards.title:play->workshop.title;
+            heading(g,galaxy?"GALAXY MAP":cards?"PAZAAK":"WORKBENCH",title,cards?
+                      "A    Select          Left / Right    Wager          B    Back":"A    Select          B    Cancel");
+            auto offset=first(n,labels.size());
+            for(auto i=offset;i<labels.size()&&i<offset+10;++i)
+                g.choice(149,273+60.f*(i-offset),682,labels[i],i==n);
+            if(galaxy&&play->galaxy.destination<0&&n<play->galaxy.planets.size()){
+                const auto& selected=play->galaxy.planets[n];
+                g.picture(*state->database,selected.icon,915,279,220,220);
+                g.label(1184,352,39,mint,selected.name,522);
+                g.paragraph(905,539,25,paper,selected.description,849,334);
+            }else g.paragraph(902,272,26,paper,body,849,599);
         }else if(p==Panel::Journal){
             heading(g,"DATAPAD","Journal","D-pad    Select quest          B    Return");
             auto entries=game.growth.journal(game);
@@ -598,6 +626,62 @@ struct Lab {
             }
         }
     }
+    void mini_camera(const k1::MiniView& h){
+        auto d=h.aim;
+        d.x-=h.eye.x;d.y-=h.eye.y;d.z-=h.eye.z;
+        float yaw=std::atan2(d.x,d.y), pitch=std::atan2(d.z,std::hypot(d.x,d.y));
+        float a=std::sin(yaw),b=std::cos(yaw);
+        auto up=h.up;
+        float roll=std::atan2(a*up.y-b*up.x,std::cos(pitch)*up.z-std::sin(pitch)*(a*up.x+b*up.y));
+        camera={h.eye.x,h.eye.y,h.eye.z,yaw,pitch,roll,h.fov,h.near_clip,h.far_clip};
+    }
+    bool project(k1::Position p,float& x,float& y)const{
+        p.x-=camera.x;p.y-=camera.y;p.z-=camera.z;
+        float horizontal=p.x*std::cos(camera.yaw)-p.y*std::sin(camera.yaw);
+        float ahead=p.x*std::sin(camera.yaw)+p.y*std::cos(camera.yaw);
+        float vertical=p.z*std::cos(camera.pitch)-ahead*std::sin(camera.pitch);
+        float z=p.z*std::sin(camera.pitch)+ahead*std::cos(camera.pitch);
+        if(z<=.05f)return false;
+        float scale=540.f/(z*std::tan(camera.fov*.00872664626f));
+        x=960+scale*(horizontal*std::cos(camera.roll)+vertical*std::sin(camera.roll));
+        y=540-scale*(vertical*std::cos(camera.roll)-horizontal*std::sin(camera.roll));
+        return x>90&&y>72&&x<1830&&y<1008;
+    }
+    void mini_hud(Screen& g,const k1::MiniView& h){
+        if(h.race) {
+            int cs=int(h.seconds*100);
+            string clock=to_string(cs/100)+"."+(cs%100<10?"0":"")+to_string(cs%100);
+            g.fill(115,80,400,110,bg,.85f);
+            g.label(143,92,26,mint,"RACE TIME");
+            g.label(140,126,36,paper,clock);
+            g.meter(115,194,1690,int(h.progress*10000),10000,gold);
+            g.fill(115,831,533,159,bg,.89f);
+            g.label(142,841,34,mint,"Gear "+to_string(std::max(0,h.gear))+"      "+to_string(int(h.speed))+" m/s");
+            g.meter(143,904,474,int(h.speed*100),int(h.max_speed*100),mint);
+            g.label(143,927,26,paper,"Left stick    Steer        A    Shift");
+        }else{
+            for(auto target:h.targets){
+                float x,y;
+                if(!project(target,x,y))continue;
+                for(int a:{-1,1})for(int b:{-1,1}){
+                    g.fill(x+(a<0?-23.f:12.f),y+b*22.f,11,2,0xff9568);
+                    g.fill(x+a*22.f,y+(b<0?-23.f:12.f),2,11,0xff9568);
+                }
+            }
+            g.fill(934,539,17,2,mint);g.fill(969,539,17,2,mint);
+            g.fill(959,514,2,17,mint);g.fill(959,549,2,17,mint);
+            g.fill(958,538,4,4,paper);
+            g.fill(113,843,497,141,bg,.85f);
+            g.label(142,862,29,paper,"Hull    "+to_string(h.hp)+" / "+to_string(h.max_hp));
+            g.meter(142,915,421,h.hp,h.max_hp,mint);
+            g.label(142,939,23,mint,"Stick   Aim          RT   Fire");
+            g.fill(1498,75,301,81,bg,.88f);g.label(1522,95,30,gold,"Fighters     "+to_string(h.enemies));
+        }
+        if(!h.message.empty()){
+            g.fill(653,832,620,73,bg,.83f);
+            g.label(686,845,32,gold,h.message,560);
+        }
+    }
     void hud(Screen& g) {
         auto& game=*state->game;
         if(play->fade>0){
@@ -607,6 +691,7 @@ struct Lab {
         }
         if(play->paused())show_panel(g);
         else if(game.talk.cursor.active)dialogue(g,game.talk);
+        else if(state->mini.active())mini_hud(g,state->mini.view());
         else if(!play->hide&&play->fade<.95f){
             auto pc=game.get(game.leader);
             if(!pc)return;

@@ -53,10 +53,11 @@ void Campaign::tick_combat(float dt) {
         float dx=t->pose.x-e.pose.x,dy=t->pose.y-e.pose.y;
         auto distance=std::hypot(dx,dy);
         if(distance>.001f){e.pose.dir_x=dx/distance;e.pose.dir_y=dy/distance;}
-        if(distance>std::max(1.8f,w.main.range)) {
-            if(!party_member(id)&&!buff.rooted) {
+        bool in_sight=!line_of_sight||distance<=1.8f||line_of_sight(e.pose,t->pose);
+        if(distance>std::max(1.8f,w.main.range)||!in_sight) {
+            if(!buff.rooted) {
                 const float step=std::min(3.4f*dt*buff.speed,distance-.5f);
-                e.pose.x+=e.pose.dir_x*step;e.pose.y+=e.pose.dir_y*step;
+                advance(e,t->pose,step);
             }
             continue;
         }
@@ -79,14 +80,20 @@ void Campaign::tick_combat(float dt) {
                 hit=roll(100)>std::max(protection.concealment,buff.miss_chance);
             e.last_attack_action=3;
             e.last_attack_result=hit?(buff.assured_hit?3:1):(protection.assured_deflection?9:4);
-            if(!hit) {notification=e.name+" missed";return;}
+            if(!hit){
+                if(attack_event)attack_event(id,t->id,e.last_attack_result,weapon.ranged,offhand);
+                if(party_member(id))notification=e.name+" missed";
+                return;
+            }
             int amount=weapon.flat+buff.damage;
             for(int i=0;i<weapon.dice;++i)amount+=roll(weapon.die);
             if(!weapon.ranged)amount+=offhand?str/2:str;
             if(d20>=weapon.critical && roll(20)+bonus>=ac){amount*=weapon.multiplier;e.last_attack_result=2;}
             for(auto& [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)amount+=roll(sides);
             amount=magic.absorb(t->id,std::max(1,amount));
-            notification=e.name+" hit "+t->name+" for "+std::to_string(amount);
+            if(party_member(id)||party_member(t->id))
+                notification=e.name+" hit "+t->name+" for "+std::to_string(amount);
+            if(attack_event)attack_event(id,t->id,e.last_attack_result,weapon.ranged,offhand);
             damage(t->id,amount,id);
         };
         strike(w.main,false);

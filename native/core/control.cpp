@@ -97,6 +97,18 @@ void Control::shop_input(const Buttons& p){
 }
 bool Control::handle(const ncs::Call& c){
     auto& g=*s.game;
+    if(c.name=="PlayPazaak"){
+        if(!cards.begin(g,c))return false;
+        open(Panel::Cards);return true;
+    }
+    if(c.name=="ShowUpgradeScreen"){
+        if(!workshop.begin(g,c))return false;
+        open(Panel::Workshop);return true;
+    }
+    if(c.name=="ShowGalaxyMap"){
+        if(!galaxy.begin(g,c))return false;
+        open(Panel::Galaxy);return true;
+    }
     if(c.name=="OpenStore"){
         shop=c.args.at(0).object;buying=true;
         markup=c.args.at(2).i;markdown=c.args.at(3).i;
@@ -247,6 +259,7 @@ void Control::move(const Buttons& input,float dt){
     if(length<.02f)return;
     auto mod=g.magic.stats(g.leader);
     if(mod.rooted||mod.disabled)return;
+    g.entities.at(g.leader).target=0;
     float v=dt*4.5f*mod.speed/std::max(length,1.f);
     float x=(std::sin(yaw)*f+std::cos(yaw)*r)*v;
     float y=(std::cos(yaw)*f-std::sin(yaw)*r)*v;
@@ -292,6 +305,30 @@ void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
     if(timeout>0)timeout=std::max(0.f,timeout-dt);
     if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
+    if(panel==Panel::Galaxy){
+        row=cycle(row,galaxy.options.size(),int(p.down)-int(p.up));
+        if(p.b){galaxy.cancel(g);row=0;}
+        else if(p.a&&row<galaxy.options.size()){galaxy.choose(g,row);row=0;}
+        if(!galaxy.active()&&panel==Panel::Galaxy)open(Panel::Play);
+        return;
+    }
+    if(panel==Panel::Cards||panel==Panel::Workshop){
+        auto menu=panel;
+        bool playing=panel==Panel::Cards;
+        const auto n=playing?cards.options.size():workshop.options.size();
+        row=cycle(row,n,int(p.down)-int(p.up));
+        if(playing&&(p.left||p.right))cards.adjust(p.right?1:-1);
+        if(p.b){
+            if(playing)cards.cancel(g);
+            else workshop.cancel(g);
+            row=0;
+        }else if(p.a&&row<n){
+            if(playing)cards.choose(g,row);else workshop.choose(g,row);
+            row=0;
+        }
+        if(menu==panel&&!(playing?cards.active():workshop.active())){open(Panel::Play);s.refresh();}
+        return;
+    }
     if(panel==Panel::Store){shop_input(p);return;}
     if(panel==Panel::Party||panel==Panel::Roster){party(p);return;}
     if(paused())return;
@@ -306,6 +343,9 @@ void Control::step(const Buttons& p,float dt) {
         auto count=t.responses.size();
         t.selected=cycle(t.selected,count,int(p.down)-int(p.up));
         if((p.a||p.x)&&!t.paused)g.reply(t.selected);
+    }else if(s.mini.active()){
+        if(p.menu)open(Panel::Pause);
+        else s.mini.tick(dt,std::clamp(p.side+p.yaw,-1.f,1.f),std::clamp(p.forward+p.pitch,-1.f,1.f),p.held||p.a);
     }else world(p,dt);
     if(paused())return;
     g.tick(dt);

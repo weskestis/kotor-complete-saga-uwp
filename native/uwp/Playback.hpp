@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <memory>
+#include "ncs.hpp"
 #include <string>
 #include "../media/Decoder.hpp"
 namespace k1 {
@@ -15,6 +16,7 @@ public:
     Playback& operator=(const Playback&)=delete;
     void tick(Session& session,float seconds,bool skip=false);
     void cue(Session& session,const std::string& ref);
+    bool command(const ncs::Call& c);
     void stop();
     void pause(bool paused);
     bool speaking() const;

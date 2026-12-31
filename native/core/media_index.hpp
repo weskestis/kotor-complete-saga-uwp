@@ -12,6 +12,7 @@ public:
     explicit MediaIndex(const Resources&);
     std::filesystem::path movie(std::string ref) const;
     std::filesystem::path speech(std::string ref) const;
+    std::filesystem::path music(std::string ref) const;
     std::filesystem::path music(int track,bool ambient=false) const;
     std::vector<std::uint8_t> sound(const Resources&,std::string ref) const;
     std::size_t voice_count() const {return voices_.size();}

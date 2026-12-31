@@ -5,6 +5,7 @@
 #include <xaudio2.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <memory>
 #include <stdexcept>
@@ -38,6 +39,7 @@ public:
         voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
         return state.BuffersQueued>0;
     }
+    void pitch(float factor){if(voice)voice->SetFrequencyRatio(std::clamp(factor,.05f,4.f));}
     void volume(float gain){if(voice)voice->SetVolume(gain);}
     void submit(IXAudio2* engine,Sound pcm,float gain,bool loop=false) {
         if(!engine||!pcm.channels||pcm.samples.empty())return;
@@ -49,7 +51,7 @@ public:
             f.wFormatTag=WAVE_FORMAT_PCM;f.nChannels=static_cast<WORD>(nch);
             f.nSamplesPerSec=hz;f.wBitsPerSample=16;
             f.nBlockAlign=static_cast<WORD>(2*nch);f.nAvgBytesPerSec=f.nSamplesPerSec*f.nBlockAlign;
-            check(engine->CreateSourceVoice(&voice,&f));
+            check(engine->CreateSourceVoice(&voice,&f,0,4.f));
             check(voice->SetVolume(gain));check(voice->Start());
         }
         if(buffers.size()>=XAUDIO2_MAX_QUEUED_BUFFERS)throw std::runtime_error("Audio queue full");
@@ -69,6 +71,9 @@ struct Playback::Impl {
     Track track,ambient,voice,movie_audio;
     std::array<Track,10> fx;
     std::size_t next_fx=0;
+    std::map<Id,std::unique_ptr<Track>> loops;
+    bool battle_override=false,background=true,environment=true;
+    float volume=1;
     std::string warning,area;
     std::filesystem::path playing;
     std::unique_ptr<media::Movie> film;
@@ -94,9 +99,11 @@ struct Playback::Impl {
     void stop() {
         end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
         playing.clear();area.clear();line=0;speech=0;
+        loops.clear();battle_override=false;background=environment=true;volume=1;
     }
     bool advance(const std::filesystem::path& name,float dt){
         if(!film){
+            loops.clear();
             film=std::make_unique<media::Movie>(name);voice.clear();track.volume(0);ambient.volume(0);
             for(auto& f:fx)f.clear();
         }else time+=dt;
@@ -115,16 +122,45 @@ struct Playback::Impl {
         if(!engine)return;
         auto& m=session.game->module;
         if(area!=session.game->code){
-            area=session.game->code;line=0;ambient.clear();
+            area=session.game->code;line=0;ambient.clear();loops.clear();
             auto path=session.media->music(m.ambient_day,true);
             if(!path.empty())ambient.submit(engine.Get(),media::decode_sound(path),.36f,true);
         }
         bool battle=false;
         for(auto id:session.game->story.party)if(auto e=session.game->get(id);e&&e->target)battle=true;
-        auto path=session.media->music(battle&&m.music_battle?m.music_battle:m.music_day);
+        auto path=session.mini.active()&&!session.mini.view().music.empty()
+                  ?session.media->music(session.mini.view().music)
+                  :session.media->music((battle_override||battle)&&m.music_battle?m.music_battle:m.music_day);
+        if(!battle_override&&!battle&&!background)path.clear();
+        ambient.volume(environment?.36f:0.f);
         if(path!=playing) {
             playing=path;track.clear();
             if(!path.empty())track.submit(engine.Get(),media::decode_sound(path),.35f,true);
+        }
+    }
+    void environmental(Session& session){
+        if(!engine)return;
+        auto& g=*session.game;
+        auto pc=g.get(g.leader);if(!pc)return;
+        for(auto& [id,e]:g.entities){
+            if(e.kind!=ObjectKind::Sound||!e.looping||e.sounds.empty())continue;
+            float gain=.56f*(float(e.volume)/127.f);
+            if(e.positional){
+                auto range=std::hypot(e.pose.x-pc->pose.x,e.pose.y-pc->pose.y);
+                float farthest=e.far_distance>e.near_distance?e.far_distance:20;
+                gain*=std::clamp((farthest-range)/std::max(.01f,farthest-e.near_distance),0.f,1.f);
+            }
+            if(!e.active||e.removed||gain<=.005f){loops.erase(id);continue;}
+            if(!loops.count(id)&&loops.size()<24){
+                auto sound=std::make_unique<Track>();
+                auto raw=session.media->sound(*session.database,e.sounds.front());
+                if(!raw.empty())sound->submit(engine.Get(),media::decode_sound(std::move(raw)),gain,true);
+                loops.emplace(id,std::move(sound));
+            }
+            if(auto it=loops.find(id);it!=loops.end()){
+                it->second->volume(gain);
+                if(g.sound_variance.count(id))it->second->pitch(g.sound_variance.at(id));
+            }
         }
     }
     void say(Session& session){
@@ -152,6 +188,18 @@ struct Playback::Impl {
 };
 Playback::Playback():p(std::make_unique<Impl>()){}
 Playback::~Playback()=default;
+bool Playback::command(const ncs::Call& c){
+    if(c.name=="SetMusicVolume")p->volume=std::clamp(c.args.at(0).f,0.f,1.f);
+    else if(c.name=="MusicBackgroundPlay")p->background=true;
+    else if(c.name=="MusicBackgroundStop")p->background=false;
+    else if(c.name=="MusicBattlePlay")p->battle_override=true;
+    else if(c.name=="MusicBattleStop")p->battle_override=false;
+    else if(c.name=="AmbientSoundPlay")p->environment=true;
+    else if(c.name=="AmbientSoundStop")p->environment=false;
+    else if(c.name=="SoundObjectStop"||c.name=="SoundObjectFadeAndStop")p->loops.erase(c.args.at(0).object);
+    else return false;
+    return true;
+}
 void Playback::stop(){p->stop();}
 void Playback::pause(bool pause){
     if(p->paused==pause)return;
@@ -180,8 +228,8 @@ void Playback::tick(Session& s,float dt,bool skip){
         }catch(const std::exception& e){p->warning=list.front()+" - "+e.what();}
         p->end_movie();list.pop_front();return;
     }
-    try{p->music(s);p->say(s);}catch(const std::exception& e){p->warning=e.what();}
-    p->track.volume(p->voice.active()?.19f:.35f);
+    try{p->say(s);p->music(s);p->environmental(s);}catch(const std::exception& e){p->warning=e.what();}
+    p->track.volume(p->volume*(p->voice.active()?.19f:.35f));
     while(!s.game->sound_queue.empty()){
         cue(s,s.game->sound_queue.front());s.game->sound_queue.pop_front();
     }

@@ -145,6 +145,10 @@ int wmain(int argc, wchar_t** argv) try {
     mesh.emitters.push_back(spark);
     view.load(device.Get(),argv[1],mesh);
     auto effect=frame();
+    std::printf("Particle probe %08x %08x %08x (%u changed, %u green)\n",effect[80*240+120],effect[80*240+123],
+                effect[80*240+60],static_cast<UINT>(std::count_if(effect.begin(),effect.end(),
+                    [&](Pixel p){return p!=redPixel;})),
+                static_cast<UINT>(std::count_if(effect.begin(),effect.end(),[](Pixel p){return (p&0xff00u)>0;})));
     need((effect[80*240+120]&0xffffffu)==0x00ff00u,"Particle billboard");
     need(effect[80*240+60]==redPixel,"Invisible transition surface");
     view.reset();
