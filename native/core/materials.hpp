@@ -46,7 +46,10 @@ inline Illumination lighting(const std::vector<PointLight>& lights,Position cent
 struct Vertex {
     Position position;
     Surface surface;
-    Influence unused{}; // Same input layout as room geometry.
+    Influence color{}; // Sprites reuse the four weight floats as RGBA.
+    Vertex(Position point,const Surface& attrs):position(point),surface(attrs) {
+        color.weights={attrs.normal.x,attrs.normal.y,attrs.normal.z,attrs.lightU};
+    }
 };
 struct Batch { std::size_t index,first,count; };
 struct Particles {

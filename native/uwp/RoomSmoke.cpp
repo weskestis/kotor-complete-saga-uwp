@@ -2,6 +2,7 @@
 #include "RoomView.hpp"
 #include "geometry.hpp"
 #include "animation.hpp"
+#include "materials.hpp"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -139,12 +140,18 @@ int wmain(int argc, wchar_t** argv) try {
     k1::Emitter spark;
     spark.origin={0,1,0};
     spark.texture="green";
+    spark.start.color=spark.mid.color=spark.end.color={1.f,1.f,1.f};
     spark.single=true;
     spark.life=1;
     spark.start.size=spark.mid.size=spark.end.size=.2f;
     mesh.emitters.push_back(spark);
     view.load(device.Get(),argv[1],mesh);
     auto effect=frame();
+    k1::materials::Particles check;
+    check.draw(mesh.emitters,mesh.instances,{},{1,0,0},{0,0,1},{0,1,0},.01f);
+    need(check.vertices.size()==6,"Missing particle vertices");
+    const auto& rgba=check.vertices.front().color.weights;
+    std::printf("Particle colors %.3f %.3f %.3f %.3f\n",rgba[0],rgba[1],rgba[2],rgba[3]);
     std::printf("Particle probe %08x %08x %08x (%u changed, %u green)\n",effect[80*240+120],effect[80*240+123],
                 effect[80*240+60],static_cast<UINT>(std::count_if(effect.begin(),effect.end(),
                     [&](Pixel p){return p!=redPixel;})),

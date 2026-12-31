@@ -16,12 +16,13 @@ float3 localLight(float3 world, float3 n, float4 source, float4 color)
 }
 
 float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
-            float3 normal : TEXCOORD1, float4 uv : TEXCOORD2) : SV_Target
+            float3 normal : TEXCOORD1, float4 uv : TEXCOORD2,
+            float4 spriteColor : TEXCOORD3) : SV_Target
 {
     [branch] if (surfaceMode.y > 0)
     {
-        float4 sprite = colorTexture.Sample(clampSampler, float3(uv.xy, 0));
-        return float4(sprite.rgb * normal, sprite.a * uv.z);
+        float4 sprite = colorTexture.SampleLevel(clampSampler, float3(uv.xy, 0), 0);
+        return sprite * spriteColor;
     }
     float3 viewer = eye.xyz - world;
     float3 n = cross(ddx(world), ddy(world));

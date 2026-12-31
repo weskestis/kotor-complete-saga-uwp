@@ -7,6 +7,7 @@ struct Output
     float3 world : TEXCOORD0;
     float3 normal : TEXCOORD1;
     float4 uv : TEXCOORD2;
+    float4 spriteColor : TEXCOORD3;
 };
 
 float3 localToWorld(float3 p)
@@ -38,6 +39,7 @@ Output main(float3 position : POSITION, float3 normal : NORMAL, float4 uv : TEXC
     output.world = tint.w < 0 ? position : localToWorld(position) + translation.xyz;
     output.normal = localToWorld(normal);
     output.uv = uv;
+    output.spriteColor = weights;
     output.screen = mul(float4(output.world, 1), viewProjection);
     return output;
 }
