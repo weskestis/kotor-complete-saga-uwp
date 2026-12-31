@@ -573,7 +573,7 @@ struct Lab {
             for(std::size_t i=start;i<list.size()&&i<start+10;++i){
                 auto item=game.get(list[i]);if(!item)continue;
                 auto label=item->name;
-                if(store)label+="     "+to_string(play->quote(item))+" cr";
+                if(store)label+="     "+to_string(play->quote(item->id))+" cr";
                 if(roster&&std::find(play->chosen.begin(),play->chosen.end(),item->id)!=play->chosen.end())label+="     [in party]";
                 if(item->item.stack>1)label+="    ×"+to_string(item->item.stack);
                 if(item->equipped)label+="    •";

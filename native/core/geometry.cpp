@@ -107,6 +107,92 @@ struct Model {
     Attachments hooks{};
     std::string proxy{};
 
+    // Static MDL property tracks have the same descriptor layout as the
+    // motion curves. Read only the default value on the rest-pose node.
+    template<class F>
+    void properties(Size node,F use) const {
+        const Size keys=mdl.dword(node+56),count=mdl.dword(node+60);
+        const Size values=mdl.dword(node+68),size=mdl.dword(node+72);
+        require(count<=1024,"Excessive model properties");
+        if(!count) return;
+        mdl.check(keys,count,16);
+        if(size) mdl.check(values,size,4);
+        for(Size k=0;k<count;++k) {
+            const Size at=keys+16*k;
+            const unsigned type=mdl.dword(at);
+            const Size width=mdl.data[at+12]&15,first=mdl.word(at+10);
+            if(type==8 || type==20 || !mdl.word(at+6) || (width!=1 && width!=3)) continue;
+            require(first+width<=size,"Invalid model property");
+            use(type,values+4*first,width);
+        }
+    }
+    void light(Size node,const Transform& pose) {
+        const Size h=node+80;
+        mdl.check(h,92);
+        if(!mdl.dword(h+72) && !mdl.dword(h+76)) return;
+        PointLight p;
+        p.origin=pose.origin;
+        properties(node,[&](unsigned type,Size at,Size width) {
+            if(type==76 && width==3) p.color=mdl.vector(at);
+            if(type==88) p.radius=std::clamp(mdl.number(at),0.f,100.f);
+            if(type==140) p.brightness=std::clamp(mdl.number(at),0.f,8.f);
+        });
+        if(p.radius>.01f && p.brightness>0 && scene.lights.size()<4096) scene.lights.push_back(p);
+    }
+    void emitter(Size node,const Transform& pose) {
+        const Size h=node+80;
+        mdl.check(h,160);
+        const auto update=mdl.name(h+32,32);
+        if(update!="fountain" && update!="single") return;
+        Emitter p;
+        p.texture=mdl.name(h+128,32);
+        if(p.texture.empty()) return;
+        const auto render=mdl.name(h+64,32);
+        p.additive=mdl.name(h+96,32)=="lighten";
+        p.single=update=="single";
+        p.upright=render=="billboard_to_world_z" || render=="aligned_to_world_z";
+        p.origin=pose.origin; p.x=pose.x; p.y=pose.y; p.z=pose.z;
+        p.object=object;
+        p.columns=std::clamp(mdl.dword(h+20),1u,128u);
+        p.rows=std::clamp(mdl.dword(h+24),1u,128u);
+        const float largest=float(p.columns*p.rows-1);
+        properties(node,[&](unsigned type,Size at,Size width) {
+            if(width==3) {
+                if(type==392) p.start.color=mdl.vector(at);
+                if(type==284) p.mid.color=mdl.vector(at);
+                if(type==380) p.end.color=mdl.vector(at);
+                return;
+            }
+            const auto f=mdl.number(at);
+            switch(type) {
+            case 80: p.end.alpha=f;break;
+            case 84: p.start.alpha=f;break;
+            case 88: p.rate=std::clamp(f,0.f,512.f);break;
+            case 104: p.fps=std::clamp(f,0.f,240.f);break;
+            case 108: p.last=static_cast<unsigned>(std::clamp(f,0.f,largest));break;
+            case 112: p.first=static_cast<unsigned>(std::clamp(f,0.f,largest));break;
+            case 120: p.life=std::clamp(f,0.f,60.f);break;
+            case 124: p.gravity=std::clamp(f,-10.f,10.f)*9.81f;break;
+            case 136: p.spin=f;break;
+            case 140: p.randomVelocity=f;break;
+            case 144: p.start.size=f;break;
+            case 148: p.end.size=f;break;
+            case 160: p.spread=f;break;
+            case 168: p.velocity=f;break;
+            case 172: p.width=.01f*f;break;
+            case 176: p.height=.01f*f;break;
+            case 180: if(render=="motion_blur") p.blur=std::clamp(f,0.f,.5f);break;
+            case 216: p.mid.alpha=f;break;
+            case 224: p.middle=std::clamp(f,0.f,1.f);break;
+            case 232: p.mid.size=f;break;
+            default:break;
+            }
+        });
+        if(!p.single && (p.rate<=0 || p.life<=0)) return;
+        if(p.single && p.life<=0) p.life=p.fps>0 ? (p.last+1.f)/p.fps : 1.f;
+        if(p.life>0 && scene.emitters.size()<2048) scene.emitters.push_back(std::move(p));
+    }
+
     void mesh(Size h, const Transform& pose) {
         mdl.check(h,332);
         const Size count=mdl.word(h+304), faces=mdl.dword(h+12);
@@ -137,6 +223,9 @@ struct Model {
         Section part;
         part.start=static_cast<std::uint32_t>(scene.indices.size());
         part.object=object;
+        properties(h-80,[&](unsigned type,Size at,Size) {
+            if(type==132) part.opacity=std::clamp(mdl.number(at),0.f,1.f);
+        });
         part.tint=mdl.vector(h+60);
         if(squared(part.tint)<1.0e-5f) part.tint={1,1,1};
         if(baseUv) part.base=replacement.empty() ? mdl.name(h+88,32) : replacement;
@@ -182,6 +271,8 @@ struct Model {
         mdl.check(at,80);
         const auto pose=parent.child(mdl,at);
         const auto flags=mdl.word(at);
+        if(proxy.empty() && (flags&4)) emitter(at,pose);
+        if(proxy.empty() && (flags&2) && object<0) light(at,pose);
         // Separate PC heads attach in the animated hierarchy's headhook space.
         if(object>=0 || !proxy.empty()) {
             const Size names=mdl.dword(184), n=mdl.dword(188), index=mdl.word(at+4);
@@ -236,6 +327,7 @@ void resolve(Geometry& scene,TextureSource& source,Size start) {
         if(auto image=get(part.base)) get(image->environment);
         get(part.lightmap);
     }
+    for(const auto& fx:scene.emitters) get(fx.texture);
 }
 } // namespace
 
@@ -286,6 +378,7 @@ void append_models(Geometry& scene,const Resources& db,
     require(models.size()<=2048 && scene.instances.size()<=2048-models.size(),"Too many actor instances");
     const auto start=scene.sections.size(), v=scene.vertices.size(), i=scene.indices.size();
     const auto objects=scene.instances.size();
+    const auto emitters=scene.emitters.size();
     require(v==scene.surfaces.size(),"Incomplete vertex attributes");
     try {
         for(const auto& pair:models) {
@@ -312,6 +405,7 @@ void append_models(Geometry& scene,const Resources& db,
     } catch(...) {
         scene.vertices.resize(v); scene.surfaces.resize(v); scene.indices.resize(i);
         scene.sections.resize(start); scene.instances.resize(objects); scene.rigs.resize(objects);
+        scene.emitters.resize(emitters);
         throw;
     }
 }

@@ -8,6 +8,7 @@ struct Blocker {
     float yaw=0,halfWidth=.25f,halfDepth=.25f,height=1.8f;
     bool round=false;
     std::shared_ptr<const Footprint> shape{};
+    std::uint32_t owner=0;
     bool valid() const noexcept { return halfWidth>0 && halfDepth>0 && height>0; }
 };
 

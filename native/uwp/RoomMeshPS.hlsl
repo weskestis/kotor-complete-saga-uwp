@@ -6,9 +6,23 @@ TextureCube<float4> environment : register(t2);
 SamplerState repeatSampler : register(s0);
 SamplerState clampSampler : register(s1);
 
+float3 localLight(float3 world, float3 n, float4 source, float4 color)
+{
+    float3 delta = source.xyz - world;
+    float d2 = dot(delta, delta);
+    float falloff = saturate(1 - d2 * source.w);
+    float incidence = saturate(dot(n, delta) * rsqrt(max(d2, .0001)));
+    return color.rgb * color.w * falloff * falloff * (.14 + .5 * incidence);
+}
+
 float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
             float3 normal : TEXCOORD1, float4 uv : TEXCOORD2) : SV_Target
 {
+    [branch] if (surfaceMode.y > 0)
+    {
+        float4 sprite = colorTexture.Sample(clampSampler, float3(uv.xy, 0));
+        return float4(sprite.rgb * normal, sprite.a * uv.z);
+    }
     float3 viewer = eye.xyz - world;
     float3 n = cross(ddx(world), ddy(world));
     n *= rsqrt(max(dot(n, n), 1.0e-20));
@@ -37,6 +51,8 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         float3 viewDir = viewer * rsqrt(max(dot(viewer,viewer), .001));
         float key = saturate(dot(n, normalize(float3(-.35,-.24,.75) + .35*viewDir)));
         light = float3(.54,.57,.60) + key * float3(.66,.65,.60) + .18*saturate(dot(viewDir,n));
+        float3 local = localLight(world,n,lights[0],lights[1]) + localLight(world,n,lights[2],lights[3]);
+        light = light * (1 - .3*saturate(max(local.r,max(local.g,local.b)))) + local;
     }
     float3 result = base.rgb * tint.rgb * light;
     if (features.z > 0)
@@ -49,5 +65,5 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     if (tint.w > 2.5) clip(base.a - .5);
     if (tint.w < .5 && features.x > 0 && features.z == 0) clip(base.a - .001);
     float opacity = tint.w > .5 && tint.w < 2.5 ? base.a : 1.0;
-    return float4(result, opacity);
+    return float4(result, opacity * surfaceMode.x);
 }

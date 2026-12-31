@@ -4,6 +4,7 @@
 #include "../core/cinematic.hpp"
 #include "../core/dialog.hpp"
 #include "../core/module.hpp"
+#include "../core/materials.hpp"
 #include "../core/movement.hpp"
 #include "../core/resources.hpp"
 #include <algorithm>
@@ -385,7 +386,8 @@ void test_geometry_pc(const std::filesystem::path& root) {
             check(scene.textures.count(section.base)>0);
             if(scene.textures.count(section.lightmap)) baked+=section.count;
         }
-        check(baked==61916*3 && scene.textures.size()==125 && scene.textures.at("cm_endar").cube);
+        check(baked==61916*3 && scene.textures.size()==127 && scene.textures.at("cm_endar").cube);
+        check(scene.emitters.size()==12 && scene.lights.size()==134);
         k1::Geometry actor;
         k1::append_model(actor,db,{"pmbam","","pmhc01",""},{});
         check(actor.vertices.size()==1920 && actor.indices.size()==2703*3 && actor.instances.size()==1);

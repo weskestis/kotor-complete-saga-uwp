@@ -1,6 +1,7 @@
 #include "RoomView.hpp"
 #include "geometry.hpp"
 #include "animation.hpp"
+#include "materials.hpp"
 #include <d3d11.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
@@ -59,8 +60,10 @@ static_assert(sizeof(Bone)==3*sizeof(XMFLOAT4));
 struct Material {
     XMFLOAT4 translation{0,0,0,0}, rotation{1,0,0,0}, tint{1,1,1,-1}, features{0,0,0,0};
     XMFLOAT4 tilt{1,0,1,0};
+    XMFLOAT4 surfaceMode{1,0,0,0};
+    materials::Illumination lights{};
 };
-static_assert(sizeof(Material)==80);
+static_assert(sizeof(Material)==160 && sizeof(materials::Vertex)==64);
 struct Draw {
     UINT start=0, count=0, frames=1, fps=0;
     int object=-1;
@@ -190,6 +193,11 @@ struct RoomView::Impl {
     std::map<std::string,ComPtr<ID3D11ShaderResourceView>> textures;
     std::vector<Draw> batches;
     std::vector<Instance> instances;
+    std::vector<PointLight> areaLights;
+    std::vector<materials::Illumination> actorLights;
+    std::vector<Emitter> emitters;
+    materials::Particles particles;
+    ComPtr<ID3D11Buffer> sprites;
     std::vector<std::pair<float,std::size_t>> transparent;
     std::chrono::steady_clock::time_point began=std::chrono::steady_clock::now();
     ComPtr<ID3D11RenderTargetView> surface;
@@ -257,11 +265,44 @@ struct RoomView::Impl {
         height = h;
     }
 
+    void effects(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects,float elapsed) {
+        if(!sprites) return;
+        auto xyz=[](const XMFLOAT4& a) {return Position{a.x,a.y,a.z};};
+        particles.draw(emitters,objects,xyz(view.eye),xyz(view.right),xyz(view.up),xyz(view.forward),elapsed);
+        if(particles.vertices.empty()) return;
+        const UINT used=static_cast<UINT>(particles.vertices.size()*sizeof(materials::Vertex));
+        const D3D11_BOX area{0,0,0,used,1,1};
+        ctx->UpdateSubresource(sprites.Get(),0,&area,particles.vertices.data(),0,0);
+        ID3D11Buffer* streams[]={sprites.Get(),sprites.Get(),sprites.Get()};
+        const UINT strides[]={64,64,64},starts[]={0,12,40};
+        ctx->IASetVertexBuffers(0,3,streams,strides,starts);
+        ctx->RSSetState(twoSided.Get());
+        Material sprite;
+        sprite.tint.w=1;
+        sprite.surfaceMode.y=1;
+        ctx->UpdateSubresource(material.Get(),0,nullptr,&sprite,0,0);
+        for(const auto& group:particles.draws) {
+            const auto& fx=emitters[group.index];
+            const auto image=textures.find(fx.texture);
+            if(image==textures.end()) continue;
+            ctx->PSSetShaderResources(0,1,image->second.GetAddressOf());
+            ctx->OMSetBlendState(fx.additive ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
+            ctx->Draw(static_cast<UINT>(group.count),static_cast<UINT>(group.first));
+        }
+    }
+
     void render(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects) {
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
         for(std::size_t i=0;i<rigs.size();++i) {
             if(!objects[i].visible || !rigs[i].motion) continue;
             rigs[i].motion->sample(objects[i],static_cast<float>(elapsed),playback[i],rows.data()+offsets[i]-1);
+        }
+        for(std::size_t i=0;i<objects.size();++i) if(objects[i].visible) {
+            auto center=objects[i].origin;
+            center.z+=1;
+            if(objects[i].stunt && i<playback.size() && playback[i].absolute.size()>2)
+                center=materials::add(objects[i].origin,playback[i].absolute[2].point({}));
+            actorLights[i]=materials::lighting(areaLights,center);
         }
         ctx->UpdateSubresource(palette.Get(),0,nullptr,rows.data(),0,0);
         ctx->VSSetShaderResources(0,1,paletteInput.GetAddressOf());
@@ -275,6 +316,7 @@ struct RoomView::Impl {
                 data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
                 data.rotation.x=std::cos(pose.yaw);
                 data.tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
+                data.lights=actorLights[static_cast<UINT>(draw.object)];
             }
             if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
             ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
@@ -285,6 +327,7 @@ struct RoomView::Impl {
         const auto& f=view.forward;
         for(std::size_t i=0;i<batches.size();++i) {
             const auto& draw=batches[i];
+            if(draw.data.surfaceMode.x<=0) continue;
             auto center=draw.center;
             if(draw.object>=0) {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
@@ -321,6 +364,7 @@ struct RoomView::Impl {
             ctx->OMSetBlendState(draw.blend==Blend::Add ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
             submit(draw);
         }
+        effects(ctx,view,objects,static_cast<float>(elapsed));
         ID3D11ShaderResourceView* nulls[3]{};
         ctx->PSSetShaderResources(0,3,nulls);
         ctx->VSSetShaderResources(0,1,nulls);
@@ -380,6 +424,11 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     raster.SlopeScaledDepthBias=-.5f;
     check(device->CreateRasterizerState(&raster,next->decal.GetAddressOf()),"Cannot create decal state");
     next->instances=mesh.instances;
+    next->areaLights=mesh.lights;
+    next->actorLights.resize(mesh.instances.size());
+    next->emitters=mesh.emitters;
+    if(!mesh.emitters.empty()) next->sprites=buffer(device,D3D11_BIND_VERTEX_BUFFER,
+        static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex)),nullptr);
     next->repeat=sampler(device,false); next->clamp=sampler(device,true);
     if(!mesh.textures.empty() || !mesh.instances.empty()) {
         next->alpha=blending(device,false); next->additive=blending(device,true);
@@ -417,6 +466,8 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
                 modes.y=1;
                 draw.inputs[1]=next->textures.at(lm->first).Get();
             }
+            if(part.opacity<1 && draw.blend==Blend::Opaque) draw.blend=Blend::Alpha;
+            draw.data.surfaceMode.x=part.opacity;
             draw.data.tint={part.tint.x,part.tint.y,part.tint.z,float(static_cast<int>(draw.blend))};
             Position lo=mesh.vertices[mesh.indices[at]],hi=lo;
             const auto end=at+part.count;

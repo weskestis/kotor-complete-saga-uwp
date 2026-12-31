@@ -277,6 +277,7 @@ void Movement::rebuild(const Geometry& scene,const Resources* db) {
     };
     if(scene.sections.empty()) add(0,scene.indices.size(),-1);
     for(const auto& part:scene.sections) {
+        if(part.opacity<=0) continue;
         const auto it=scene.textures.find(part.base);
         if(part.object<0 && it!=scene.textures.end() &&
            (it->second.blend==Blend::Add || it->second.decal)) continue;

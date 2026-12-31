@@ -132,9 +132,24 @@ int wmain(int argc, wchar_t** argv) try {
     view.load(device.Get(),argv[1],mesh);
     auto skinned=frame();
     need(skinned[80*240+60]==mixPixel && skinned[80*240+180]==redPixel,"Weighted joint transform");
+    mesh.sections[1].opacity=0;
+    auto& green=mesh.textures["green"];
+    green.width=green.height=1;
+    green.pixels={0,255,0,255};
+    k1::Emitter spark;
+    spark.origin={0,1,0};
+    spark.texture="green";
+    spark.single=true;
+    spark.life=1;
+    spark.start.size=spark.mid.size=spark.end.size=.2f;
+    mesh.emitters.push_back(spark);
+    view.load(device.Get(),argv[1],mesh);
+    auto effect=frame();
+    need((effect[80*240+120]&0xffffffu)==0x00ff00u,"Particle billboard");
+    need(effect[80*240+60]==redPixel,"Invisible transition surface");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, particles and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

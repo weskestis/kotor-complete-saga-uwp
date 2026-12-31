@@ -43,6 +43,26 @@ struct Section {
     std::string base, lightmap;
     Position tint{1,1,1};
     int object=-1;
+    float opacity=1;
+};
+struct PointLight {
+    Position origin{},color{1,1,1};
+    float radius=0,brightness=1;
+};
+struct Emitter {
+    struct Appearance {
+        Position color{1,1,1};
+        float alpha=1,size=1;
+    };
+    Position origin{},x{1,0,0},y{0,1,0},z{0,0,1};
+    std::string texture;
+    int object=-1;
+    bool additive=false,single=false,upright=false;
+    float width=0,height=0,rate=0,life=0,velocity=0,randomVelocity=0,spread=0;
+    float gravity=0,spin=0,blur=0,middle=.5f;
+    unsigned columns=1,rows=1,first=0,last=0;
+    float fps=0;
+    Appearance start{},mid{},end{};
 };
 
 // Room positions are already in world coordinates. Actor sections use
@@ -53,6 +73,8 @@ struct Geometry {
     std::size_t rooms = 0;
     std::vector<Surface> surfaces;
     std::vector<Section> sections;
+    std::vector<PointLight> lights;
+    std::vector<Emitter> emitters;
     std::map<std::string,Texture> textures;
     std::vector<Instance> instances;
     struct Rig {
