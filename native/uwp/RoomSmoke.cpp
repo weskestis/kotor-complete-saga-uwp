@@ -1,0 +1,84 @@
+// Host-only test. The synthetic planes and readback code are never packaged.
+#include "RoomView.hpp"
+#include "geometry.hpp"
+#include <d3d11.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+using Pixel = std::uint32_t;
+
+static void need(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* context, k1::RoomView& view,
+                                 k1::RoomCamera camera, UINT w, UINT h) {
+    D3D11_TEXTURE2D_DESC t{};
+    t.Width = w;
+    t.Height = h;
+    t.ArraySize = t.MipLevels = t.SampleDesc.Count = 1;
+    t.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    t.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> output, staging;
+    ComPtr<ID3D11RenderTargetView> target;
+    need(SUCCEEDED(device->CreateTexture2D(&t, nullptr, output.GetAddressOf())), "Test output");
+    need(SUCCEEDED(device->CreateRenderTargetView(output.Get(), nullptr, target.GetAddressOf())), "Test RTV");
+    t.Usage = D3D11_USAGE_STAGING;
+    t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    t.BindFlags = 0;
+    need(SUCCEEDED(device->CreateTexture2D(&t, nullptr, staging.GetAddressOf())), "Test staging texture");
+    view.draw(context, target.Get(), w, h, camera);
+    context->CopyResource(staging.Get(), output.Get());
+    std::vector<Pixel> pixels(w * h);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    need(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "Readback");
+    for (UINT y = 0; y < h; ++y)
+        std::memcpy(&pixels[y * w], static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch, w * sizeof(Pixel));
+    context->Unmap(staging.Get(), 0);
+    return pixels;
+}
+
+int wmain(int argc, wchar_t** argv) try {
+    need(argc == 2, "Pass the unpacked package root");
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    need(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+             nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "WARP unavailable");
+
+    // An asymmetrical near panel to the right and a larger, farther wall.
+    k1::Geometry mesh;
+    mesh.vertices = {{.1f,2,-.8f},{1.3f,2,-.8f},{1.3f,2,.8f},{.1f,2,.8f},
+                     {-9,6,-6},{9,6,-6},{9,6,6},{-9,6,6}};
+    mesh.indices = {0,1,2, 0,2,3, 4,5,6, 4,6,7};
+    k1::RoomView view;
+    auto frame = [&](k1::RoomCamera camera = {}, UINT w = 240, UINT h = 160) {
+        return render(device.Get(), context.Get(), view, camera, w, h);
+    };
+    view.load(device.Get(), argv[1], mesh);
+    const auto first = frame();
+    need(first[80*240+60] != first[80*240+180], "Flat room output");
+    auto behind = frame({0,0,0,3.14159265f,0});
+    need(behind.front() != first.front() && (behind.front() >> 24) == 255 &&
+         std::all_of(behind.begin(), behind.end(), [&](Pixel p){ return p == behind.front(); }), "Camera or clear");
+    std::rotate(mesh.indices.begin(), mesh.indices.begin() + 6, mesh.indices.end());
+    view.load(device.Get(), argv[1], mesh);
+    need(first == frame(), "Depth depends on triangle order");
+    mesh.indices.resize(6);
+    view.load(device.Get(), argv[1], mesh);
+    const auto wall = frame();
+    need(first[80*240+60] == wall[80*240+60] && first[80*240+180] != wall[80*240+180], "Panel mirrored or missing");
+    (void)frame({}, 173, 101);
+    need(wall == frame(), "Resize round trip");
+    view.reset();
+    need(!view.ready(), "Device release");
+    std::puts("D3D11 WARP passed packaged shaders, depth, handedness, yaw, resize and reset.");
+    return 0;
+} catch (const std::exception& e) {
+    std::fprintf(stderr, "Room smoke failed: %s\n", e.what());
+    return 1;
+}

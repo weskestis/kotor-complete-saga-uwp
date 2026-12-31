@@ -1,0 +1,12 @@
+/Assets/
+/bin/
+/obj/
+/AppPackages/
+/dist/
+*.pfx
+*.cer
+*.user
+*.vcxproj.filters
+*.msix
+*.appx
+__pycache__/

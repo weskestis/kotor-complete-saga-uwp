@@ -1,0 +1,15 @@
+*.k1pack
+*.bif
+*.key
+*.tlk
+*.rim
+*.exe
+*.dll
+*.obj
+*.pfx
+*.zip
+*.msix
+*.appx
+*.cer
+.build/
+__pycache__/

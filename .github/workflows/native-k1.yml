@@ -1,0 +1,43 @@
+name: K1 Native Lab x64
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/k1-native-x64']
+    paths: ['native/**', '.github/workflows/native-k1.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[17.0,18.0)'
+          msbuild-architecture: x64
+      - name: Compile and run native CPU tests
+        shell: pwsh
+        run: |
+          $where = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $where -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw "Visual Studio 2022 C++ x64 tools are missing." }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          ./native/test_windows.ps1
+      - name: Build and validate the x64 AppContainer package
+        shell: pwsh
+        run: ./native/uwp/build.ps1
+      - name: Save development MSIX, public certificate and x64 VCLibs
+        uses: actions/upload-artifact@v4
+        with:
+          name: K1NativeLab-x64
+          path: |
+            native/uwp/dist/K1NativeLab_*_x64.msix
+            native/uwp/dist/K1NativeLabDev.cer
+            native/uwp/dist/Microsoft.VCLibs.x64.14.00.appx
+          if-no-files-found: error
+          retention-days: 14
