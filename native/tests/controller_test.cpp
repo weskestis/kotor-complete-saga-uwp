@@ -128,6 +128,28 @@ void test_controller_pc(const std::filesystem::path& root){
     auto pc=g.get(g.player);
     ObjectSpawn training;training.kind=ObjectKind::Creature;
     training.hp=training.max_hp=100;training.pose=pc->pose;training.pose.x+=1;
+    {
+        // Keep a nearby defeated actor out of the bumper cycle if all
+        // remaining equipment is hidden. Plot drops must still be usable.
+        const auto fallen=g.add(training);
+        auto& body=g.entities.at(fallen);
+        body.pose=pc->pose;body.dying=true;body.hp=0;
+        const auto item=g.add_item(fallen,"g_i_medeqpmnt01");
+        auto& contents=g.entities.at(item);
+        contents.drop=false;contents.item.plot=false;
+        for(unsigned n=0;n<12;++n){
+            press(&Buttons::rb);
+            need(pad.target!=fallen,"Hidden corpse loot took target focus");
+        }
+        contents.item.plot=true;
+        for(unsigned n=0;n<12&&pad.target!=fallen;++n)press(&Buttons::rb);
+        need(pad.target==fallen,"Mission loot missing from target cycle");
+        press(&Buttons::a);
+        need(pad.panel==Panel::Container&&g.loot==fallen&&pad.list==std::vector<Id>{item},
+             "Selected loot and inventory list disagree");
+        press(&Buttons::b);
+        g.remove(fallen);
+    }
     auto dummy=g.add(training);
     g.get(dummy)->reputation[pc->faction]=0;
     pad.target=dummy;

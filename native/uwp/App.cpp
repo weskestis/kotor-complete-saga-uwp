@@ -1445,8 +1445,10 @@ struct Lab {
     }
     bool frame(){
         auto& g=*screen;
+        bool rendering=false;
         try{
             load_ready();step();
+            rendering=true;
             if(apply_mode){
                 const auto wanted=k1::DisplayMode::from(profile);
                 try{g.mode(wanted);}
@@ -1514,7 +1516,7 @@ struct Lab {
             // Buffer uploads can detect removal before DXGI Present.
             // Rebuild the device without discarding the active save.
             if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
-            if(g.display.width>W){reduce_mode();return false;}
+            if(rendering&&g.display.width>W){reduce_mode();return false;}
             log.mark("Frame error");
             if(state)to_title();
             tell(e.what());notice=12;
@@ -1617,8 +1619,13 @@ public:
             if(!ready) {
                 lab.log.mark("Recreating graphics device");
                 if(!lab.screen->display.conservative()&&!lab.apply_mode)lab.reduce_mode();
+                // Let deferred D3D destruction finish after the last owner
+                // of the flip chain releases it, before reusing CoreWindow.
+                auto oldContext=lab.screen->ctx;
                 lab.screen->unbind();
-                lab.screen.reset();lab.screen=std::make_unique<Screen>(window);
+                lab.screen.reset();
+                oldContext->ClearState();oldContext->Flush();oldContext.Reset();
+                lab.screen=std::make_unique<Screen>(window);
                 lab.tick=Clock::now();lab.pacer={};lab.meter={};lab.apply_mode=true;
                 presented=false;
             }else if(!presented){

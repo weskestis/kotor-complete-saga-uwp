@@ -216,7 +216,10 @@ struct Replay {
     void second_area(){
         interact("end_sith03",180);interact("end_door01",340);
         press(&Buttons::y);press(&Buttons::x);wait(95);
-        interact("FootLker",0);press(&Buttons::y);wait(40);
+        interact("FootLker",0);
+        check(pad.panel==Panel::Container&&g.loot==find("FootLker"),"Wrong container near security terminal");
+        press(&Buttons::y);wait(40);
+        check(g.owned(g.main_pc(),"K_COMPUTER_SPIKE")!=0,"Lost computer spikes");
         auto terminal=find("end_comp02");approach(terminal);face(terminal);face(terminal);accept();
         check(g.talk.cursor.active&&g.talk.responses.size()>=2,"security panel");
         press(&Buttons::down);accept();wait(22);

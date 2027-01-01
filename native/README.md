@@ -2,9 +2,11 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.5.1.0
+## Series X build 0.5.1.1
 
 The title screen supports X to continue the most recent readable save. Existing saves retain their native format. A damaged primary file no longer makes its older backup outrank a newer manual slot. Occupied slots require a second press of A.
+
+During a controller test with movies and spoken dialogue enabled, the app reached Taris from character creation, finished the apartment raid and reopened the save from the title screen. The test used the PC data and a simulated mixer. Defeated enemies with no items to take can no longer steal focus from the security locker. Device recreation now releases the old swap chain and flushes the context before attaching a replacement.
 
 Press RB in Options to open the display page. Select a 1080p, 1440p or 2160p render target, a 60 or 120 FPS target, vertical sync and an optional counter. The counter measures app frames and shows refresh timing separately when the swap chain supplies it. The console and display determine the output signal.
 

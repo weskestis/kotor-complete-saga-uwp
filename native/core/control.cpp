@@ -8,6 +8,10 @@ namespace {
 float distance(const Pose& a,const Pose& b){return std::hypot(a.x-b.x,a.y-b.y);}
 bool hostile(int reputation){return reputation>=0&&reputation<=10;}
 constexpr float stick_dead_zone=.02f;
+bool visible_content(const Campaign& g,const Entity& owner,Id id){
+    const auto* item=g.get(id);
+    return item&&item->equipped<0x4000&&(!owner.dying||item->drop||item->item.plot);
+}
 }
 unsigned MenuRepeat::update(unsigned direction,float dt){
     if(!direction || direction!=prior){
@@ -80,8 +84,10 @@ void Control::refresh_list(){
     }else if(panel==Panel::Inventory||panel==Panel::Container){
         auto owner=g.get(panel==Panel::Inventory?g.leader:g.loot);
         if(owner)for(auto id:owner->inventory){
-            auto e=g.get(id);
-            if(e&&e->equipped<0x4000&&(panel==Panel::Inventory||!owner->dying||e->drop||e->item.plot))list.push_back(id);
+            if(panel==Panel::Inventory){
+                auto item=g.get(id);
+                if(item&&item->equipped<0x4000)list.push_back(id);
+            }else if(visible_content(g,*owner,id))list.push_back(id);
         }
     }
     if(row>=list.size())row=list.empty()?0:list.size()-1;
@@ -476,7 +482,10 @@ void Control::select(int direction) {
         bool hostile_target=creature&&!e.dying&&hostile(g.reputation(pc,&e));
         bool door=e.kind==ObjectKind::Door;
         if(creature){
-            if(e.dying&&(e.inventory.empty()||g.party_member(id)))continue;
+            // A defeated actor may retain weapons that cannot be taken. Do
+            // not let an empty container win focus over a nearby locker.
+            if(e.dying&&(g.party_member(id)||std::none_of(e.inventory.begin(),e.inventory.end(),
+                    [&](Id item){return visible_content(g,e,item);})))continue;
             if(!e.dying&&g.party_member(id)&&e.conversation.empty())continue;
         }else if(!door&&e.kind!=ObjectKind::Item&&!(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known)&&
                  !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty()||
@@ -549,7 +558,16 @@ void Control::world(const Buttons& p,float dt) {
     if(g.now<g.input_after)return;
     move(p,dt);
     if(g.busy())return;
+    const auto shown=target;
     select(int(p.rb)-int(p.lb));
+    // Use the prompt the player saw. A newly closer actor must not take
+    // the action intended for another target that remains in reach.
+    if((p.a||p.x)&&!p.lb&&!p.rb&&!p.left&&!p.right&&shown&&target!=shown&&
+       std::find(targets.begin(),targets.end(),shown)!=targets.end()){
+        auto prior=g.get(shown);
+        if(prior&&distance(g.entities.at(g.leader).pose,prior->pose)<=3.5f)
+            target=g.focus=shown;
+    }
     if(failed_lock!=target||p.left||p.right||p.b||!timeout)failed_lock=0;
     if(p.b){g.entities.at(g.leader).target=0;orders.erase(g.leader);}
     if(p.x)if(auto id=suit_device()){
