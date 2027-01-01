@@ -500,6 +500,14 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
     for(auto p:parts) {
         const int value=p.number();
         auto& n=p.name;
+        if(n=="EffectForceFizzle"||n=="EffectForceResisted"){
+            // These are instantaneous combat events. The PC visualeffects
+            // table supplies the programmed effect and impact sound.
+            const bool resisted=n=="EffectForceResisted";
+            const Id caster=resisted&&!p.args.empty()?p.args.front().object:p.creator;
+            if(owner.visual)owner.visual(target,resisted?4037:4036,0.f,caster);
+            continue;
+        }
         if((p.type==75 || p.type==21) && owner.visual) {
             const auto source=p.type==21 && p.args.size()>1?p.args[1].object:p.creator;
             owner.visual(target,value,mode==1?seconds:mode==2?-1.f:0.f,source);
@@ -723,6 +731,26 @@ void Effects::on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& wea
 bool Effects::spell_talent(Id handle) const {
     auto it=state_->talents.find(handle);
     return it!=state_->talents.end()&&it->second.type==0;
+}
+bool Effects::talent_in_range(const Campaign& game,Id handle,const Pose& from,const Pose& to) const {
+    const auto it=state_->talents.find(handle);
+    return it!=state_->talents.end()&&it->second.type==0&&spell_in_range(game,it->second.id,from,to);
+}
+bool Effects::spell_in_range(const Campaign& game,int spell,const Pose& from,const Pose& to) const {
+    const auto& rules=state_->rules(game);
+    if(!valid_row(rules.spells,spell))return false;
+    if(rules.spells.get(spell,"forcehostile").empty())return true;
+    // spells.2da uses a letter, while ranges.2da stores the distance in
+    // metres. A talent can be chosen while the target is still running.
+    const auto& key=rules.spells.get(spell,"range");
+    int row=key=="S"?2:key=="M"?3:key=="L"?4:key=="W"?19:-1;
+    if(row<0)return true;
+    const int limit=rules.ranges.integer(row,"primaryrange",row==2?10:row==4?28:15);
+    if(std::hypot(to.x-from.x,to.y-from.y,to.z-from.z)>limit)return false;
+    return !game.line_of_sight || game.line_of_sight(from,to);
+}
+bool Effects::equipment_allows(const Campaign& game,const Entity& caster,int spell) const {
+    return state_->rules(game).castable(spell,game.gear.stats(game,caster).casting_mask);
 }
 int Effects::cost(const Campaign& game,const Entity& caster,int spell) const {
     const auto& rules=state_->rules(game);

@@ -168,6 +168,20 @@ void test_combat_view_pc(const std::filesystem::path& root) {
         c.self=actors[0];c.args=std::move(args);c.supplied=c.args.size();
         return game.dispatch(c);
     };
+    {
+        int events=0;
+        game.magic.visual=[&](Id target,int visual,float duration,Id source){
+            require(target==actors[2]&&duration==0&&visual==4036+events&&source==actors[events],
+                    "Wrong Force failure cue or caster");
+            ++events;
+            combat.visual(target,visual,duration,12.18,source);
+        };
+        for(auto fx:{call("EffectForceFizzle",{}),call("EffectForceResisted",{V::obj(actors[1])})})
+            call("ApplyEffectToObject",{V::integer(0),fx,V::obj(actors[2]),V::real(0.f)});
+        game.magic.visual={};
+        frame(12.21);
+        require(events==2&&gun.field.texture=="fx_tex_04","Force failure visual missing");
+    }
     const auto beam=call("EffectBeam",{V::integer(2038),V::obj(actors[2]),V::integer(0),V::integer(0)});
     call("ApplyEffectToObject",{V::integer(1),beam,V::obj(actors[0]),V::real(.5f)});
     frame(12.26);

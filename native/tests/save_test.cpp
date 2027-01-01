@@ -34,7 +34,19 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
     for(auto& [id,e]:original->entities){
         e.staged_area=scene;
         e.surrendered=(id%2)!=0;
+        e.animation_start=12345.625;
+        e.animation_rate=1.75f;
+        e.animation_loop=true;
+        e.reset_at=345.625;
+        e.last_damage=87;
+        e.last_damage_type=2048;
+        e.last_attack_action=13;
     }
+    original->tutorials={13,24,31};
+    original->selected_planet=0;
+    original->peaceful=3.25f;
+    original->button_mash_check=2;
+    original->sound_variance={{Campaign::player,7.8125f}};
     original->story.dialog_rewards={marker};
     auto path=slot.parent_path()/"version3.k1save";
     original->save(path);
@@ -43,40 +55,90 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
     auto put=[&](std::size_t at,std::uint32_t value){
         for(unsigned j=0;j<4;++j)bytes.at(at+j)=static_cast<char>(value>>(8*j));
     };
-    auto load=[&](unsigned version){
+    auto write=[&](unsigned version,unsigned release){
         std::uint32_t crc=~0u;
         for(std::size_t i=20;i<bytes.size();++i){
             crc^=static_cast<unsigned char>(bytes[i]);
             for(int j=0;j<8;++j)crc=(crc>>1)^((crc&1u)?0xedb88320u:0u);
         }
         put(8,version);put(12,static_cast<std::uint32_t>(bytes.size()-20));put(16,~crc);
-        auto dest=slot.parent_path()/("version"+std::to_string(version)+".k1save");
+        auto dest=slot.parent_path()/("release"+std::to_string(release)+".k1save");
         std::ofstream(dest,std::ios::binary).write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+        return dest;
+    };
+    auto load=[&](unsigned version,unsigned release){
+        const auto dest=write(version,release);
         auto loaded=Campaign::restore(db,dest);
         require(loaded->story.dialog_rewards.empty() && loaded->story.quests==original->story.quests &&
                 loaded->story.party==original->story.party && loaded->story.visited==original->story.visited &&
                 loaded->entities.size()==original->entities.size() && loaded->pending()==original->pending() &&
                 loaded->now==original->now && loaded->rng==original->rng,"Legacy campaign state lost");
+        require(loaded->selected_planet==0 &&
+                (release>=42?loaded->tutorials==original->tutorials:loaded->tutorials.empty()) &&
+                (release>=41?loaded->sound_variance==original->sound_variance:loaded->sound_variance.empty()) &&
+                loaded->automap.discovered(*loaded,loaded->module.map.wx2,loaded->module.map.wy2)==(release>=41) &&
+                loaded->peaceful==(release>=44?3.25f:0.f) && loaded->button_mash_check==(release>=44?2:0),
+                "Legacy campaign additions decoded incorrectly");
         for(const auto& [id,e]:original->entities){
             const auto& found=loaded->entities.at(id);
             require((version==1?found.staged_area.empty():found.staged_area==scene) &&
                     found.surrendered==(version==2 && e.surrendered) &&
+                    found.animation_start==(release>=45?12345.625:0.) &&
+                    found.animation_rate==(release>=45?1.75f:1.f) && found.animation_loop==(release>=45) &&
+                    found.reset_at==(release>=41?345.625:0.) && found.last_damage==87 && found.last_attack_action==13 &&
+                    found.last_damage_type==(release>=41?2048:7) &&
                     found.inventory==e.inventory && found.xp==e.xp && found.credits==e.credits &&
                     found.flags==e.flags,"Legacy entity state lost");
         }
         loaded->save(dest);
+        std::ifstream backup(save_backup(dest),std::ios::binary);
+        require(std::string(std::istreambuf_iterator<char>{backup},{})==bytes,"Legacy backup changed");
         require(Campaign::restore(db,dest)->story.quests==original->story.quests,"Legacy save upgrade failed");
     };
     auto at=bytes.find(marker);
     require(at!=bytes.npos && at>=8,"Missing test reward");
     bytes.erase(at-8,marker.size()+8); // set count, string length, value
-    load(2);
-    for(std::size_t i=0;i<original->entities.size();++i){
-        at=bytes.find(scene);
-        require(at!=bytes.npos && at>=4,"Missing scene field");
-        bytes.erase(at-4,scene.size()+5); // string length, value, surrender flag
-    }
-    load(1);
+    load(2,46);
+    auto erase_records=[&](const std::string& key,std::size_t before,std::size_t count){
+        std::size_t cursor=20;
+        for(std::size_t i=0;i<original->entities.size();++i){
+            auto pos=bytes.find(key,cursor);
+            require(pos!=bytes.npos && pos>=before,"Missing legacy record field");
+            cursor=pos-before;
+            bytes.erase(cursor,count);
+        }
+        require(bytes.find(key)==bytes.npos,"Ambiguous legacy record field");
+    };
+    erase_records(scene,4,scene.size()+5); // string length, value, surrender flag
+    load(1,45);
+    // Remove the little-endian animation start, rate and loop flag.
+    erase_records(std::string("\0\0\0\0\xd0\x1c\xc8\x40\0\0\xe0\x3f\x01",13),0,13);
+    load(1,44);
+    rejects([&]{Campaign::restore(db,write(2,90));}); // v1 layout under a v2 header
+    bytes.resize(bytes.size()-1);
+    rejects([&]{Campaign::restore(db,write(1,91));}); // partial recovery fields with a valid checksum
+    bytes.resize(bytes.size()-7); // no recovery counters in 0.4.2 and 0.4.3
+    load(1,42);
+    const std::string tutorials("\x03\0\0\0\x0d\0\0\0\x18\0\0\0\x1f\0\0\0",16);
+    at=bytes.find(tutorials);
+    require(at!=bytes.npos,"Missing saved tutorials");
+    bytes.erase(at,tutorials.size());
+    // A zero planet index and a zero tutorial count share the same four
+    // bytes. Decode the rest of the layout before accepting either form.
+    bytes.insert(at,4,'\0');
+    original->tutorials.clear();
+    load(1,43);
+    bytes.erase(at,4);
+    load(1,41);
+    bytes.push_back('\0');
+    rejects([&]{Campaign::restore(db,write(1,92));}); // unexplained suffix
+    bytes.pop_back();
+    at=bytes.rfind(std::string("\0\0\xfa\x40",4)); // sound variance and fog tail
+    require(at!=bytes.npos && at>=8,"Missing saved sound variance");
+    bytes.resize(at-8);
+    erase_records(std::string("\0\0\0\0\0\x9a\x75\x40",8),25,33); // encounter fields ending with reset_at
+    erase_records(std::string("\0\x08\0\0\x0d\0\0\0",8),0,4); // damage type preceding attack action
+    load(1,40);
 }
 
 // A queued location and a delayed action own different engine values.

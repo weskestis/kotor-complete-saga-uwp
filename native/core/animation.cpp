@@ -477,6 +477,11 @@ struct Program final:Motion {
     Size count() const noexcept override {return joints.size()+panels.size();}
     Size jointCount() const noexcept override {return joints.size();}
     const std::vector<Influence>& influences() const noexcept override {return bindings;}
+    Size buffer_bytes() const noexcept override {
+        return sizeof(Program)+Motion::buffer_bytes()+joints.capacity()*sizeof(Joint)+
+            parts.capacity()*sizeof(Part)+panels.capacity()*sizeof(Panel)+
+            roomJoints.capacity()*sizeof(RoomNode);
+    }
     float duration(std::string_view clip) const override {
         const auto c=resolve(parts.front().lib.get(),clip);
         return c.clip ? c.clip->seconds : -1.f;
@@ -630,7 +635,9 @@ struct AnimationCache {
     }
     std::set<std::string> emptyHands;
     std::map<std::string,std::shared_ptr<const motion::Library>> libraries;
-    std::map<std::array<std::string,5>,std::shared_ptr<const motion::Program>> programs;
+    // Active actors and cached models own their bindings. Indexing a discarded
+    // outfit here must not retain a second copy of its skin and joint buffers.
+    std::map<std::array<std::string,5>,std::weak_ptr<const motion::Program>> programs;
     std::size_t sourceBytes=0;
 };
 
@@ -1009,8 +1016,11 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
     const std::array<std::string,5> key={lower(spec.body),lower(spec.head),lower(spec.rightHand),
                                          lower(spec.leftHand),lower(spec.mask)};
     if(auto hit=cache->programs.find(key);hit!=cache->programs.end()) {
-        if(activation && hit->second) schedule(*hit->second,*activation);
-        return hit->second;
+        if(auto live=hit->second.lock()) {
+            if(activation) schedule(*live,*activation);
+            return live;
+        }
+        cache->programs.erase(hit);
     }
     auto program=std::make_shared<Program>();
     std::vector<Bone> bind;
@@ -1036,7 +1046,12 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
     for(const auto& p:program->parts) if(p.lib->parent || !p.lib->clips.empty()) hasMotion=true;
     if(!hasMotion) program.reset();
     if(activation && program) schedule(*program,*activation);
-    cache->programs.emplace(key,program);
+    if(program) {
+        constexpr Size limit=2048;
+        if(cache->programs.size()>=limit)
+            std::erase_if(cache->programs,[](const auto& entry){return entry.second.expired();});
+        if(cache->programs.size()<limit) cache->programs.emplace(key,program);
+    }
     return program;
 }
 } // namespace k1

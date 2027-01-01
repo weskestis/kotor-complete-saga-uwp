@@ -144,5 +144,34 @@ void test_effects_pc(const std::filesystem::path& root) {
     for(int j=0;j<15;++j)g.tick(.1f);
     expect_effect(g.get(id)->hp>10 && !g.get(pack) && !cmd("GetCreatureHasTalent",{med,npc}).i &&
                   !cmd("GetIsTalentValid",{choose(0x1408)}).i,"Medpac action spent once");
+
+    // k_ai_master may select Lightning at the start of a long chase.
+    // The target can move, or a door can close, before the action runs.
+    auto lightning=cmd("TalentSpell",{i(35)});
+    auto wave=cmd("TalentSpell",{i(26)});
+    auto& caster=*g.get(id);
+    caster.pose=pc.pose;
+    caster.pose.x+=12;
+    caster.classes={{3,18,{35}}};
+    caster.force=caster.max_force=500;
+    caster.cooldown=0;
+    expect_effect(g.magic.talent_in_range(g,lightning.object,caster.pose,pc.pose)&&
+                  !g.magic.talent_in_range(g,wave.object,caster.pose,pc.pose),"Short and medium Force ranges");
+    int casts=0;
+    g.magic.casting=[&](Id source,Id target,int spell,const Pose&){
+        if(source==id&&target==pc.id&&spell==35)++casts;
+    };
+    g.line_of_sight=[](const Pose&,const Pose&){return false;};
+    cmd("ActionUseTalentOnObject",{lightning,subject},id);
+    for(int j=0;j<66;++j)g.tick(.1f);
+    expect_effect(!casts && caster.force==500,"Lightning passed through a closed door");
+    g.line_of_sight={};
+    caster.pose.x=pc.pose.x+19;
+    cmd("ActionUseTalentOnObject",{lightning,subject},id);
+    g.tick(.1f);
+    expect_effect(!casts && caster.force==500 && caster.pose.x<pc.pose.x+19,"Ranged caster did not approach");
+    for(int j=0;j<20 && !casts;++j)g.tick(.1f);
+    expect_effect(casts==1 && caster.force<500 && caster.pose.x<=pc.pose.x+15,
+                  "Caster failed to use Lightning within the table range");
 }
 

@@ -279,6 +279,8 @@ void test_inventory_pc(const std::filesystem::path& root){
   g.equip(carth.id,coat,g.gear.slot(g,carth,*g.get(coat)));
   auto gear=g.gear.stats(g,carth);
   require(gear.resist(19,256)==4 && gear.resist(19,1024)==19 && gear.casting_mask==1);
+  require(!g.magic.equipment_allows(g,carth,35)&&g.magic.equipment_allows(g,carth,26));
+  require(!g.magic.equipment_allows(g,pc,4));
   auto& mission=g.entities.at(add("p_mission"));
   require(g.gear.stats(g,mission).can_stealth);
   auto generator=g.owned(mission.id,"g_i_belt010");

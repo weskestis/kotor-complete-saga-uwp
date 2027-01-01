@@ -539,7 +539,13 @@ std::vector<Emitter> load_emitters(const Resources& db,const std::string& model)
 
 struct SceneCache {
     using Key=std::array<std::string,7>;
-    std::map<Key,std::shared_ptr<const Geometry>> models;
+    struct Entry {
+        std::shared_ptr<const Geometry> model;
+        Size bytes;
+        std::uint64_t used;
+    };
+    std::map<Key,Entry> models;
+    std::uint64_t clock=0;
     std::set<std::string> roomTextures,actorTextures;
     std::unique_ptr<TextureSource> source;
     const Resources* owner=nullptr;
@@ -717,7 +723,10 @@ using Models=std::vector<std::pair<ModelSpec,Instance>>;
 std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,const ModelSpec& spec) {
     auto& cache=*scene.cache;
     const SceneCache::Key key{spec.body,spec.skin,spec.head,spec.face,spec.rightHand,spec.leftHand,spec.mask};
-    if(auto it=cache.models.find(key);it!=cache.models.end()) return it->second;
+    if(auto it=cache.models.find(key);it!=cache.models.end()) {
+        it->second.used=++cache.clock;
+        return it->second.model;
+    }
     auto g=std::make_shared<Geometry>();
     std::uint32_t cursor=0;
     const auto add=[&](const std::string& name,const Transform& at,const std::string& skin) {
@@ -763,10 +772,22 @@ std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,co
         section.fog=false;
     }
     g->rigs.push_back({0,std::move(motion),spec.body,height,hook.character && !cockpit});
-    const auto size=g->vertices.size()*(sizeof(Position)+sizeof(Surface))+
-        g->indices.size()*sizeof(std::uint32_t)+g->sections.size()*sizeof(Section)+g->emitters.size()*sizeof(Emitter);
-    if(cache.models.size()<2048 && cache.modelBytes+size<=64*1024*1024) {
-        cache.models.emplace(key,g);
+    // Count reserved storage, including the motion bound to this outfit.
+    // Keep recent swaps and recurring actors hot even after a long session.
+    auto size=sizeof(Geometry)+g->vertices.capacity()*sizeof(Position)+g->surfaces.capacity()*sizeof(Surface)+
+        g->indices.capacity()*sizeof(std::uint32_t)+g->sections.capacity()*sizeof(Section)+
+        g->emitters.capacity()*sizeof(Emitter)+g->rigs.capacity()*sizeof(Geometry::Rig);
+    if(const auto& rig=g->rigs.front().motion) size+=rig->buffer_bytes();
+    for(const auto& e:g->emitters) if(e.activation) size+=e.activation->capacity()*sizeof(Emitter::Birth);
+    constexpr Size limit=64*1024*1024;
+    if(size<=limit) {
+        while(cache.models.size()>=2048 || cache.modelBytes>limit-size) {
+            auto oldest=std::min_element(cache.models.begin(),cache.models.end(),
+                [](const auto& a,const auto& b){return a.second.used<b.second.used;});
+            cache.modelBytes-=oldest->second.bytes;
+            cache.models.erase(oldest);
+        }
+        cache.models.emplace(key,SceneCache::Entry{g,size,++cache.clock});
         cache.modelBytes+=size;
     }
     return g;

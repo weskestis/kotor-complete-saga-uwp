@@ -458,7 +458,7 @@ std::string cast_error(const Campaign& game,const Entity& pc,const Entity& targe
     auto d=distance(pc.pose,target.pose);
     if((power==49||power==4)&&(d<5.f||d>15.f))
         return "Throw Lightsaber requires a target 5 to 15 m away";
-    if(d>16||(game.line_of_sight&&!game.line_of_sight(pc.pose,target.pose)))return "Target out of reach";
+    if(!game.magic.spell_in_range(game,power,pc.pose,target.pose))return "Target out of reach";
     return {};
 }
 }
@@ -690,6 +690,10 @@ void Control::process_orders(float dt){
             auto error=move.offensive?cast_error(game,*pc,*dest,move.id):std::string{};
             if(!error.empty())message(std::move(error));
             else if(game.magic.cast(game,id,dest->id,move.id))pc->cooldown=3;
+            else if(!game.magic.equipment_allows(game,*pc,move.id))
+                message("Check your armor or weapon for this power");
+            else if(pc->force+game.magic.stats(id).temporary_force<game.magic.cost(game,*pc,move.id))
+                message("Not enough Force points");
             else message("Power unavailable");
         }else{
             // Approach first so a three-second feat cannot expire in transit.

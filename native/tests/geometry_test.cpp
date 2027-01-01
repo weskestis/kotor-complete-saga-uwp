@@ -251,6 +251,29 @@ void animation() {
     const k1::Resources db(files.root);
     k1::Geometry scene;
     const k1::ModelSpec spec{"actor","","",""};
+    {
+        std::shared_ptr<k1::AnimationCache> index;
+        auto live=k1::load_motion(index,db,spec);
+        check(live && live==k1::load_motion(index,db,spec));
+        check(live->buffer_bytes()>=3*sizeof(k1::Influence)+2*sizeof(k1::Bone));
+        std::weak_ptr<const k1::Motion> old=live;
+        live.reset();
+        check(old.expired());
+        auto fresh=k1::load_motion(index,db,spec);
+        check(fresh && fresh->duration("stride")==1);
+
+        // An actor without a hand hook ignores the accessory while the
+        // outfit key still changes. Alternating kept models reuses both rigs.
+        k1::Geometry outfits;
+        auto equipped=spec;
+        equipped.rightHand="tool";
+        k1::replace_models(outfits,db,{{spec,{}}});
+        old=outfits.rigs.front().motion;
+        k1::replace_models(outfits,db,{{equipped,{}}});
+        check(old.lock()!=outfits.rigs.front().motion);
+        k1::replace_models(outfits,db,{{spec,{}}});
+        check(old.lock()==outfits.rigs.front().motion);
+    }
     k1::append_models(scene,db,{{spec,{}},{spec,{}}});
     check(scene.rigs.size()==2 && scene.rigs[1].first==3 && scene.rigs[0].motion==scene.rigs[1].motion);
     const auto& rig=*scene.rigs[0].motion;

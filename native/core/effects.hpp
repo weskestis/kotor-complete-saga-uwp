@@ -62,6 +62,9 @@ public:
     void on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& weapon);
     void clear(Id target);
     bool spell_talent(Id handle) const;
+    bool talent_in_range(const Campaign& game,Id handle,const Pose& from,const Pose& to) const;
+    bool spell_in_range(const Campaign& game,int spell,const Pose& from,const Pose& to) const;
+    bool equipment_allows(const Campaign& game,const Entity& caster,int spell) const;
     int cost(const Campaign& game,const Entity& caster,int spell) const;
     bool cast(Campaign& game,Id caster,Id target,int spell,bool cheat=false,Id location=0,int meta=0,Id item=0);
     std::size_t count(Id target) const;

@@ -202,11 +202,33 @@ bool Campaign::task_step(Task& task,float dt,std::vector<Id>* timer_removals) {
     if((task.type=="ActionUseTalentOnObject"||task.type=="ActionUseTalentAtLocation")&&
        !task.args.empty()&&magic.spell_talent(task.args[0].object)){
         if(!actor->active||actor->dying)return true;
-        if(task.type=="ActionUseTalentOnObject"&&task.args.size()>1){
-            auto target=get(task.args[1].object);
+        if(task.args.size()<2)return true;
+        const auto id=task.args[1].object;
+        const Pose* destination=nullptr;
+        if(task.type=="ActionUseTalentOnObject"){
+            auto target=get(id);
             if(!target||target->dying||!target->active)return true;
+            if(target!=actor)destination=&target->pose;
+        }else{
+            auto p=locations.find(id);
+            if(p==locations.end())return true;
+            destination=&p->second;
         }
-        if(!busy()&&!restricted&&actor->cooldown>dt)return false;
+        if(!busy()&&!restricted){
+            if(actor->cooldown>dt)return false;
+            if(destination&&!magic.talent_in_range(*this,task.args[0].object,actor->pose,*destination)){
+                // An ordinary combat AI may queue Lightning while chasing a
+                // target far outside its 15 m reach. Approach for at most two
+                // rounds. A failed path or a stationary caster releases the
+                // queue without consuming Force points or an item charge.
+                if(!task.started){task.started=true;task.at=now+6;}
+                if(now>=task.at||stationary(*actor))return true;
+                if(actor->target)return false; // tick_combat owns the chase
+                auto stats=magic.stats(actor->id);
+                if(stats.disabled||stats.rooted)return false;
+                return !advance(*actor,*destination,3.4f*dt*stats.speed);
+            }
+        }
     }
     if(magic.task(*this,task))return true;
     auto& n=task.type;

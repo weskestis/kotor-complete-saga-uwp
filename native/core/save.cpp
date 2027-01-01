@@ -115,6 +115,11 @@ template<class T> struct Set:std::false_type{};
 template<class V> struct Set<std::set<V>>:std::true_type{};
 template<class T> constexpr bool unsupported=false;
 
+// 0.4.0 through 0.4.5 shared format number 1. Each distinct wire layout
+// is listed here in order of introduction. 0.4.3 is identical to 0.4.2.
+// Later builds have their own header versions.
+enum class Layout { v040, v041, v042, v044, v045, tagged };
+
 // All variable length sequences carry a fixed 32-bit element count. Validate
 // both wire size and in-memory expansion before allocating. Never serialize
 // compiler-specific object images, pointers or file paths from the host.
@@ -285,14 +290,16 @@ template<bool reading> class Codec {
                     v.reset_time,v.player_only,v.reset,v.sounds,v.volume,v.interval,v.interval_variation,
                     v.near_distance,v.far_distance,v.looping,v.positional,v.continuous,v.random,v.buy_sell,
                     v.mark_up,v.mark_down);
-            (*this)(v.trap_detectable,v.trap_disarmable,v.recommended_creatures,v.difficulty_index,v.spawn_option,
+            if(layout>=Layout::v041)(*this)(v.trap_detectable,v.trap_disarmable,v.recommended_creatures,v.difficulty_index,v.spawn_option,
                     v.encounter_id,v.encounter_count,v.encounter_started,v.trap_known,v.stealth,v.reset_at);
             (*this)(v.id,v.owner,v.target,v.last_user,v.last_enemy,v.killed_by,v.name,v.encounter,
                     v.destroyable,v.raiseable,v.selectable_dead,v.drop,v.infinite,v.removed,v.open,
                     v.commandable,v.dying,v.spawned,v.xp,v.skill_points,v.slot,v.credits,v.ai,v.animation,v.cooldown,
-                    v.anim_time,v.animation_start,v.animation_rate,v.animation_loop,
-                    v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
-                    v.last_damage,v.last_damage_type,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
+                    v.anim_time);
+            if(layout>=Layout::v045)(*this)(v.animation_start,v.animation_rate,v.animation_loop);
+            (*this)(v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,v.last_damage);
+            if(layout>=Layout::v041)field(v.last_damage_type);
+            (*this)(v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
             // Earlier saves lack both the scene location and surrender state.
             if(word(data,8)>=2) {
                 block(v.staged_area,16);
@@ -307,6 +314,7 @@ template<bool reading> class Codec {
         } else static_assert(unsupported<T>,"Missing native save field codec");
     }
 public:
+    Layout layout=Layout::tagged;
     explicit Codec(Buffer& b):data(b){}
     void scripts(const ncs::Actions& a){actions=&a;}
     template<class... V> void operator()(V&... v){(field(v),...);}
@@ -325,12 +333,15 @@ struct CampaignArchive {
         f.scripts(g.actions);
         f(g.entities,g.story,g.leader,g.now,g.rng,g.solo,g.party_ai,g.queued_movies,g.input_after,
           g.fades,g.return_string,g.return_query,g.can_return,g.listening,g.patterns,
-          g.last_pazaak,g.pazaak_deck,g.tutorials,g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
+          g.last_pazaak,g.pazaak_deck);
+        if(f.layout>=Layout::v042)f(g.tutorials);
+        f(g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
           g.stealth_enabled,g.planet_available,g.planet_selectable,
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,
-          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic,
-          g.sound_variance,g.automap.fog_,g.peaceful,g.button_mash_check);
+          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic);
+        if(f.layout>=Layout::v041)f(g.sound_variance,g.automap.fog_);
+        if(f.layout>=Layout::v044)f(g.peaceful,g.button_mash_check);
     }
     static void validate(const Campaign& g) {
         check(g.now>=0 && g.next_id>Campaign::module_id && g.next_handle &&
@@ -397,11 +408,37 @@ struct CampaignArchive {
         in(code);
         check(db && !code.empty() && code.size()<=16,"Invalid save installation");
         auto current=load_module(db->root(),code,db.get());
-        auto g=std::make_unique<Campaign>(db,std::move(current),Character{},Start{0,0,0},"",0);
-        g->code=std::move(code);
-        fields(in,*g);
-        in.finish();
-        validate(*g);
+        auto read=[&](Codec<true> stream,Module area) {
+            auto state=std::make_unique<Campaign>(db,std::move(area),Character{},Start{0,0,0},"",0);
+            state->code=code;
+            fields(stream,*state);
+            stream.finish();
+            validate(*state);
+            return state;
+        };
+        if(word(data,8)!=1)return read(in,std::move(current));
+
+        // V1 always starts its sorted entity map with the player. Check
+        // that record before allocating another campaign. Only one exact
+        // layout may consume the entire checked payload and validate.
+        std::unique_ptr<Campaign> g;
+        for(auto layout:{Layout::v040,Layout::v041,Layout::v042,Layout::v044,Layout::v045}) {
+            in.layout=layout;
+            std::unique_ptr<Campaign> candidate;
+            try {
+                auto first=in;
+                U32 count{},key{};
+                Entity player;
+                first(count,key,player);
+                if(!count || count>65536 || key!=Campaign::player || player.id!=key ||
+                   player.kind!=ObjectKind::Creature || player.equipped || player.owner)continue;
+                candidate=read(in,Module{});
+            }catch(const std::runtime_error&){continue;}
+            check(!g,"Ambiguous version 1 save");
+            g=std::move(candidate);
+        }
+        check(bool(g),"Invalid version 1 save");
+        g->module=std::move(current);
         // The saved module already received its load/spawn/enter events.
         // Replaying them can duplicate party members, loot and journal entries.
         return g;

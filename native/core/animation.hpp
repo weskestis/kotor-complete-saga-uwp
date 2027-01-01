@@ -48,6 +48,10 @@ public:
     virtual std::size_t count() const noexcept=0;
     virtual std::size_t jointCount() const noexcept {return count();}
     virtual const std::vector<Influence>& influences() const noexcept=0;
+    // Per-model buffers only. Animation libraries are shared across outfits.
+    virtual std::size_t buffer_bytes() const noexcept {
+        return influences().capacity()*sizeof(Influence);
+    }
     virtual float duration(std::string_view clip) const=0;
     virtual const std::vector<Event>& events(std::string_view) const {
         static const std::vector<Event> none;
