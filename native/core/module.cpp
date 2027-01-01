@@ -570,6 +570,10 @@ Module load_module(const fs::path& root, std::string id, const Resources* global
     // script shipped only in the second section. Keep overrides authoritative.
     if(id=="end_m01aa"&&!result.has("k_pend_carth11",2010,global)){
         auto sibling=locate(folder,"end_m01ab_s.rim",false);
+        // The next area can be a complete flat pair even if this area
+        // lives under modules/. Apply the same precedence as load_module.
+        if(sibling.empty() && !dir.empty() && locate(folder,"end_m01ab.rim",false).empty())
+            sibling=locate(root,"end_m01ab_s.rim",false);
         if(!sibling.empty()){
             Module shared;
             index_rim(shared,read_file(sibling));

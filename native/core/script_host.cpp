@@ -146,7 +146,10 @@ void Campaign::speak(std::string words,int ref) {
 void Campaign::signal_speech(Id speaker,const std::string& words,int volume){
     auto source=get(speaker);
     if(!source||words.empty())return;
-    if(volume<3&&words.compare(0,4,"GEN_")!=0)speak(words);
+    // The Undercity cleanup script reports destroyed object tags using
+    // SpeakString. Leave the event available to listeners, off the HUD.
+    const bool cleanup=code=="tar_m04aa" && words.starts_with("destroying...");
+    if(volume<3 && !cleanup && !words.starts_with("GEN_"))speak(words);
     const float radius=volume==1?4.f:(volume==2||volume==4)?35.f:15.f;
     std::vector<std::pair<Id,int>> receivers;
     for(auto& [id,enabled]:listening){

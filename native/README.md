@@ -2,9 +2,9 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.5.1.2
+## Series X build 0.5.1.3
 
-Import checks both RIM files for all 117 English PC 1.03 modules. An opening-only folder or a missing later pair no longer hides a usable game archive or a complete recovery installation. Nonempty files in a manual installation are checked for presence, while the archive importer verifies file checksums during extraction.
+Import checks both RIM files for all 117 English PC 1.03 modules. An opening-only folder or a missing later pair no longer hides a usable game archive or a complete recovery installation. Opening dialogue can resolve its shared script even if the next area is stored at the top level. Nonempty files in a manual installation are checked for presence, while the archive importer verifies file checksums during extraction.
 
 The title screen supports X to continue the most recent readable save. Existing saves retain their native format. A damaged primary file no longer makes its older backup outrank a newer manual slot. Occupied slots require a second press of A.
 
@@ -12,7 +12,7 @@ During a controller test with movies and spoken dialogue enabled, the app reache
 
 Press RB in Options to open the display page. Select a 1080p, 1440p or 2160p render target, a 60 or 120 FPS target, vertical sync and an optional counter. The counter measures app frames and shows refresh timing separately when the swap chain supplies it. The console and display determine the output signal.
 
-This build also updates campaign truces, NPC door checks, reflected damage, dialogue eye contact, voice selection, camera fallback and audio recovery after suspension. The renderer batches compatible opaque sections, builds missing mip levels, respects cutout shadows and loads the swoop dashboard prompt from the GUI texture pack.
+The Undercity cleanup script now keeps its raw object tags off the HUD. This build also updates campaign truces, NPC door checks, reflected damage, dialogue eye contact, voice selection, camera fallback and audio recovery after suspension. The renderer batches compatible opaque sections, builds missing mip levels, respects cutout shadows and loads the swoop dashboard prompt from the GUI texture pack.
 
 **Development status**  
 The current target supports character creation, scripted area changes, containers, party management, turn-based combat, equipment, level advancement, conversations, cinematics, journal, maps, stores, workbenches, Pazaak, swoop racing and turret sequences. These systems are still under test. The long controller regression plays the Endar Spire, crosses the bridge, uses the security terminal, takes the escape pod, enters the apartment complex on Taris and verifies the post-raid save. It skips movie playback and advances voice lines on a timer. Media and renderer tests run separately.

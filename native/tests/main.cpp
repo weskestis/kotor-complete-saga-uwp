@@ -9,7 +9,7 @@
 namespace fs=std::filesystem;
 void test_install(const fs::path&);
 void test_resources();
-void test_module();
+void test_module(const fs::path&);
 void test_geometry();
 void test_ncs();
 void test_ncs_pc(const fs::path&);
@@ -105,8 +105,8 @@ struct Temp {
 };
 int main(int argc,char** argv) {
     try {
-        test_resources(); test_module(); test_geometry(); test_rules(); test_walk();test_dialog();test_ncs();test_bitmaps();test_pazaak();
         Temp tmp;
+        test_resources(); test_module(tmp.path); test_geometry(); test_rules(); test_walk();test_dialog();test_ncs();test_bitmaps();test_pazaak();
         test_install(tmp.path);test_profile(tmp.path);
         auto bad=tmp.path/"invalid.pack";
         std::ofstream(bad,std::ios::binary).write("K1PC0002\x33\x00\x00\x00\x01",13);

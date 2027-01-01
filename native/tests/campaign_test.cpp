@@ -93,6 +93,13 @@ void test_campaign_pc(const std::filesystem::path& root) {
             c.id=static_cast<std::uint16_t>(id);c.args=std::move(args);c.supplied=c.args.size();
             return g.dispatch(c);
         };
+        const auto previous=g.code;
+        g.code="tar_m04aa";
+        call("SpeakString",{V::string("Visible message"),V::integer(0)});
+        call("SpeakString",{V::string("destroying...TestActor"),V::integer(0)});
+        require(g.notification=="Visible message","Undercity cleanup appeared on HUD");
+        g.code=previous;
+        g.notification.clear();
         g.attack(pc.id,enemy.id);
         bystander.target=pc.id;
         call("ChangeToStandardFaction",{V::obj(enemy.id),V::integer(5)});

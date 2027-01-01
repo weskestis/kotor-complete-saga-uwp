@@ -1,6 +1,7 @@
 // Purely synthetic archives. No resources from the game are embedded.
 #include "../core/module.hpp"
 #include <array>
+#include <fstream>
 #include <initializer_list>
 #include <stdexcept>
 #include <string>
@@ -94,7 +95,7 @@ Bytes rim(std::initializer_list<Entry> entries) {
 }
 } // namespace
 
-void test_module() {
+void test_module(const std::filesystem::path& temp) {
     constexpr Word root=0xffffffffu;
     Gff info,area,git,utc;
     info.row(root,{info.list("Mod_Area_list",{1}),info.ref("Mod_Entry_Area","TEST"),
@@ -118,6 +119,29 @@ void test_module() {
     };
     auto templates = [&] { return rim({{"BOT",2027,utc.build("UTC")}}); };
     const auto base=map(), actors=templates();
+    {
+        namespace fs=std::filesystem;
+        const auto folder=temp/"mixed",nested=folder/"modules";
+        fs::create_directories(nested);
+        auto write=[](const fs::path& path,const Bytes& b){
+            std::ofstream f(path,std::ios::binary);
+            f.write(reinterpret_cast<const char*>(b.data()),static_cast<std::streamsize>(b.size()));
+            f.close();
+            require(bool(f));
+        };
+        write(nested/"end_m01aa.rim",base);
+        write(nested/"end_m01aa_s.rim",actors);
+        write(folder/"end_m01ab.rim",base);
+        write(folder/"END_M01AB_S.RIM",rim({{"k_pend_carth11",2010,Bytes{7}}}));
+        require(k1::load_module(folder).has("k_pend_carth11",2010));
+        fs::rename(nested/"end_m01aa.rim",folder/"end_m01aa.rim");
+        fs::rename(nested/"end_m01aa_s.rim",folder/"end_m01aa_s.rim");
+        require(k1::load_module(folder).has("k_pend_carth11",2010));
+        // A nested pair takes precedence, even if it lacks this script.
+        write(nested/"end_m01ab.rim",base);
+        write(nested/"end_m01ab_s.rim",actors);
+        require(!k1::load_module(folder).has("k_pend_carth11",2010));
+    }
     const auto m=k1::parse_module(base,actors);
     require(m.area=="test" && m.tag=="Start" && m.entry.x==1 && !m.entry.y);
     require(m.name_ref==99 && m.on_enter.empty() && m.rooms.size()==1 && m.rooms[0]=="hall");
