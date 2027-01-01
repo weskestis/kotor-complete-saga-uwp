@@ -16,6 +16,71 @@ inline float dot(Position a,Position b) {return a.x*b.x+a.y*b.y+a.z*b.z;}
 inline Position unit(Position a) {return mul(a,1.f/std::sqrt(std::max(1.e-10f,dot(a,a))));}
 inline Position mix(Position a,Position b,float t) {return add(mul(a,1-t),mul(b,t));}
 
+// Bind-space boxes for only the joints influencing a skinned draw. Each
+// weighted vertex lies in the convex hull of the transformed boxes. This
+// remains true when a stunt carries the actor far from its placed origin.
+class SkinBounds {
+    struct Box {
+        Position low{},high{};
+        std::uint16_t joint=0;
+        void include(Position p) {
+            low={std::min(low.x,p.x),std::min(low.y,p.y),std::min(low.z,p.z)};
+            high={std::max(high.x,p.x),std::max(high.y,p.y),std::max(high.z,p.z)};
+        }
+    };
+    std::vector<Box> boxes;
+public:
+    void build(const Geometry& mesh,const Section& part,const Geometry::Rig& rig) {
+        boxes.clear();
+        if(!rig.motion || !part.count || std::size_t(part.start)+part.count>mesh.indices.size())return;
+        const auto& weights=rig.motion->influences();
+        std::vector<std::size_t> slots(rig.motion->count(),std::size_t(-1));
+        for(std::size_t i=part.start;i<std::size_t(part.start)+part.count;++i) {
+            const auto vertex=mesh.indices[i];
+            const auto local=vertex-rig.first;
+            if(local>=weights.size() || vertex>=mesh.vertices.size()) {boxes.clear();return;}
+            const auto& link=weights[local];
+            const auto point=mesh.vertices[vertex];
+            for(unsigned k=0;k<4;++k) {
+                if(link.weights[k]<=0) continue;
+                const auto joint=link.nodes[k];
+                if(joint>=slots.size()) {boxes.clear();return;}
+                if(slots[joint]==std::size_t(-1)) {
+                    slots[joint]=boxes.size();
+                    boxes.push_back({point,point,joint});
+                } else boxes[slots[joint]].include(point);
+            }
+        }
+        // Store center and half extents so a sampled bone needs only
+        // one matrix transform and an absolute rotation for its box.
+        for(auto& box:boxes) {
+            const auto middle=mul(add(box.low,box.high),.5f);
+            box.high=sub(box.high,middle);
+            box.low=middle;
+        }
+    }
+    bool sample(const Bone* palette,Position& center,float& radius) const {
+        if(boxes.empty() || !palette)return false;
+        Box combined;
+        bool first=true;
+        for(const auto& box:boxes) {
+            const auto& pose=palette[box.joint];
+            const auto middle=pose.point(box.low);
+            const auto extent=[&](const float* row){
+                return std::abs(row[0])*box.high.x+std::abs(row[1])*box.high.y+std::abs(row[2])*box.high.z;
+            };
+            const Position reach{extent(pose.m[0]),extent(pose.m[1]),extent(pose.m[2])};
+            const auto lo=sub(middle,reach),hi=add(middle,reach);
+            if(first){combined={lo,hi,0};first=false;}
+            else {combined.include(lo);combined.include(hi);}
+        }
+        center=mul(add(combined.low,combined.high),.5f);
+        const auto half=sub(combined.high,center);
+        radius=std::sqrt(dot(half,half))+.002f;
+        return true;
+    }
+};
+
 struct Lamp {
     Position position{};
     float inverseRadius2=0;
