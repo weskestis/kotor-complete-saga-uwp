@@ -266,6 +266,19 @@ void animation() {
     rig.sample(pose,1.f,cursor,palette.data());
     auto near=[](float a,float b){return std::abs(a-b)<.0001f;};
     auto v=palette[1].point(scene.vertices[0]);
+    {
+        k1::materials::SkinBounds bounds;
+        bounds.build(scene,scene.sections.front(),scene.rigs.front());
+        k1::Position middle;
+        float radius=0;
+        check(bounds.sample(palette.data(),middle,radius));
+        check(std::hypot(v.x-middle.x,v.y-middle.y,v.z-middle.z)<=radius);
+        auto translated=palette;
+        translated[1].m[0][3]+=500;
+        k1::Position shifted;
+        check(bounds.sample(translated.data(),shifted,radius));
+        check(near(shifted.x-middle.x,500) && near(shifted.y,middle.y));
+    }
     check(near(v.x,1) && near(v.y,3.5f));
     const auto tip=palette[1].point(scene.vertices[1]);
     check(near(std::abs(tip.x-v.x),1.f) && near(tip.y,v.y));
@@ -354,6 +367,19 @@ void animation() {
     pose.origin={1,2,3};
     check(!movie.actor("BattleScreen2",1,pose,&rig) && pose.origin.x==1);
     check(movie.actor("BattleScreen2",1,pose) && pose.clip=="cut002w");
+    {
+        std::vector<k1::Instance> crowd(1);
+        auto& fx=crowd[0].bursts;
+        fx.assign(24,{"beam",{0,1,1},{0,2,1},{1,1,1},.1f,1});
+        fx.push_back(fx.front());
+        fx.back().additive=false;
+        fx.push_back(fx.front());
+        k1::materials::Particles particles;
+        particles.draw({},crowd,{},{1,0,0},{0,0,1},{0,1,0},1);
+        check(particles.vertices.size()==156 && particles.draws.size()==3 &&
+              particles.draws[0].count==144 && !particles.draws[1].additive &&
+              particles.draws[2].first==150);
+    }
     {
         k1::Conversation choice{true,0,{0,1}};
         k1::Dialog list;
@@ -626,6 +652,27 @@ void test_geometry_pc(const std::filesystem::path& root) {
               std::abs(rig.motion->duration("run")-.73333f)<.001f);
         k1::MotionState state;
         std::vector<k1::Bone> rows(rig.motion->count());
+        auto check_bounds=[&]() {
+            for(const auto& part:actor.sections) {
+                if(part.object!=1) continue;
+                k1::materials::SkinBounds bounds;
+                bounds.build(actor,part,rig);
+                k1::Position center;
+                float radius=0;
+                check(bounds.sample(rows.data(),center,radius) && radius>0);
+                for(std::size_t j=part.start;j<part.start+part.count;++j) {
+                    const auto index=actor.indices.at(j);
+                    const auto& link=rig.motion->influences().at(index-rig.first);
+                    k1::Position point;
+                    for(unsigned k=0;k<4;++k) {
+                        const auto v=rows.at(link.nodes[k]).point(actor.vertices[index]);
+                        point=k1::materials::add(point,k1::materials::mul(v,link.weights[k]));
+                    }
+                    const auto separation=k1::materials::sub(point,center);
+                    check(k1::materials::dot(separation,separation)<=radius*radius);
+                }
+            }
+        };
         {
             k1::Instance pose;
             check(k1::script_animation(rig.motion.get(),5,1.25f,2.f,pose) &&
@@ -656,6 +703,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
             pose.clipTime=0;
             rig.motion->sample(pose,1,state,rows.data());
             rig.motion->sample(pose,2,state,rows.data());
+            check_bounds();
             float height=0;
             for(std::size_t i=0;i<rig.motion->influences().size();++i) {
                 const auto& link=rig.motion->influences()[i];
@@ -714,6 +762,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
                     check(std::isfinite(camera.x+camera.y+camera.z+camera.roll+camera.yaw+camera.pitch));
                     rig.motion->sample(pose,t,state,rows.data());
                     if(shot!=9 && shot!=13) continue;
+                    check_bounds();
                     float highest=-10.f,lowest=10.f;
                     for(std::size_t i=0;i<actor.rigs[0].motion->influences().size();++i) {
                         const auto& link=rig.motion->influences()[i];

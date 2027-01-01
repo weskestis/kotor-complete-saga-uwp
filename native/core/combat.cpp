@@ -196,6 +196,7 @@ void Campaign::tick_combat(float dt) {
         if(distance>.001f){e.pose.dir_x=dx/distance;e.pose.dir_y=dy/distance;}
         bool in_sight=!line_of_sight||distance<=1.8f||line_of_sight(e.pose,t->pose);
         if(distance>std::max(1.8f,w.main.range)||!in_sight) {
+            if(stationary(e)){e.target=0;continue;}
             if(!buff.rooted) {
                 const float step=std::min(3.4f*dt*buff.speed,distance-.5f);
                 advance(e,t->pose,step);

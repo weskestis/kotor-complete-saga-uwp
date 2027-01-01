@@ -338,6 +338,31 @@ void test_navigation_pc(const std::filesystem::path& root){
     forge.run(script,crossing,{sith});
     check(forge.faults.empty()&&!forge.pending(),"NPC interrupted an active conversation");
     forge.talk={};
+    ncs::Call pursuit;
+    pursuit.name="ActionMoveToObject";pursuit.self=sith;
+    pursuit.id=static_cast<std::uint16_t>(forge.actions.find(pursuit.name));
+    pursuit.args={V::obj(forge.leader),V::integer(1),V::real(13.f)};
+    for(int turn=0;turn<300;++turn){
+        forge.now+=6;forge.dispatch(pursuit);
+    }
+    check(forge.pending()==1,"Renewed pursuit built up behind a closed door");
+    pursuit.args[2]=V::real(1.5f);
+    forge.dispatch(pursuit);
+    check(forge.pending()==2,"Distinct scripted movement must follow a chase");
+    ncs::Call clear;
+    clear.name="ClearAllActions";clear.self=sith;
+    clear.id=static_cast<std::uint16_t>(forge.actions.find(clear.name));
+    forge.dispatch(clear);
+    check(!forge.pending(),"Clearing movement commands");
     forge.run(script,crossing,{sith});
     check(forge.faults.empty()&&forge.pending(),"Idle speaker lost its conversation");
+    // These turrets are ordinary ranged creatures with a stationary model.
+    Campaign deck(db,load_module(root,"sta_m45ab",db.get()),hero,origin,"Test",130);
+    auto turret=deck.get(deck.find("sta_turret16"));
+    check(turret&&turret->walk_rate!=1&&deck.stationary(*turret),"Fixed platform appearance");
+    auto base=turret->pose;
+    auto turretGoal=base;turretGoal.x+=10;
+    check(!deck.advance(*turret,turretGoal,1)&&d(turret->pose,base)==0,
+          "Gun platform moved toward a covered target");
+    check(!deck.stationary(*deck.get(deck.leader)),"Player movement blocked by turret check");
 }

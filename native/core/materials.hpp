@@ -20,21 +20,22 @@ inline Position mix(Position a,Position b,float t) {return add(mul(a,1-t),mul(b,
 // weighted vertex lies in the convex hull of the transformed boxes. This
 // remains true when a stunt carries the actor far from its placed origin.
 class SkinBounds {
-    struct Box {
+    struct Range {
         Position low{},high{};
-        std::uint16_t joint=0;
         void include(Position p) {
             low={std::min(low.x,p.x),std::min(low.y,p.y),std::min(low.z,p.z)};
             high={std::max(high.x,p.x),std::max(high.y,p.y),std::max(high.z,p.z)};
         }
     };
+    struct Box { Position center,half; std::uint16_t joint; };
     std::vector<Box> boxes;
 public:
     void build(const Geometry& mesh,const Section& part,const Geometry::Rig& rig) {
         boxes.clear();
         if(!rig.motion || !part.count || std::size_t(part.start)+part.count>mesh.indices.size())return;
         const auto& weights=rig.motion->influences();
-        std::vector<std::size_t> slots(rig.motion->count(),std::size_t(-1));
+        std::vector<Range> ranges(rig.motion->count());
+        std::vector<unsigned char> used(ranges.size());
         for(std::size_t i=part.start;i<std::size_t(part.start)+part.count;++i) {
             const auto vertex=mesh.indices[i];
             const auto local=vertex-rig.first;
@@ -44,34 +45,34 @@ public:
             for(unsigned k=0;k<4;++k) {
                 if(link.weights[k]<=0) continue;
                 const auto joint=link.nodes[k];
-                if(joint>=slots.size()) {boxes.clear();return;}
-                if(slots[joint]==std::size_t(-1)) {
-                    slots[joint]=boxes.size();
-                    boxes.push_back({point,point,joint});
-                } else boxes[slots[joint]].include(point);
+                if(joint>=ranges.size()) return;
+                if(!used[joint]) {
+                    used[joint]=1;
+                    ranges[joint]={point,point};
+                } else ranges[joint].include(point);
             }
         }
         // Store center and half extents so a sampled bone needs only
         // one matrix transform and an absolute rotation for its box.
-        for(auto& box:boxes) {
-            const auto middle=mul(add(box.low,box.high),.5f);
-            box.high=sub(box.high,middle);
-            box.low=middle;
+        for(std::size_t i=0;i<ranges.size();++i) if(used[i]) {
+            const auto& range=ranges[i];
+            const auto middle=mul(add(range.low,range.high),.5f);
+            boxes.push_back({middle,sub(range.high,middle),static_cast<std::uint16_t>(i)});
         }
     }
     bool sample(const Bone* palette,Position& center,float& radius) const {
         if(boxes.empty() || !palette)return false;
-        Box combined;
+        Range combined;
         bool first=true;
         for(const auto& box:boxes) {
             const auto& pose=palette[box.joint];
-            const auto middle=pose.point(box.low);
+            const auto middle=pose.point(box.center);
             const auto extent=[&](const float* row){
-                return std::abs(row[0])*box.high.x+std::abs(row[1])*box.high.y+std::abs(row[2])*box.high.z;
+                return std::abs(row[0])*box.half.x+std::abs(row[1])*box.half.y+std::abs(row[2])*box.half.z;
             };
             const Position reach{extent(pose.m[0]),extent(pose.m[1]),extent(pose.m[2])};
             const auto lo=sub(middle,reach),hi=add(middle,reach);
-            if(first){combined={lo,hi,0};first=false;}
+            if(first){combined={lo,hi};first=false;}
             else {combined.include(lo);combined.include(hi);}
         }
         center=mul(add(combined.low,combined.high),.5f);
@@ -158,6 +159,21 @@ struct Particles {
     std::vector<Batch> draws;
     std::vector<std::pair<float,std::size_t>> queue;
 
+    void finish(const std::string& texture,bool additive,std::size_t begin) {
+        const auto size=vertices.size()-begin;
+        if(!size) return;
+        // Preserve alpha order while combining adjacent lightning segments,
+        // saber spans, spark clusters and repeated scene emitters.
+        if(!draws.empty()) {
+            auto& last=draws.back();
+            if(last.first+last.count==begin && last.additive==additive && *last.texture==texture) {
+                last.count+=size;
+                return;
+            }
+        }
+        draws.push_back({&texture,additive,begin,size});
+    }
+
     void foliage(const Grass& grass,Position eye,Position right,Position forward,float time) {
         vertices.clear();draws.clear();queue.clear();
         constexpr float range=24.f;
@@ -213,8 +229,9 @@ struct Particles {
                     dy=axis;
                 }
             }
-            draws.push_back({&fx.texture,fx.additive,vertices.size(),6});
+            const auto first=vertices.size();
             quad(center,dx,dy,fx.color,fx.alpha,fx.columns,fx.rows,fx.frame);
+            finish(fx.texture,fx.additive,first);
         }
         for(std::size_t i=0;i<effects.size();++i) {
             const auto& p=effects[i];
@@ -245,7 +262,7 @@ struct Particles {
                 seed^=(static_cast<unsigned>(now)-j)*3266489917u;
                 spawn(p,poses,seed,age,right,up);
             }
-            if(vertices.size()>begin) draws.push_back({&p.texture,p.additive,begin,vertices.size()-begin});
+            finish(p.texture,p.additive,begin);
             if(vertices.size()>=limit) break;
         }
     }
@@ -451,8 +468,7 @@ public:
                 const auto a0=vertex(a,false),a1=vertex(a,true),b0=vertex(b,false),b1=vertex(b,true);
                 stream.vertices.insert(stream.vertices.end(),{a0,b0,b1,a0,b1,a1});
             }
-            const auto size=stream.vertices.size()-first;
-            if(size) stream.draws.push_back({&blade.texture,true,first,size});
+            stream.finish(blade.texture,true,first);
         }
     }
 };

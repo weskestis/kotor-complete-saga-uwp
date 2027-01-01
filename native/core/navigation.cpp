@@ -235,6 +235,7 @@ void Navigation::attach(Campaign& game,const WalkMesh& walk,const Movement& move
 }
 bool Campaign::advance(Entity& actor,const Pose& destination,float stride){
     if(!(stride>0)||!std::isfinite(stride)||actor.removed||!actor.active||actor.dying)return false;
+    if(stationary(actor))return false;
     if(navigate)return navigate(actor,destination,stride);
     auto& p=actor.pose;
     if(line_of_sight&&!line_of_sight(p,destination))return false;

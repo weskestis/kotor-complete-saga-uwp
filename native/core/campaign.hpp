@@ -138,6 +138,7 @@ public:
     std::function<void(Id,Id,int,bool,bool)> attack_event;
     std::function<float(Id,int,float,float)> animation_duration;
     std::function<bool(Entity&,const Pose&,float)> navigate;
+    bool stationary(const Entity& e) const {return fixed_appearances.count(e.appearance)!=0;}
     bool advance(Entity& actor,const Pose& destination,float distance);
     std::map<Id,float> sound_variance;
     std::function<bool(const ncs::Call&)> interface_command;
@@ -196,6 +197,7 @@ private:
     std::map<Id,std::size_t> iterators;
     std::deque<ncs::Call> interface_queue;
     std::map<std::pair<Id,Id>,Id> spatial_cursor;
+    std::set<int> fixed_appearances;
     const TwoDA factions=db->table("repute");
     const TwoDA ranges=db->table("ranges");
     std::map<std::pair<Id,Id>,int> perceived;

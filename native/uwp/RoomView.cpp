@@ -224,6 +224,7 @@ struct RoomView::Impl {
     std::map<std::string,ComPtr<ID3D11ShaderResourceView>> textures;
     std::map<std::string,std::pair<UINT,UINT>> cycles;
     std::vector<Draw> batches;
+    std::vector<std::size_t> firstBatch;
     std::vector<Instance> instances;
     AreaEnvironment environment;
     std::shared_ptr<const Visibility> visibility;
@@ -574,6 +575,9 @@ struct RoomView::Impl {
         ID3D11SamplerState* samplers[]={repeat.Get(),clamp.Get()};
         ctx->PSSetSamplers(0,2,samplers);
         transparent.clear();
+        const Draw* bound=nullptr;
+        ID3D11ShaderResourceView* boundField=nullptr;
+        Material constants;
         auto submit=[&](const Draw& draw) {
             auto data=draw.data;
             ID3D11ShaderResourceView* skinEffect=nullptr;
@@ -611,11 +615,19 @@ struct RoomView::Impl {
                 data.offsetUV.x=draw.scrollU*time+draw.jitter*std::sin(phase);
                 data.offsetUV.y=draw.scrollV*time+draw.jitter*std::sin(phase*1.34f);
             }
-            ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
-            ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
-            ctx->PSSetShaderResources(0,3,draw.inputs.data());
-            ctx->PSSetShaderResources(3,1,&draw.normal);
-            ctx->PSSetShaderResources(5,1,&skinEffect);
+            if(!bound || bound->decal!=draw.decal)
+                ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
+            // Large rooms often change only the lightmap or diffuse image
+            // between sections. Avoid resubmitting identical constants.
+            if(!bound || std::memcmp(&constants,&data,sizeof(Material))) {
+                ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
+                constants=data;
+            }
+            if(!bound || bound->inputs!=draw.inputs) ctx->PSSetShaderResources(0,3,draw.inputs.data());
+            if(!bound || bound->normal!=draw.normal) ctx->PSSetShaderResources(3,1,&draw.normal);
+            if(!bound || boundField!=skinEffect) ctx->PSSetShaderResources(5,1,&skinEffect);
+            bound=&draw;
+            boundField=skinEffect;
             ctx->DrawIndexed(draw.count,draw.start,0);
         };
         const auto& f=view.forward;
@@ -668,6 +680,7 @@ struct RoomView::Impl {
             else submit(draw);
         }
         foliage(ctx,view,static_cast<float>(elapsed));
+        bound=nullptr;
         std::sort(transparent.begin(),transparent.end());
         ctx->OMSetDepthStencilState(transparentDepth.Get(),0);
         for(const auto& item:transparent) {
@@ -791,6 +804,8 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     if(!next->rooms.empty()) next->restLights=mesh.lights;
     next->restEmitters=mesh.emitters;
     if(!mesh.textures.empty() || !mesh.instances.empty() || !mesh.roomMotions.empty()) {
+        next->batches.reserve(mesh.sections.size());
+        next->firstBatch.assign(mesh.rigs.size(),mesh.sections.size());
         for(const auto& pair:mesh.textures) {
             next->cycles.emplace(pair.first,std::make_pair(pair.second.slices,pair.second.fps));
             if(previous) {
@@ -856,9 +871,34 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             if(part.opacity<1 && draw.blend==Blend::Opaque) draw.blend=Blend::Alpha;
             draw.data.surfaceMode.x=part.opacity;
             draw.data.tint={part.tint.x,part.tint.y,part.tint.z,float(static_cast<int>(draw.blend))};
-            Position lo=mesh.vertices[mesh.indices[at]],hi=lo;
             const auto actor=static_cast<UINT>(draw.object);
             const auto* rig=actor<mesh.rigs.size() ? &mesh.rigs[actor] : nullptr;
+            const auto batch=next->batches.size();
+            if(rig && next->firstBatch[actor]==mesh.sections.size()) next->firstBatch[actor]=batch;
+            // The room prefix is immutable. Unchanged rigs also reference
+            // the same bind stream, even when a different actor's new gear
+            // moves their sections. Rebind all current textures and offsets.
+            if(previous) {
+                auto prior=previous->batches.size();
+                if(draw.object<0 && draw.start<previous->roomIndices && previous->roomIndices==next->roomIndices)
+                    prior=batch;
+                else if(rig && rig->motion && actor<previous->rigs.size() &&
+                        previous->rigs[actor].motion==rig->motion && actor<previous->firstBatch.size())
+                    prior=previous->firstBatch[actor]+(batch-next->firstBatch[actor]);
+                if(prior<previous->batches.size()) {
+                    const auto& old=previous->batches[prior];
+                    if(old.object==draw.object && old.count==draw.count && old.joint.node==draw.joint.node) {
+                        draw.rigid=old.rigid;
+                        draw.center=old.center;
+                        draw.radius=old.radius;
+                        draw.skin=old.skin;
+                        at+=draw.count;
+                        next->batches.push_back(std::move(draw));
+                        continue;
+                    }
+                }
+            }
+            Position lo=mesh.vertices[mesh.indices[at]],hi=lo;
             draw.rigid=rig && rig->motion && draw.joint.node<rig->motion->count();
             const auto end=at+part.count;
             while(at<end) {

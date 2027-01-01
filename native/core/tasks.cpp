@@ -75,6 +75,17 @@ void Campaign::schedule(const ncs::Call& c) {
     auto& jobs=queues[c.self];
     // A deliberate action replaces any idle wandering.
     std::erase_if(jobs,[](const Task& t){return t.type=="ActionRandomWalk";});
+    // Pursuit heartbeats renew a run to within firing range every few
+    // seconds, including when a door blocks the route. Keep the latest
+    // party target in place of the obsolete chase. Never coalesce across
+    // another action, a change in range, or a scripted walking sequence.
+    if(c.name=="ActionMoveToObject"&&!jobs.empty()&&c.args.size()==3&&
+       c.args[1].i&&c.args[2].f>3.f&&party_member(c.args[0].object)&&!party_member(c.self)){
+        const auto& prior=jobs.back();
+        if(prior.type==c.name&&prior.args.size()==3&&prior.args[1].i&&
+           prior.args[2].f==c.args[2].f&&party_member(prior.args[0].object))
+            jobs.pop_back();
+    }
     // Multiple hits in one combat round can cause a script to post the
     // same cutscene twice. The second copy can outlive its dialogue owner
     // and wait forever for a resume command. Preserve later or distinct calls.
@@ -261,6 +272,7 @@ bool Campaign::task_step(Task& task,float dt) {
     if(n=="ActionMoveToObject"||n=="ActionMoveToLocation"||n=="ActionMoveAwayFromObject"||
        n=="ActionMoveAwayFromLocation"||n=="ActionForceMoveToObject"||n=="ActionForceMoveToLocation"||
        n=="ActionForceFollowObject"||n=="ActionFollowLeader") {
+        if(stationary(*actor))return true;
         bool loc=n.find("Location")!=n.npos,away=n.find("Away")!=n.npos;
         bool follow=n.find("Follow")!=n.npos;
         if(n=="ActionFollowLeader"&&(solo||actor->id==leader||actor->target))return true;

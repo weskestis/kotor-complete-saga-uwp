@@ -29,6 +29,12 @@ int Entity::level() const {
 Campaign::Campaign(std::shared_ptr<const Resources> source, Module first,const Character& hero,
                    const Start& origin,std::string name,int appearance)
     :db(std::move(source)),actions(*db),module(std::move(first)),code("end_m01aa") {
+    // A turret's creature template can use a normal walking rate while
+    // its appearance explicitly defines a fixed base. This lookup is
+    // independent of the save and any visual-only disguise.
+    auto models=db->table("appearance");
+    for(std::size_t i=0;i<models.rows();++i)
+        if(key(models.get(i,"moverate"))=="nomove")fixed_appearances.insert(static_cast<int>(i));
     auto& pc=entities[player];
     pc.id=player;pc.name=std::move(name);pc.gender=origin.gender;pc.tag="Player";
     pc.appearance=appearance;pc.race=hero.race;
