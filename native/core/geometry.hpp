@@ -46,6 +46,12 @@ struct Instance {
     float weaponTime=0;
     std::vector<CombatSprite> bursts{};
     float headYaw=0; // Positive turns to the actor's right.
+    struct Layer {
+        std::string clip;
+        float time=0;
+        bool loop=false;
+    };
+    std::vector<Layer> layers{}; // Concurrent minigame tracks, oldest first.
 };
 struct ModelSpec {
     std::string body, skin, head, face;
@@ -72,6 +78,7 @@ struct AreaEnvironment {
     float fogNear=0,fogFar=0;
     float distance=3.2f,pitch=-.122173f,height=.45f,fov=55.f;
     std::vector<VideoEffect> video;
+    float shadowOpacity=0;
 };
 struct Section {
     std::uint32_t start=0, count=0;
@@ -82,11 +89,14 @@ struct Section {
     RoomJoint joint{};
     bool fog=true,background=false;
     float scrollU=0,scrollV=0,jitter=0,jitterSpeed=0;
+    Position emission{};
+    bool cockpit=false;
 };
 struct PointLight {
     Position origin{},color{1,1,1};
     float radius=0,brightness=1;
     RoomJoint joint{};
+    bool shadow=false;
 };
 struct Emitter {
     struct Appearance {
@@ -122,6 +132,7 @@ struct Geometry {
         std::shared_ptr<const Motion> motion;
         std::string body{};
         float height=1.8f;
+        bool castsShadow=false;
     };
     std::vector<Rig> rigs;
     std::shared_ptr<AnimationCache> animations{};

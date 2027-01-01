@@ -95,11 +95,16 @@ struct Cursor {
     const Byte* next;
     size_t left;
     U64 read(unsigned n) {
-        require(left >= n, "Truncated game index.");
+        require(n <= sizeof(U64) && left >= n, "Truncated game index.");
         U64 value = 0;
         for (unsigned i = 0; i < n; ++i) value |= U64(*next++) << (8 * i);
         left -= n;
         return value;
+    }
+    void skip(size_t n) {
+        require(n <= left, "Truncated game index.");
+        next += n;
+        left -= n;
     }
     std::string text(size_t n) {
         require(n <= left, "Truncated game path.");
@@ -189,7 +194,7 @@ Source embedded(const fs::path& path,std::vector<ZipEntry>* files=nullptr) {
         require(c.read(4)==0x04034b50,error);
         c.read(2);
         require(c.read(2)==flags && c.read(2)==method,error);
-        c.read(16);
+        c.skip(16);
         require(c.read(2)==names && part(local+30,static_cast<size_t>(names))==nameBytes,error);
         const auto first=local+30+names+c.read(2);
         require(first+stored<=start,error);

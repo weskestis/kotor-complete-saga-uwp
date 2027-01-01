@@ -4,8 +4,26 @@ Texture2DArray<float4> colorTexture : register(t0);
 Texture2DArray<float4> bakedTexture : register(t1);
 TextureCube<float4> environment : register(t2);
 Texture2DArray<float4> normalTexture : register(t3);
+Texture2D<float> shadowMap : register(t4);
 SamplerState repeatSampler : register(s0);
 SamplerState clampSampler : register(s1);
+SamplerComparisonState shadowSampler : register(s2);
+
+float characterShadow(float3 world)
+{
+    float3 projected = shadowClip(world);
+    float edge = max(abs(projected.x),abs(projected.y));
+    if (edge > 1 || projected.z < 0 || projected.z > 1) return 1;
+    float2 uv = projected.xy * float2(.5,-.5) + .5;
+    float depth = projected.z - .001;
+    // Four bilinear comparisons for a small penumbra across the floor.
+    float2 d = float2(.0007,.0007);
+    float lit = shadowMap.SampleCmpLevelZero(shadowSampler,uv-d,depth);
+    lit += shadowMap.SampleCmpLevelZero(shadowSampler,uv+d,depth);
+    lit += shadowMap.SampleCmpLevelZero(shadowSampler,uv+float2(d.x,-d.y),depth);
+    lit += shadowMap.SampleCmpLevelZero(shadowSampler,uv+float2(-d.x,d.y),depth);
+    return 1 - (1 - .25 * lit) * shadowSource.z * saturate((1-edge)*6);
+}
 
 float3 localLight(float3 world, float3 n, float4 source, float4 color)
 {
@@ -55,7 +73,7 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         // The original BIF lightmaps are modulated in display color space.
         light = bakedTexture.Sample(clampSampler, float3(uv.zw, 0)).rgb * 2;
     }
-    else if (rotation.z > 0)
+    else if (rotation.z > 0 && emission.w < .5)
     {
         // Movable meshes do not include baked lightmap coordinates.
         float3 viewDir = viewer * rsqrt(max(dot(viewer,viewer), .001));
@@ -64,7 +82,11 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         float3 local = localLight(world,n,lights[0],lights[1]) + localLight(world,n,lights[2],lights[3]);
         light = light * (1 - .3*saturate(max(local.r,max(local.g,local.b)))) + local;
     }
-    float3 result = base.rgb * tint.rgb * light;
+    [branch] if (shadowSource.z > 0 && rotation.z == 0 && n.z > .15)
+        light *= characterShadow(world);
+    // A zero self-illumination controller leaves the normal light response
+    // intact. This is common on status indicators and animated traffic.
+    float3 result = base.rgb * tint.rgb * max(light,emission.xyz);
     if (features.z > 0)
     {
         // On reflective surfaces alpha is the inverse reflection weight.

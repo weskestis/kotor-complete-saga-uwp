@@ -97,6 +97,7 @@ struct Transform {
 struct Attachments {
     Transform head{},right{},left{};
     bool hasRight=false,hasLeft=false;
+    bool character=false;
 };
 struct Model {
     View mdl,mdx;
@@ -108,7 +109,7 @@ struct Model {
     Attachments hooks{};
     std::string proxy{};
     bool effectsOnly=false;
-    std::uint32_t room=0;
+    std::uint32_t room=0,firstJoint=0;
 
     // Static MDL property tracks have the same descriptor layout as the
     // motion curves. Read only the default value on the rest-pose node.
@@ -135,9 +136,12 @@ struct Model {
         if(!mdl.dword(h+72) && !mdl.dword(h+76)) return;
         PointLight p;
         p.origin=pose.origin;
+        p.shadow=mdl.dword(h+80)!=0;
         properties(node,[&](unsigned type,Size at,Size width) {
             if(type==76 && width==3) p.color=mdl.vector(at);
-            if(type==88) p.radius=std::clamp(mdl.number(at),0.f,100.f);
+            // Outdoor key lights are placed hundreds of metres from the
+            // playable layout. Their authored radii can exceed 10 km.
+            if(type==88) p.radius=std::clamp(mdl.number(at),0.f,32768.f);
             if(type==140) p.brightness=std::clamp(mdl.number(at),0.f,8.f);
         });
         if(p.radius>.01f && p.brightness>0 && scene.lights.size()<4096) scene.lights.push_back(p);
@@ -196,7 +200,8 @@ struct Model {
             require(scene.emitters.size()<=512,"Excessive visual-effect nodes");
             return;
         }
-        if(!p.single && (p.rate<=0 || p.life<=0)) return;
+        // Actor effects such as swoop exhaust can start at zero rate.
+        if(!p.single && ((p.rate<=0 && object<0) || p.life<=0)) return;
         if(p.single && p.life<=0) p.life=p.fps>0 ? (p.last+1.f)/p.fps : 1.f;
         if(p.life>0 && scene.emitters.size()<2048) scene.emitters.push_back(std::move(p));
     }
@@ -269,8 +274,9 @@ struct Model {
             part.jitter=mdl.number(h+244);
             part.jitterSpeed=mdl.number(h+248);
         }
-        properties(h-80,[&](unsigned type,Size at,Size) {
+        properties(h-80,[&](unsigned type,Size at,Size width) {
             if(type==132) part.opacity=std::clamp(mdl.number(at),0.f,1.f);
+            if(type==100 && width==3) part.emission=mdl.vector(at);
         });
         part.tint=mdl.vector(h+60);
         if(squared(part.tint)<1.0e-5f) part.tint={1,1,1};
@@ -337,9 +343,9 @@ struct Model {
             if(object>=0 && (flags&0x800)) saber(at+80,pose);
             else if(!(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
         }
-        if(room) {
-            const RoomJoint joint{room,static_cast<std::uint32_t>(visited.size()-1)};
-            if(scene.roomMotions.at(room-1)->motion->animated(joint.node)) {
+        if(room || object>=0) {
+            const RoomJoint joint{room,firstJoint+static_cast<std::uint32_t>(visited.size()-1)};
+            if(!room || scene.roomMotions.at(room-1)->motion->animated(joint.node)) {
                 if(scene.sections.size()>startMesh) scene.sections.back().joint=joint;
                 if(scene.lights.size()>startLight) scene.lights.back().joint=joint;
                 if(scene.emitters.size()>startEffect) scene.emitters.back().joint=joint;
@@ -353,7 +359,8 @@ struct Model {
 };
 
 Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Transform& root,
-                 int object=-1, const std::string& replacement={},const std::string& proxy={}) {
+                 int object=-1, const std::string& replacement={},const std::string& proxy={},
+                 std::uint32_t* cursor=nullptr) {
     const View file{mdl.data(),mdl.size()};
     file.check(0,12);
     const Size length=file.dword(4), vertices=file.dword(8);
@@ -362,6 +369,7 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
     const View body{mdl.data()+12,length}; // MDL offsets exclude the file header.
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
     Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
+    model.hooks.character=body.data[80]==4;
     model.proxy=proxy;
     if(object<0 && proxy.empty() && body.dword(92)) {
         if(auto motion=load_room_motion(mdl)) {
@@ -376,7 +384,9 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
             model.room=static_cast<std::uint32_t>(out.roomMotions.size());
         }
     }
+    if(cursor) model.firstJoint=*cursor;
     model.node(body.dword(40),root,0);
+    if(cursor) *cursor+=static_cast<std::uint32_t>(model.visited.size());
     return model.hooks;
 }
 
@@ -512,18 +522,21 @@ std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,co
     const SceneCache::Key key{spec.body,spec.skin,spec.head,spec.face,spec.rightHand,spec.leftHand};
     if(auto it=cache.models.find(key);it!=cache.models.end()) return it->second;
     auto g=std::make_shared<Geometry>();
-    const auto hook=decode(*g,db.read(spec.body,2002),db.read(spec.body,3008),{},0,spec.skin);
-    if(!spec.head.empty()) decode(*g,db.read(spec.head,2002),db.read(spec.head,3008),hook.head,0,spec.face);
+    std::uint32_t cursor=0;
+    const auto add=[&](const std::string& name,const Transform& at,const std::string& skin) {
+        return decode(*g,db.read(name,2002),db.read(name,3008),at,0,skin,{},&cursor);
+    };
+    const auto hook=add(spec.body,{},spec.skin);
+    if(!spec.head.empty()) add(spec.head,hook.head,spec.face);
     // Use body and head height before attaching weapons.
     float height=0;
     for(const auto& p:g->vertices) height=std::max(height,p.z);
     const auto bodyVertices=g->vertices.size();
-    if(hook.hasRight && !spec.rightHand.empty())
-        decode(*g,db.read(spec.rightHand,2002),db.read(spec.rightHand,3008),hook.right,0);
-    if(hook.hasLeft && !spec.leftHand.empty())
-        decode(*g,db.read(spec.leftHand,2002),db.read(spec.leftHand,3008),hook.left,0);
+    if(hook.hasRight && !spec.rightHand.empty()) add(spec.rightHand,hook.right,{});
+    if(hook.hasLeft && !spec.leftHand.empty()) add(spec.leftHand,hook.left,{});
     auto motion=g->indices.empty()?std::shared_ptr<const Motion>{}:load_motion(scene.animations,db,spec);
     require(!motion || motion->influences().size()==g->vertices.size(),"Rig does not match model");
+    require(!motion || motion->count()==cursor,"Rig does not match actor nodes");
     if(motion && motion->duration("cpause1")>=0) {
         // Some droids and four-legged creatures retract extended parts
         // in their idle clip. Frame that pose instead of the modelling pose.
@@ -542,7 +555,12 @@ std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,co
         }
         if(visible>.1f && visible<=height*1.2f) height=visible;
     }
-    g->rigs.push_back({0,std::move(motion),spec.body,height});
+    const bool cockpit=spec.body.find("camera")!=std::string::npos;
+    if(cockpit) for(auto& section:g->sections) {
+        section.cockpit=true;
+        section.fog=false;
+    }
+    g->rigs.push_back({0,std::move(motion),spec.body,height,hook.character && !cockpit});
     const auto size=g->vertices.size()*(sizeof(Position)+sizeof(Surface))+
         g->indices.size()*sizeof(std::uint32_t)+g->sections.size()*sizeof(Section)+g->emitters.size()*sizeof(Emitter);
     if(cache.models.size()<2048 && cache.modelBytes+size<=64*1024*1024) {

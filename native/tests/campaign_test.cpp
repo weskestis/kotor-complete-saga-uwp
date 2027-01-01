@@ -32,6 +32,40 @@ void test_campaign_pc(const std::filesystem::path& root) {
         for(int i=0;i<28;++i)g.tick(.25f);
         require(pc.dying&&ally.dying&&!g.can_save(),"Total party defeat");
     }
+    {
+        // A moving NPC must enter a thin scripted region exactly once,
+        // even if the whole width is traversed in one simulation step.
+        auto origin=rules.choices.at(2);
+        auto hero=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+        auto scene=load_module(root,"sta_m45ad",db.get());
+        Campaign g(db,Module{},hero,origin,"Test",look.player(origin.profession,origin.gender));
+        g.begin();g.module=std::move(scene);
+        ObjectSpawn runner;runner.kind=ObjectKind::Creature;runner.hp=runner.max_hp=50;runner.pose={0,0};
+        auto id=g.add(runner);
+        ObjectSpawn goal;goal.kind=ObjectKind::Waypoint;goal.pose={4,0};
+        auto end=g.add(goal);
+        ObjectSpawn area;area.kind=ObjectKind::Trigger;area.pose={1,0};area.on_enter="sta_malak_drain";
+        area.polygon={{1,-1},{1,1},{1.05f,1},{1.05f,-1}};
+        auto trigger=g.add(area);
+        unsigned entered=0;
+        g.observer=[&](const std::string&,const ncs::Call& c){
+            if(c.self==trigger && c.name=="GetEnteringObject")++entered;
+        };
+        using V=ncs::Value;
+        ncs::Call call;call.self=id;call.name="ActionMoveToObject";
+        call.args={V::obj(end),V::integer(1),V::real(.1f)};
+        g.dispatch(call);
+        for(unsigned i=0;i<25;++i)g.tick(.05f);
+        require(entered==1&&g.get(id)->pose.x>3.85f&&g.faults.empty(),"Scripted NPC trigger crossing");
+        auto before=g.pending();
+        call.name="ActionStartConversation";
+        call.args={V::obj(id),V::string("example")};
+        g.dispatch(call);g.dispatch(call);
+        require(g.pending()==before+1,"Duplicate dialogue from simultaneous hits");
+        call.args[1]=V::string("next");
+        g.dispatch(call);
+        require(g.pending()==before+2,"Distinct queued conversation lost");
+    }
     unsigned routes=0;
     for(auto origin:rules.choices){
         for(int branch=0;branch<2;++branch) {

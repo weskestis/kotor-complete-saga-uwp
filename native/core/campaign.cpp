@@ -70,8 +70,12 @@ const Entity* Campaign::get(Id id) const {
 Id Campaign::find(const std::string& tag,int nth,int mask) const {
     if(tag.empty()||nth<0)return 0;
     auto name=key(tag);
-    for(auto& [id,e]:entities)
-        if(!e.removed && (static_cast<int>(e.kind)&mask) && key(e.tag)==name && nth--==0)return id;
+    // Stored crew are addressable by NPC slot, but do not exist in this scene.
+    // A staged copy with the same tag must receive the scene's script calls.
+    for(auto& [id,e]:entities) {
+        if(e.removed || (!e.active && e.kind==ObjectKind::Creature))continue;
+        if((static_cast<int>(e.kind)&mask) && key(e.tag)==name && nth--==0)return id;
+    }
     return 0;
 }
 bool Campaign::party_member(Id id) const {
@@ -163,9 +167,21 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     if(name.empty())throw std::invalid_argument("Missing destination module");
     run(module.on_exit,area,{leader});
     run(module.on_client_leave,module_id,{player});
+    auto destination=key(std::move(name));
     std::set<Id> keep(story.party.begin(),story.party.end());
     keep.insert(player);
-    for(auto& [slot,id]:story.available)keep.insert(id);
+    for(auto& [slot,id]:story.available){
+        keep.insert(id);
+        // Preserve a non-party cameo across a cutaway to a stunt module.
+        // The actor remains stored by slot while outside its staged area.
+        auto e=get(id);
+        if(!e||id==player)continue;
+        if(party_member(id)){e->staged_area.clear();continue;}
+        if(e->active)e->staged_area=code;
+        e->active=e->staged_area==destination;
+        if(e->active)e->staged_area.clear();
+        e->target=e->last_enemy=0;
+    }
     for(auto id:keep)if(auto e=get(id))keep.insert(e->inventory.begin(),e->inventory.end());
     auto& cache=persistent[code];
     for(auto it=entities.begin();it!=entities.end();) {
@@ -176,7 +192,7 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();
     perceived.clear();spatial_cursor.clear();next_notice=0;minigame_command={};line_of_sight={};navigate={};sound_variance.clear();attack_event={};
     talk={};loot=focus=restore_leader=0;transition={};
-    code=key(std::move(name));module=std::move(next);
+    code=std::move(destination);module=std::move(next);
     populate();
     Pose pose=module.entry;
     if(auto e=get(find(waypoint)))pose=e->pose;

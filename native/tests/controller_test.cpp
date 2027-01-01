@@ -14,6 +14,13 @@ void need(bool ok,const char* report){if(!ok)throw std::runtime_error(report);}
 }
 void test_bitmaps(){
     using namespace k1;
+    MenuRepeat repeat;
+    need(!repeat.update(2,.01f),"No repeat on new press");
+    for(int i=0;i<38;++i)need(!repeat.update(2,.01f),"Scroll delay");
+    int repeats=0;
+    for(int i=0;i<240;++i)repeats+=repeat.update(2,.01f)==2;
+    need(repeats>=27&&repeats<=31,"Scrolling rate");
+    need(!repeat.update(4,.05f)&&!repeat.update(0,.05f)&&!repeat.update(4,.05f),"Scroll release");
     Texture t;t.width=1;t.height=2;t.pixels={255,0,0,128,0,0,255,255};
     need(bitmap_pixels(t)==std::vector<std::uint8_t>({255,0,0,255,0,0,128,128}),"UI RGBA conversion");
     t.format=PixelFormat::BC1;t.pixels={0,0,255,255,3,1,0,0};
@@ -122,5 +129,19 @@ void test_controller_pc(const std::filesystem::path& root){
     pc->cooldown=0;pad.process_orders(.05f);
     need(pc->target==dummy&&pad.plan().size()==2,"Queued attack");
     press(&Buttons::b);need(pad.plan().empty(),"Cancel orders");
+    // The party screen can be opened just before a cutscene actor is
+    // replaced with a stored copy of the same companion.
+    ncs::Call roster;roster.name="ShowPartySelectionGUI";
+    roster.args={ncs::Value::string(""),ncs::Value::integer(42),ncs::Value::integer(-1)};
+    auto staged=g.add(training);
+    g.story.available[42]=staged;g.story.selectable[42]=false;
+    need(pad.handle(roster)&&pad.forced==std::vector<Id>{staged},"Opening roster slot");
+    auto stored=g.add(training);
+    g.get(staged)->removed=true;g.get(stored)->active=false;g.story.available[42]=stored;
+    pad.refresh_list();
+    need(pad.forced==std::vector<Id>{stored}&&
+         std::find(pad.list.begin(),pad.list.end(),stored)!=pad.list.end(),"Replaced roster slot");
+    press(&Buttons::menu);
+    need(g.party_member(stored)&&g.get(stored)->active&&!g.party_member(staged),"Confirm required slot");
     std::cout<<"Controller replay passed through character creation, locker, equipment, party, first door and corridor.\n";
 }

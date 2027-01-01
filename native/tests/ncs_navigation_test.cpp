@@ -101,6 +101,17 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(call("GetIsNeutral",{subject,observer}).i==1,"Neutral faction");
     call("AdjustReputation",{subject,observer,V::integer(-50)});
     check(call("GetIsEnemy",{subject,observer}).i==1,"Changed reputation");
+    game.leader=companion;
+    check(call("GetIsPC",{subject}).i,"Controlled companion");
+    game.leader=pc.id;
+    call("ChangeToStandardFaction",{subject,V::integer(1)});
+    ncs::Call cease;
+    cease.name="SurrenderRetainBuffs";cease.self=companion;
+    game.dispatch(cease);
+    check(game.reputation(&pc,&npc)==50&&game.reputation(&npc,&pc)==50&&pc.reputation.empty(),
+          "Truce changed an unrelated faction");
+    call("ChangeToStandardFaction",{subject,V::integer(1)});
+    check(game.reputation(&pc,&npc)==0&&game.reputation(&npc,&pc)==0,"Resumed combat after surrender");
     game.line_of_sight=[](const Pose&,const Pose&){return false;};
     check(!call("GetObjectSeen",{subject,observer}).i&&call("GetObjectHeard",{subject,observer}).i,
           "Sight and hearing should differ behind a wall");
@@ -220,4 +231,31 @@ void test_navigation_pc(const std::filesystem::path& root){
     visit.begin();
     for(int i=0;i<20&&!visit.talk.cursor.active;++i)visit.tick(.05f);
     check(visit.talk.cursor.active&&visit.talk.data.resref=="tar02_preraid","Apartment arrival scene");
+    // A race announcer has both a personal dialogue and a post-race
+    // sequence owned by the stage. The latter takes priority on the stage.
+    Campaign race(db,load_module(root,"tar_m03af",db.get()),hero,origin,"Test",130);
+    auto announcer=race.find("RaceAnnoun031"),stage=race.find("converse");
+    check(announcer&&stage,"Announcement objects");
+    ncs::Call speech;
+    speech.name="ActionStartConversation";
+    speech.id=static_cast<std::uint16_t>(race.actions.find(speech.name));
+    speech.self=announcer;speech.args={V::obj(stage),V::string("")};
+    race.dispatch(speech);race.begin();
+    check(race.talk.owner==stage&&race.talk.data.resref=="tar03_brejik031","Staged announcement dialogue");
+    ObjectSpawn friend_actor;friend_actor.kind=ObjectKind::Creature;
+    auto ally_id=race.add(friend_actor);
+    race.story.available[6]=ally_id;race.story.party.push_back(ally_id);
+    ncs::Call dismiss;
+    dismiss.name="RemovePartyMember";dismiss.self=ally_id;dismiss.result=ncs::Kind::Int;
+    dismiss.args={V::integer(6)};
+    check(race.dispatch(dismiss).i&&race.get(ally_id)->active&&!race.party_member(ally_id),
+          "Scripted departure lost the on-stage actor");
+    race.talk.cursor.active=false;
+    race.story.party.push_back(ally_id);
+    dismiss.self=Campaign::area;
+    check(race.dispatch(dismiss).i&&!race.get(ally_id)->active&&!race.party_member(ally_id)&&
+          race.story.available.at(6)==ally_id,"Dismissal preserves available companion off stage");
+    dismiss.name="AddAvailableNPCByTemplate";
+    dismiss.args.push_back(V::string("p_mission"));
+    check(!race.dispatch(dismiss).i&&race.story.available.at(6)==ally_id,"Duplicate companion registration");
 }

@@ -56,7 +56,7 @@ Bytes read_file(const fs::path& path) {
     Bytes data(static_cast<std::size_t>(size));
     in.seekg(0);
     check(bool(in.read(reinterpret_cast<char*>(data.data()),size)),"Cannot read save");
-    check(std::memcmp(data.data(),magic,8)==0 && word(data,8)==native_save_version,
+    check(std::memcmp(data.data(),magic,8)==0 && word(data,8)>=1 && word(data,8)<=native_save_version,
           "Incompatible native save");
     check(word(data,12)==data.size()-header && word(data,16)==checksum(data),"Damaged native save");
     return data;
@@ -275,6 +275,11 @@ template<bool reading> class Codec {
                     v.anim_time,v.animation_start,v.animation_rate,v.animation_loop,
                     v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
                     v.last_damage,v.last_damage_type,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
+            // Earlier saves lack both the scene location and surrender state.
+            if(word(data,8)>=2) {
+                block(v.staged_area,16);
+                field(v.surrendered);
+            }
             check(v.classes.size()<=8 && v.resref.size()<=16 && v.inventory.size()<=65536 &&
                   (v.equipped & (v.equipped-1u))==0,"Invalid saved entity");
         } else if constexpr(std::is_same_v<T,Progression>) {

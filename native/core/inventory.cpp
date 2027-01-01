@@ -578,6 +578,29 @@ void Campaign::remove(Id id) {
     if(id<=module_id)return;
     auto* e=get(id);
     if(!e)return;
+    // A scene can spawn a crew member and destroy that world object before
+    // opening party selection. Only RemoveAvailableNPC retires the roster
+    // entry. Preserve the trained character and move their equipment to a
+    // fresh id so references to the old scene actor become invalid.
+    if(e->kind==ObjectKind::Creature && std::any_of(story.available.begin(),story.available.end(),
+       [id](const auto& entry){return entry.second==id;})) {
+        if(entities.size()>=65536 || !next_id)throw std::runtime_error("Area object limit");
+        stash(*this,id);
+        const auto replacement=next_id++;
+        auto& saved=entities.emplace(replacement,*e).first->second;
+        saved.id=replacement;
+        saved.active=false;
+        saved.staged_area.clear();
+        // A scripted walk often disables commands until the scene actor
+        // is destroyed. That restriction belongs to the old action queue.
+        saved.commandable=true;
+        saved.target=saved.last_enemy=saved.last_user=saved.last_damager=0;
+        saved.animation=-1;saved.anim_time=0;saved.cooldown=0;
+        saved.stealth=false;
+        for(auto item:saved.inventory)if(auto obj=get(item))obj->owner=replacement;
+        e->inventory.clear();
+        for(auto& entry:story.available)if(entry.second==id)entry.second=replacement;
+    }
     const Id owner=e->owner;
     auto parent=get(owner);
     const bool worn=parent && e->equipped;
@@ -592,9 +615,6 @@ void Campaign::remove(Id id) {
     if(leader==id)leader=player;
     auto& party=story.party;
     party.erase(std::remove(party.begin(),party.end(),id),party.end());
-    for(auto it=story.available.begin();it!=story.available.end();) {
-        if(it->second==id)it=story.available.erase(it);else ++it;
-    }
     auto remaining=std::move(e->inventory);
     for(auto child:remaining)if(auto* held=get(child)) {
         if(held->plot || held->item.plot)transfer(child,player);

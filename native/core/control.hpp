@@ -14,6 +14,14 @@ struct Buttons {
     bool held=false,map=false,powers=false;
     float forward=0,side=0,yaw=0,pitch=0;
 };
+// Directional repeat belongs to focus navigation only. Confirm, cancel,
+// inventory use and ordinary world shortcuts always need a new press.
+class MenuRepeat {
+    unsigned prior=0;
+    float delay=0,held=0;
+public:
+    unsigned update(unsigned direction,float dt);
+};
 struct Camera {
     Position eye{};
     float yaw=0, pitch=-.17f;
@@ -75,6 +83,8 @@ private:
     Session& s;
     float step_time=0; unsigned footstep=0;
     std::vector<Id> targets;
+    std::vector<int> required_slots;
+    std::map<Id,int> last_roster;
     Id pinned=0,tracked=0;
     void select(int direction);
     void move(const Buttons& input,float dt);

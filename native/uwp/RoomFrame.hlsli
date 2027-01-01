@@ -9,6 +9,8 @@ cbuffer Frame : register(b0)
     float4 atmosphere; // Ambient tint, reciprocal fog interval
     float4 filterTint; // RGB, saturation (negative disables)
     float4 display;    // Scan noise enable, time
+    float4 shadowArea; // Projected center, elevation and inverse half-width
+    float4 shadowSource; // XY/Z light slope, opacity, depth pass
 };
 
 cbuffer Material : register(b1)
@@ -22,4 +24,12 @@ cbuffer Material : register(b1)
     float4 lights[4];   // Two pairs of position/radius and color/strength
     float4 bump;        // Water opacity, normal slice, normal scale, normal texture present
     float4 offsetUV;
+    float4 emission;  // MDL self-illumination, cockpit flag
 };
+
+float3 shadowClip(float3 world)
+{
+    float2 plane = world.xy - world.z * shadowSource.xy;
+    return float3((plane - shadowArea.xy) * shadowArea.w,
+                  .5 - (world.z - shadowArea.z) * (1.0 / 32));
+}

@@ -127,7 +127,9 @@ void UpgradeScreen::refresh(Campaign& g) {
         text+="  "+parts_[i].name;
         if(!parts_[i].kind)++filled;
     }
-    if(mask_!=e->item.upgrades || color_!=initial_color_)add(label(42021),Action::Assemble);
+    // A scripted workbench can supply an already colored starter blade.
+    // Finishing the assembly must not require owning an optional crystal.
+    if(fixed_ || mask_!=e->item.upgrades || color_!=initial_color_)add(label(42021),Action::Assemble);
     const auto allowed=supports(*e);
     for(std::size_t i=0;i<parts_.size();++i) {
         const auto& part=parts_[i];

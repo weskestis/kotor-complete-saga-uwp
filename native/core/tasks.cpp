@@ -58,6 +58,17 @@ void Campaign::schedule(const ncs::Call& c) {
     auto& jobs=queues[c.self];
     // A deliberate action replaces any idle wandering.
     std::erase_if(jobs,[](const Task& t){return t.type=="ActionRandomWalk";});
+    // Multiple hits in one combat round can cause a script to post the
+    // same cutscene twice. The second copy can outlive its dialogue owner
+    // and wait forever for a resume command. Preserve later or distinct calls.
+    if(c.name=="ActionStartConversation"&&!jobs.empty()){
+        const auto& last=jobs.back();
+        if(!last.started&&last.at==now&&last.type==c.name&&
+           std::equal(c.args.begin(),c.args.end(),last.args.begin(),last.args.end(),
+             [](const ncs::Value& a,const ncs::Value& b){
+                 return a.kind==b.kind&&a.object==b.object&&a.i==b.i&&a.f==b.f&&a.s==b.s;
+             }))return;
+    }
     if(jobs.size()>=256)throw std::runtime_error("Object action queue full");
     jobs.push_back({c.self,now,std::string(c.name),c.args,c.action,context});
 }
@@ -220,10 +231,11 @@ bool Campaign::task_step(Task& task,float dt) {
         if(!other)return true;
         if(other!=actor)face(actor->pose,other->pose);
         auto owner=(party_member(actor->id)&&!party_member(other->id))?other:actor;
-        // Trigger scripts frequently point at an invisible placeable that
-        // owns the dialogue. The trigger itself has no conversation.
+        // A placeable can own a staged dialogue even when the initiating
+        // NPC has its own dialogue for ordinary player interactions.
         if(actor->kind==ObjectKind::Trigger||actor->kind==ObjectKind::Encounter||
-           (a.at(1).s.empty()&&owner->conversation.empty()&&!other->conversation.empty()))owner=other;
+           (a.at(1).s.empty()&&!other->conversation.empty()&&other->conversation!="****"&&
+            (other->kind==ObjectKind::Placeable||owner->conversation.empty())))owner=other;
         start_talk(owner->id,a.at(1).s);
         return true;
     }
@@ -334,6 +346,10 @@ void Campaign::tick_tasks(float dt) {
     for(auto id:owners){
         // Bound the turn by the work already posted. Patrols and recurring
         // effects enqueue their next iteration from inside ActionDoCommand.
+        const auto actor=get(id);
+        const bool scripted=actor&&actor->kind==ObjectKind::Creature&&actor->active&&
+                            !actor->dying&&!party_member(id);
+        const Pose start=scripted?actor->pose:Pose{};
         const auto count=std::min<std::size_t>(queues[id].size(),32);
         for(std::size_t i=0;i<count;++i){
             if(queues[id].empty())break;
@@ -344,6 +360,25 @@ void Campaign::tick_tasks(float dt) {
                 }
             }catch(const std::exception& e){report(task.type+" "+e.what());}
             if(!movies.empty()||!transition.module.empty())return;
+        }
+        // NPCs can run into scripted trigger volumes. Dispatch after their
+        // queued move is returned so a trigger can cancel or replace it.
+        if(!scripted||!get(id)||actor->dying||!actor->active||party_member(id))continue;
+        const auto end=actor->pose;
+        const auto step=dist(start,end);
+        if(step<.0001f)continue;
+        const auto limit_id=next_id;
+        for(auto& [tid,region]:entities){
+            if(tid>=limit_id||!actor->active||actor->removed||actor->dying||
+               !movies.empty()||!transition.module.empty())break;
+            if(region.kind!=ObjectKind::Trigger||region.removed||!region.active||region.trap||
+               !region.linked_module.empty()||(region.on_enter.empty()&&region.on_exit.empty()))continue;
+            const bool before=overlaps(region,start),after=overlaps(region,end);
+            if(before!=after)run(after?region.on_enter:region.on_exit,tid,{id});
+            else if(!before&&step<2.f&&crossed(region,start,end)){
+                run(region.on_enter,tid,{id});
+                if(!region.removed&&region.active)run(region.on_exit,tid,{id});
+            }
         }
     }
 }

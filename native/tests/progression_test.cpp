@@ -1,5 +1,6 @@
 #include "campaign.hpp"
 #include "progression.hpp"
+#include "upgrade.hpp"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -190,7 +191,9 @@ void test_progression_pc(const std::filesystem::path& root) {
     auto& student=training.entities.at(Campaign::player);
     menu.apply(student);
     training.story.numbers["dan_path_state"]=1;
+    UpgradeScreen bench;
     training.interface_command=[&](const ncs::Call& call) {
+        if(call.name=="ShowUpgradeScreen")return bench.begin(training,call);
         return call.name=="ShowLevelUpGUI"?screen.begin(training,call):true;
     };
     training.begin();
@@ -201,4 +204,60 @@ void test_progression_pc(const std::filesystem::path& root) {
     check(automatic!=screen.options.end() &&
           screen.choose(training,static_cast<std::size_t>(automatic-screen.options.begin())));
     check(student.level()==2 && student.classes.back().powers.size()==2 && screen.committed);
+    training.run("k_pdan_saber12",student.id);
+    const auto crystal=training.owned(student.id,"dan13_plotcrys");
+    check(crystal!=0);
+    training.run("k_pdan_saber16",student.id);
+    for(int i=0;i<20 && !bench.active();++i)training.tick(.1f);
+    const auto saber=bench.item();
+    check(bench.active() && !training.get(crystal) && training.get(saber) &&
+          training.get(saber)->resref=="g_w_lghtsbr01" && bench.choose(training,0));
+    for(int i=0;i<10;++i)training.tick(.1f);
+    check(!bench.active() && training.get(saber)->equipped==16 && training.faults.empty());
+
+    if(!std::filesystem::exists(root/"modules"/"STUNT_00.rim") &&
+       !std::filesystem::exists(root/"modules"/"stunt_00.rim"))return;
+    // During the first vision, Carth and Bastila are staged in the enclave
+    // without being party members. The same actors must come back from the
+    // cutaway. Each then leaves the scene during a party-selection script.
+    Campaign enclave(db,load_module(root,"danm13",db.get()),menu.hero,rules.choices[menu.choice],
+                     menu.name,menu.appearance());
+    enclave.code="danm13";
+    enclave.story.numbers["k_kotor_master"]=10;
+    enclave.story.numbers["k_current_planet"]=15;
+    auto register_member=[&](int slot,const char* ref){
+        auto src=enclave.module.spawn(ObjectKind::Creature,ref,db.get());
+        src.active=false;
+        auto id=enclave.add(std::move(src));
+        enclave.story.available[slot]=id;
+        return id;
+    };
+    auto bastila=register_member(0,"p_bastilla"),carth=register_member(2,"p_carth");
+    std::vector<int> required;
+    enclave.interface_command=[&](const ncs::Call& call) {
+        if(call.name=="ShowPartySelectionGUI")required.push_back(call.args.at(1).i);
+        return call.name!="GetLoadFromSaveGame";
+    };
+    enclave.begin();
+    check(enclave.find("Carth")==carth && enclave.find("Bastila")==bastila);
+    enclave.run("k_pdan_carthmv",carth);
+    enclave.run("k_pdan_bastmv",bastila);
+    check(!enclave.get(carth)->commandable && !enclave.get(bastila)->commandable);
+    enclave.story.numbers["dan_jedi_plot"]=1;
+    enclave.enter_module(load_module(root,"stunt_00",db.get()),"STUNT_00","");
+    check(!enclave.find("Carth") && !enclave.find("Bastila") &&
+          enclave.get(carth)->staged_area=="danm13" && enclave.get(bastila)->staged_area=="danm13");
+    enclave.enter_module(load_module(root,"danm13",db.get()),"danm13","");
+    check(enclave.find("Carth")==carth && enclave.find("Bastila")==bastila);
+    enclave.run("k_pdan_addcarth",carth);
+    enclave.run("k_pdan_addbast",enclave.find("dan13_vandar"));
+    check(required==std::vector<int>({-1,0}) && !enclave.get(carth) && !enclave.get(bastila));
+    for(auto slot:{0,2}) {
+        auto restored=enclave.get(enclave.story.available.at(slot));
+        check(restored && !restored->active && restored->slot==slot && restored->commandable);
+    }
+    enclave.run("k_pdan_vandar02",enclave.find("dan13_vandar"));
+    enclave.run("k_pdan_vandar03",enclave.find("dan13_vandar"));
+    check(enclave.story.flags.at("dan_juhani_joined") && enclave.story.numbers.at("k_kotor_master")==15 &&
+          enclave.get(enclave.story.available.at(5))->resref=="p_juhani" && enclave.faults.empty());
 }

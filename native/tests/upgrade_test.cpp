@@ -38,6 +38,7 @@ void test_upgrade_pc(const std::filesystem::path& root) {
     for(int n=0;n<20 && !bench.active();++n)g.tick(.1f);
     auto id=g.owned(pc->id,"g_w_lghtsbr01");
     check(bench.active() && id && bench.item()==id && g.faults.empty());
+    check(find(db->text(42021))!=bench.options.end());
     g.equip(pc->id,id,16);
     auto before=g.gear.stats(g,*pc);
     check(before.main.base_item==8);

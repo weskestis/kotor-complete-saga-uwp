@@ -69,6 +69,10 @@ int Campaign::reputation(const Entity* source,const Entity* target) const {
     if(source==target)return 100;
     int src=source->faction,dst=target->faction;
     if(auto it=target->reputation.find(src);it!=target->reputation.end())return it->second;
+    // A truce is local to the surrendering creature. Recording the reverse
+    // override on an enemy would also pacify every other NPC in this faction.
+    if(source->surrendered)if(auto it=source->reputation.find(dst);
+        it!=source->reputation.end()&&it->second==50)return 50;
     if(source->target==target->id||target->target==source->id)return 0;
     if(src==0 && dst==0)return 100;
     // The PC matrix uses target rows, faction columns, and a shared player row.
@@ -154,11 +158,12 @@ void Campaign::surrender(Id id,bool retain_buffs) {
     if(!who||id==player||who->kind!=ObjectKind::Creature)return;
     for(auto& [actor,e]:entities) {
         if(e.removed||!e.active||e.kind!=ObjectKind::Creature||gap(who->pose,e.pose)>10)continue;
-        if(relation(reputation(&e,who))==1)who->reputation[e.faction]=50;
-        if(relation(reputation(who,&e))==1)e.reputation[who->faction]=50;
+        if(relation(reputation(&e,who))==1||relation(reputation(who,&e))==1)
+            who->reputation[e.faction]=50;
         e.target=0;
         queues[actor].clear();
     }
+    who->surrendered=true;
     if(!retain_buffs)magic.clear(id);
 }
 ncs::Value Campaign::dispatch(const ncs::Call& c) {
@@ -391,7 +396,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         for(auto member:story.party)if(member!=leader&&!--index)return V::obj(member);
         return V::obj(0);
     }
-    if(n=="GetIsPC")return answer(obj(0)==player);
+    if(n=="GetIsPC")return answer(obj(0)==player||obj(0)==leader);
     if(n=="IsObjectPartyMember")return answer(party_member(obj(0)));
     if(n=="IsNPCPartyMember")return answer(party_member(story.available[num(0)]));
     if(n=="IsAvailableCreature")return answer(get(story.available[num(0)])!=nullptr);
@@ -405,6 +410,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return answer(who(1)!=nullptr);
     }
     if(n=="AddAvailableNPCByTemplate") {
+        if(auto it=story.available.find(num(0));it!=story.available.end()&&get(it->second))return answer(0);
         if(!module.has(str(1),2027,db.get()))return answer(0);
         auto actor=module.spawn(ObjectKind::Creature,str(1),db.get());
         actor.active=false;
@@ -417,6 +423,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         auto it=story.available.find(num(0));
         auto e=it==story.available.end()?nullptr:get(it->second);
         if(!e||!locations.count(obj(1)))return V::obj(0);
+        e->staged_area.clear();
         e->active=true;e->pose=locations.at(obj(1));e->slot=num(0);++model_revision;
         if(!e->spawned){e->spawned=true;run(e->on_spawn,e->id);}
         return V::obj(e->id);
@@ -432,10 +439,12 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         auto& ids=story.party;
         if(n=="RemoveFromParty"){
             stash(*this,e->id);
+            e->staged_area.clear();
             ids.erase(std::remove(ids.begin(),ids.end(),e->id),ids.end());
             if(leader==e->id)leader=player;
         }else if(!party_member(e->id)&&party_member(obj(1))&&ids.size()<3){
             growth.recruit(*this,*e);
+            e->staged_area.clear();
             ids.push_back(e->id);
             e->active=true;e->faction=0;
         }
@@ -452,6 +461,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             story.party.push_back(id);
         }
         if(!e->active)e->pose=entities.at(leader).pose;
+        e->staged_area.clear();
         e->active=true;e->faction=0;e->slot=slot;
         story.available[slot]=id;++model_revision;
         return answer(1);
@@ -459,10 +469,23 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="RemovePartyMember"||n=="RemoveAvailableNPC"){
         auto it=story.available.find(num(0));
         if(it==story.available.end()||it->second==player)return answer(0);
+        if(n=="RemovePartyMember"&&!party_member(it->second))return answer(0);
         Id id=it->second;if(leader==id)leader=player;
+        if(auto e=get(id))e->staged_area.clear();
         stash(*this,id);
         auto& ids=story.party;ids.erase(std::remove(ids.begin(),ids.end(),id),ids.end());
         if(n=="RemoveAvailableNPC")story.available.erase(it);
+        else if(auto e=get(id)){
+            // A companion can leave the party midway through its scripted
+            // performance. Keep the on-stage actor and all queued commands
+            // available to the dialogue. Area setup dismisses crew off stage.
+            if(!talk.cursor.active&&id!=c.self&&(c.self==area||c.self==module_id)){
+                e->active=false;
+                e->target=0;
+                queues.erase(id);
+                ++model_revision;
+            }
+        }
         return answer(1);
     }
     if(n=="SwitchPlayerCharacter"||n=="SetPartyLeader"){
@@ -760,6 +783,8 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="ChangeToStandardFaction"||n=="ChangeFactionByFaction"||n=="SurrenderByFaction") {
         auto change=[&](Entity& e) {
+            e.reputation.clear();
+            e.surrendered=false;
             e.faction=num(1);
             if(n=="SurrenderByFaction"){queues[e.id].clear();e.target=0;}
             if(auto t=get(e.target)){

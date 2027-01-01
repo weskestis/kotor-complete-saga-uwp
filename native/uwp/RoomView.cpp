@@ -54,8 +54,9 @@ struct Frame {
     XMFLOAT4 eye, forward, right, up;
     XMFLOAT4 fogData{0,0,0,0},atmosphere{1,1,1,0};
     XMFLOAT4 filterTint{1,1,1,-1},display{0,0,0,0};
+    XMFLOAT4 shadowArea{0,0,0,0},shadowSource{0,0,0,0};
 };
-static_assert(sizeof(Frame) == 192);
+static_assert(sizeof(Frame) == 224);
 static_assert(sizeof(Position) == 3 * sizeof(float));
 static_assert(sizeof(Surface) == 7 * sizeof(float));
 static_assert(sizeof(Influence)==24 && offsetof(Influence,weights)==8);
@@ -66,8 +67,14 @@ struct Material {
     XMFLOAT4 surfaceMode{1,0,0,0};
     materials::Illumination lights{};
     XMFLOAT4 bump{-1,0,1,0},offsetUV{0,0,0,0};
+    XMFLOAT4 emission{0,0,0,0};
 };
-static_assert(sizeof(Material)==192 && sizeof(materials::Vertex)==64);
+static_assert(sizeof(Material)==208 && sizeof(materials::Vertex)==64);
+void placeActor(Material& data,const Instance& pose) {
+    data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
+    data.rotation.x=std::cos(pose.yaw);
+    data.tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
+}
 struct Draw {
     UINT start=0, count=0, frames=1, fps=0;
     int object=-1;
@@ -222,6 +229,9 @@ struct RoomView::Impl {
     ComPtr<ID3D11RenderTargetView> surface;
     ComPtr<ID3D11ShaderResourceView> surfaceInput;
     ComPtr<ID3D11DepthStencilView> depth;
+    ComPtr<ID3D11DepthStencilView> shadowDepth;
+    ComPtr<ID3D11ShaderResourceView> shadowInput;
+    ComPtr<ID3D11SamplerState> shadowSampler;
     UINT count = 0, width = 0, height = 0;
     std::weak_ptr<SceneCache> identity;
     UINT roomVertices=0,roomIndices=0,vertexCapacity=0,indexCapacity=0;
@@ -319,15 +329,75 @@ struct RoomView::Impl {
         if(joint.node>=room.source->motion->count()) throw std::runtime_error("Invalid room joint");
         return room.offset+joint.node;
     }
-    MotionState::Modifier modifier(RoomJoint joint) const {
-        const auto& mods=rooms.at(joint.room-1).cursor.state.modifiers;
+    MotionState::Modifier modifier(RoomJoint joint,int actor=-1) const {
+        if(!joint.room && (actor<0 || static_cast<UINT>(actor)>=playback.size())) return {};
+        const auto& mods=joint.room ? rooms.at(joint.room-1).cursor.state.modifiers :
+                                      playback[static_cast<UINT>(actor)].modifiers;
         return joint.node<mods.size() ? mods[joint.node] : MotionState::Modifier{};
     }
+    void shadowResources() {
+        D3D11_TEXTURE2D_DESC texture{};
+        texture.Width=texture.Height=materials::ShadowArea::resolution;
+        texture.MipLevels=texture.ArraySize=texture.SampleDesc.Count=1;
+        texture.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        texture.Format=DXGI_FORMAT_R32_TYPELESS;
+        ComPtr<ID3D11Texture2D> map;
+        check(device->CreateTexture2D(&texture,nullptr,map.GetAddressOf()),"Cannot allocate actor shadows");
+        D3D11_DEPTH_STENCIL_VIEW_DESC dsv{};
+        dsv.Format=DXGI_FORMAT_D32_FLOAT;
+        dsv.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        check(device->CreateDepthStencilView(map.Get(),&dsv,shadowDepth.GetAddressOf()),"Cannot bind shadow depth");
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        srv.Format=DXGI_FORMAT_R32_FLOAT;
+        srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+        srv.Texture2D.MipLevels=1;
+        check(device->CreateShaderResourceView(map.Get(),&srv,shadowInput.GetAddressOf()),"Cannot sample actor shadows");
+        D3D11_SAMPLER_DESC s{};
+        s.Filter=D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+        s.ComparisonFunc=D3D11_COMPARISON_LESS_EQUAL;
+        s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+        s.MaxAnisotropy=1;
+        check(device->CreateSamplerState(&s,shadowSampler.GetAddressOf()),"Cannot create shadow sampler");
+    }
+    void shadows(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,
+                 Frame view,const std::vector<Instance>& objects) {
+        const auto area=materials::shadow_area(areaLights,{view.eye.x,view.eye.y,view.eye.z},
+                                              {view.forward.x,view.forward.y,view.forward.z});
+        view.shadowArea={area.center.x,area.center.y,area.center.z,1.f/area.extent};
+        view.shadowSource={area.slope.x,area.slope.y,.62f*environment.shadowOpacity,1};
+        ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
+        constexpr float side=static_cast<float>(materials::ShadowArea::resolution);
+        const D3D11_VIEWPORT square={0,0,side,side,0,1};
+        ctx->RSSetViewports(1,&square);
+        ctx->OMSetRenderTargets(0,nullptr,shadowDepth.Get());
+        ctx->ClearDepthStencilView(shadowDepth.Get(),D3D11_CLEAR_DEPTH,1,0);
+        ctx->PSSetShader(nullptr,nullptr,0);
+        for(const auto& draw:batches) {
+            if(draw.object<0 || draw.decal || draw.blend==Blend::Add) continue;
+            const auto id=static_cast<UINT>(draw.object);
+            const auto& pose=objects[id];
+            if(!pose.visible || !rigs[id].castsShadow || (!pose.stunt && !area.contains(pose.origin,rigs[id].height)))
+                continue;
+            const auto mod=modifier(draw.joint,draw.object);
+            if((mod.opacity>=0 ? mod.opacity : draw.data.surfaceMode.x)<.5f) continue;
+            auto data=draw.data;
+            placeActor(data,pose);
+            ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
+            ctx->DrawIndexed(draw.count,draw.start,0);
+        }
+        const D3D11_VIEWPORT viewport={0,0,float(width),float(height),0,1};
+        ctx->RSSetViewports(1,&viewport);
+        ctx->OMSetRenderTargets(1,&target,depth.Get());
+        ctx->PSSetShader(meshPS.Get(),nullptr,0);
+        ctx->PSSetShaderResources(4,1,shadowInput.GetAddressOf());
+        ctx->PSSetSamplers(2,1,shadowSampler.GetAddressOf());
+        view.shadowSource.w=0;
+        ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
+    }
     void animateRooms(float time) {
-        if(rooms.empty()) return;
         for(auto& room:rooms)
             room.cursor.sample(*room.source,time,rows.data()+room.offset);
-        for(std::size_t i=0;i<areaLights.size();++i) {
+        for(std::size_t i=0;i<restLights.size();++i) {
             const auto& rest=restLights[i];
             if(!rest.joint.room) continue;
             const auto mod=modifier(rest.joint);
@@ -338,14 +408,21 @@ struct RoomView::Impl {
         }
         for(std::size_t i=0;i<emitters.size();++i) {
             const auto& rest=restEmitters[i];
-            if(!rest.joint.room) continue;
-            const auto mod=modifier(rest.joint);
-            const auto& node=rows[row(rest.joint)];
+            UINT index=0;
+            if(rest.joint.room) index=row(rest.joint);
+            else {
+                const auto actor=static_cast<UINT>(rest.object);
+                if(actor>=rigs.size() || !rigs[actor].motion || rest.joint.node>=rigs[actor].motion->count()) continue;
+                index=offsets[actor]-1+rest.joint.node;
+            }
+            const auto mod=modifier(rest.joint,rest.object);
+            const auto& node=rows[index];
             auto& effect=emitters[i];
             effect.origin=node.point(rest.origin);
             auto rotate=[&](Position p){return materials::sub(node.point(p),node.point({}));};
             effect.x=rotate(rest.x);effect.y=rotate(rest.y);effect.z=rotate(rest.z);
             effect.rate=mod.amount>=0 ? mod.amount : rest.rate;
+            effect.velocity=mod.hasSpeed ? mod.speed : rest.velocity;
         }
     }
 
@@ -406,13 +483,14 @@ struct RoomView::Impl {
         }
     }
 
-    void render(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects) {
+    void render(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,
+                const Frame& view,const std::vector<Instance>& objects) {
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
-        animateRooms(static_cast<float>(elapsed));
         for(std::size_t i=0;i<rigs.size();++i) {
             if(!objects[i].visible || !rigs[i].motion) continue;
             rigs[i].motion->sample(objects[i],static_cast<float>(elapsed),playback[i],rows.data()+offsets[i]-1);
         }
+        animateRooms(static_cast<float>(elapsed));
         for(std::size_t i=0;i<objects.size();++i) if(objects[i].visible) {
             auto center=objects[i].origin;
             center.z+=1;
@@ -422,6 +500,7 @@ struct RoomView::Impl {
         }
         ctx->UpdateSubresource(palette.Get(),0,nullptr,rows.data(),0,0);
         ctx->VSSetShaderResources(0,1,paletteInput.GetAddressOf());
+        if(shadowDepth) shadows(ctx,target,view,objects);
         ID3D11SamplerState* samplers[]={repeat.Get(),clamp.Get()};
         ctx->PSSetSamplers(0,2,samplers);
         transparent.clear();
@@ -429,17 +508,16 @@ struct RoomView::Impl {
             auto data=draw.data;
             if(draw.object>=0) {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
-                data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
-                data.rotation.x=std::cos(pose.yaw);
-                data.tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
+                placeActor(data,pose);
                 data.lights=actorLights[static_cast<UINT>(draw.object)];
-            } else if(draw.joint.room) {
-                const auto mod=modifier(draw.joint);
+            }
+            if(draw.joint.room || draw.object>=0) {
+                const auto mod=modifier(draw.joint,draw.object);
                 if(mod.opacity>=0) data.surfaceMode.x=mod.opacity;
                 if(mod.color.x>=0) {
-                    data.tint.x*=mod.color.x;
-                    data.tint.y*=mod.color.y;
-                    data.tint.z*=mod.color.z;
+                    data.emission.x=mod.color.x;
+                    data.emission.y=mod.color.y;
+                    data.emission.z=mod.color.z;
                 }
             }
             if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
@@ -462,9 +540,11 @@ struct RoomView::Impl {
             float opacity=draw.data.surfaceMode.x;
             auto center=draw.center;
             auto radius=draw.radius;
-            if(draw.joint.room) {
-                const auto mod=modifier(draw.joint);
+            if(draw.joint.room || draw.object>=0) {
+                const auto mod=modifier(draw.joint,draw.object);
                 if(mod.opacity>=0) opacity=mod.opacity;
+            }
+            if(draw.joint.room) {
                 const auto& node=rows[row(draw.joint)];
                 center=node.point(center);
                 const auto& m=node.m[0];
@@ -507,8 +587,8 @@ struct RoomView::Impl {
             submit(draw);
         }
         effects(ctx,view,objects,static_cast<float>(elapsed));
-        ID3D11ShaderResourceView* nulls[4]{};
-        ctx->PSSetShaderResources(0,4,nulls);
+        ID3D11ShaderResourceView* nulls[5]{};
+        ctx->PSSetShaderResources(0,5,nulls);
         ctx->VSSetShaderResources(0,1,nulls);
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffffu);
         ctx->OMSetDepthStencilState(nullptr,0);
@@ -604,13 +684,19 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     }
     next->instances=mesh.instances;
     next->environment=mesh.environment;
+    if(mesh.environment.shadowOpacity>0 && std::any_of(mesh.rigs.begin(),mesh.rigs.end(),
+        [](const Geometry::Rig& rig){return rig.castsShadow;})) {
+        if(previous && previous->shadowDepth) {
+            next->shadowDepth=previous->shadowDepth;
+            next->shadowInput=previous->shadowInput;
+            next->shadowSampler=previous->shadowSampler;
+        } else next->shadowResources();
+    }
     next->areaLights=mesh.lights;
     next->actorLights.resize(mesh.instances.size());
     next->emitters=mesh.emitters;
-    if(!next->rooms.empty()) {
-        next->restLights=mesh.lights;
-        next->restEmitters=mesh.emitters;
-    }
+    if(!next->rooms.empty()) next->restLights=mesh.lights;
+    next->restEmitters=mesh.emitters;
     if(!mesh.textures.empty() || !mesh.instances.empty() || !mesh.roomMotions.empty()) {
         for(const auto& pair:mesh.textures) {
             if(previous) {
@@ -630,13 +716,14 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             Draw draw;
             draw.start=part.start; draw.count=part.count;
             draw.object=part.object;
+            draw.joint=part.joint;
             draw.scrollU=part.scrollU;draw.scrollV=part.scrollV;
             draw.jitter=part.jitter;draw.jitterSpeed=part.jitterSpeed;
             draw.data.surfaceMode.z=part.fog ? 1.f : 0.f;
+            draw.data.emission={part.emission.x,part.emission.y,part.emission.z,part.cockpit ? 1.f : 0.f};
             draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
             if(draw.object>=0) draw.data.rotation.w=static_cast<float>(next->offsets[static_cast<UINT>(draw.object)]);
             else if(part.joint.room) {
-                draw.joint=part.joint;
                 draw.data.rotation.w=static_cast<float>(next->row(part.joint)+1);
             }
             auto& modes=draw.data.features;
@@ -742,7 +829,7 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     ctx->VSSetShader(r.meshVS.Get(), nullptr, 0);
     ctx->PSSetShader(r.meshPS.Get(), nullptr, 0);
     if(!r.batches.empty()) {
-        r.render(ctx,data,objects ? *objects : r.instances);
+        r.render(ctx,destination,data,objects ? *objects : r.instances);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         if(!filter) return;
     } else {

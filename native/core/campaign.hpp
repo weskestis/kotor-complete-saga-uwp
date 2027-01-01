@@ -19,7 +19,7 @@ namespace k1 {
 using Id=ncs::Object;
 struct Entity : ObjectSpawn {
     Id id=0, owner=0, target=0, last_user=0, last_enemy=0, killed_by=0;
-    std::string name;
+    std::string name,staged_area;
     bool encounter=false, destroyable=true, raiseable=true, selectable_dead=false;
     Id encounter_id=0;
     int encounter_count=0;
@@ -38,6 +38,7 @@ struct Entity : ObjectSpawn {
     std::vector<Id> inventory;
     std::map<int,int> flags,numbers;
     std::map<int,int> reputation;
+    bool surrendered=false;
     int last_damage=0, last_damage_type=7, last_attack_action=0, last_attack_result=0;
     Id last_damager=0;
     bool non_equippable=false;

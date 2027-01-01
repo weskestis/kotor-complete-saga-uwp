@@ -32,6 +32,7 @@ void apply_environment(Geometry& scene,const Resources& db,const Module& module)
         archive::Gff g(archive::view(bytes),"ARE V3.2");
         profile=static_cast<std::size_t>(std::max(0,g.integer(0,"CameraStyle")));
         env.ambient=color(g.integer(0,"DynAmbientColor"));
+        env.shadowOpacity=std::clamp(g.integer(0,"ShadowOpacity"),0,255)/255.f;
         const bool night=g.integer(0,"IsNight")!=0;
         if(g.integer(0,night?"MoonFogOn":"SunFogOn")) {
             env.fog=color(g.integer(0,night?"MoonFogColor":"SunFogColor"));

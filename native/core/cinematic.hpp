@@ -6,6 +6,9 @@
 
 namespace k1 {
 class Resources;
+class Motion;
+class Movement;
+struct Position;
 struct Dialog;
 struct DialogNode;
 struct Instance;
@@ -28,9 +31,13 @@ public:
     void begin(const DialogNode& node,const Module& area);
     float duration() const noexcept { return length_; }
     bool camera(float elapsed,RoomCamera& out) const;
+    // Call when no animated or placed camera is active, with model heights
+    // in metres. A return of false leaves the fallback camera untouched.
+    bool conversation(const Movement& movement,Position speakerFeet,float speakerHeight,float speakerYaw,
+                      Position listenerFeet,float listenerHeight,RoomCamera& out) const;
     // Apply to a fresh copy of the character's normal transform each frame.
     // Keys are case-insensitive DLG tags, including PLAYER.
-    bool actor(std::string participant,float elapsed,Instance& out) const;
+    bool actor(std::string participant,float elapsed,Instance& out,const Motion* rig=nullptr) const;
     bool speak(float elapsed,Instance& speaker) const;
 
 private:
@@ -51,5 +58,9 @@ private:
     Cue shot_;
     float length_=0;
     bool placed_=false;
+    unsigned sequence_=0;
+    int angle_=2;
+    float side_=1;
+    bool computer_=false;
 };
 } // namespace k1

@@ -103,6 +103,17 @@ struct Follower {
     std::vector<P> collision;
     std::vector<Gun> guns;
     std::deque<Clip> clips;
+    template<class Duration>
+    void layers(float clock,Duration length,std::vector<Instance::Layer>& out) const {
+        out.clear();
+        for(const auto& track:clips) {
+            const auto elapsed=clock-track.start;
+            const auto seconds=length(track.name);
+            // Zero-length keys select a dial or digit and stay latched.
+            if(seconds<0 || elapsed<0 || (!track.loop && seconds>0 && elapsed>seconds)) continue;
+            out.push_back({track.name,elapsed,track.loop});
+        }
+    }
     void sample(float elapsed,P offset={}) {
         last=pos;
         Bone frame;
@@ -150,6 +161,8 @@ struct Minigame::State {
     bool pressed=false,finished=false,blur=false;
     P offset{},positive{},negative{},infinite{},target_offset{};
     Bone camera;
+    motion::Stunt cameraModel;
+    std::vector<Instance::Layer> cameraLayers;
     Id last_follower=0,last_obstacle=0,last_shooter=0;
     int last_damage=0,last_hp_change=0,last_target=0;
     std::string feedback;
@@ -294,8 +307,8 @@ void Minigame::State::load(const Gff& g,U32 root){
     auto cam=g.ref(player_row,"Camera",false);
     if(cam.empty())for(const auto& mesh:player().meshes)
         if(mesh.ref.find("camera")!=mesh.ref.npos){cam=mesh.ref;break;}
-    auto eye=motion::load_hook(db,cam,"camerahook",budget);
-    ensure(motion::sample_hook(eye,"",0,false,camera),"Missing minigame camera hook");
+    cameraModel=motion::load_hook(db,cam,"camerahook",budget);
+    ensure(motion::sample_hook(cameraModel,"",0,false,camera),"Missing minigame camera hook");
     if(!hud.race)for(auto& f:actors)if(!f.guns.empty()&&f.guns.front().speed>0){
         std::size_t count=&f==&player()?24:8;
         bolts.resize(bolts.size()+count);
@@ -425,7 +438,7 @@ V Minigame::State::command(const ncs::Call& c){
         if(n=="RemoveAnimation"){
             std::erase_if(clips,[&](const Clip& old){return old.name==name;});
         } else {
-            // Each MDL selects the most recent animation that it actually owns.
+            // Retain play order so newer clips override overlapping tracks.
             if(!num(3))std::erase_if(clips,[&](const Clip& old){return old.name==name;});
             while(clips.size()>=48)clips.pop_front();
             clips.push_back({name,clock,num(2)!=0});
@@ -530,6 +543,8 @@ void Minigame::State::turret(float dt,float x,float y,bool fire) {
 
 void Minigame::State::update_view(){
     auto& pc=player();
+    pc.layers(clock,[this](const auto& name){return motion::duration(cameraModel,name);},cameraLayers);
+    motion::sample_hook(cameraModel,cameraLayers,camera);
     P local=camera.point({});
     hud.eye=pc.pos+rotate(local,pc.yaw,pc.pitch);
     hud.aim=hud.eye+rotate(axis(camera,2)*-1,pc.yaw,pc.pitch);
@@ -652,13 +667,7 @@ void Minigame::pose(Geometry& geometry) const {
         if(model.instance>=geometry.rigs.size())continue;
         auto& motion=geometry.rigs[model.instance].motion;
         if(!motion)continue;
-        for(auto it=actor.clips.rbegin();it!=actor.clips.rend();++it){
-            auto elapsed=state->clock-it->start;
-            auto duration=motion->duration(it->name);
-            if(duration<=0||(!it->loop&&elapsed>duration))continue;
-            inst.clip=it->name;inst.clipTime=elapsed;inst.loop=it->loop;
-            break;
-        }
+        actor.layers(state->clock,[&](const auto& name){return motion->duration(name);},inst.layers);
     }
     for(auto& shot:state->bolts)if(shot.instance<geometry.instances.size()) {
         auto& inst=geometry.instances[shot.instance];

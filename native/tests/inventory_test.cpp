@@ -159,6 +159,23 @@ void test_inventory_pc(const std::filesystem::path& root){
   stash(g,mission.id);
   require(g.get(loot)->owner==pc.id && g.get(loot)->item.stack==3 &&
           g.get(generator)->owner==mission.id && g.get(generator)->equipped==1024);
+  // Dantooine's party selection scripts destroy the temporary scene
+  // actor. A later spawn must still have the trained sheet and equipment.
+  g.story.available[6]=mission.id;
+  mission.slot=6;
+  mission.xp=28000;
+  mission.commandable=false;
+  g.remove(mission.id);
+  auto reserve=g.get(g.story.available.at(6));
+  require(reserve && !reserve->active && reserve->id!=mission.id && !g.get(mission.id));
+  require(reserve->slot==6 && reserve->commandable && g.find(reserve->tag)==0);
+  auto scene=add("p_mission");
+  require(g.find(reserve->tag)==scene && g.story.available.at(6)==reserve->id);
+  require(!g.party_member(mission.id) && reserve->xp==28000 && reserve->feats==mission.feats);
+  require(g.get(generator)->owner==reserve->id && g.get(generator)->equipped==1024);
+  g.story.available.erase(6);
+  g.remove(reserve->id);
+  require(!g.get(generator));
   auto& juhani=g.entities.at(add("p_juhani"));
   g.equip(juhani.id,g.owned(juhani.id,"g_i_belt008"),0);
   require(g.gear.stats(g,juhani).can_stealth); // Force Camouflage

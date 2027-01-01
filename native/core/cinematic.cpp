@@ -6,6 +6,8 @@
 #include "archive.hpp"
 #include "dialog.hpp"
 #include "module.hpp"
+#include "movement.hpp"
+#include "materials.hpp"
 #include "resources.hpp"
 #include <algorithm>
 #include <cmath>
@@ -20,6 +22,12 @@ constexpr float radians=.01745329251994329577f;
 std::string lowered(std::string s) {
     for(char& c:s) if(c>='A' && c<='Z') c=char(c+'a'-'A');
     return s;
+}
+std::string participantKey(std::string s) {
+    // A small number of labels in the DLG stunt table insert spaces
+    // between the words of the corresponding placed object's tag.
+    s.erase(std::remove_if(s.begin(),s.end(),[](char c){return c==' ' || c=='\t';}),s.end());
+    return lowered(std::move(s));
 }
 
 // The four ordinal ranges distinguish local/world placement and whether
@@ -136,6 +144,7 @@ struct Cinematic::Lips {
 
 void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
     Cinematic next;
+    next.computer_=dialog.type==1;
     if(lips_ && lips_->root==db.root()) next.lips_=lips_;
     else next.lips_=std::make_shared<Lips>(db.root());
     std::size_t budget=128*1024*1024;
@@ -145,7 +154,7 @@ void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
         const auto name=lowered(pair.second);
         auto entry=loaded.emplace(name,Stunt{});
         if(entry.second) entry.first->second=motion::load_hook(db,name,{},budget);
-        next.models_[lowered(pair.first)]=entry.first->second;
+        next.models_[participantKey(pair.first)]=entry.first->second;
     }
     if(db.has("animations",2017)) {
         const auto table=db.table("animations");
@@ -169,6 +178,16 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
     actors_.clear();
     shot_={};
     if(node.camera_angle!=5) placed_=false;
+    if(node.camera_angle!=5) {
+        // A zero angle lets the conversation choose its own coverage.
+        // Start over the listener's shoulder and alternate shot sizes.
+        static constexpr int automatic[]={2,1,2,3,1,2,1,3};
+        angle_=node.camera_angle ? node.camera_angle : automatic[sequence_%8];
+        ++sequence_;
+        const auto actor=participantKey(node.speaker.empty()?"owner":node.speaker);
+        const auto listener=participantKey(node.listener.empty()?"player":node.listener);
+        side_=actor<listener ? 1.f : -1.f;
+    }
     auto name=cut(node.camera_animation);
     if(!name.empty() && track_) {
         const auto time=motion::duration(track_,name);
@@ -190,7 +209,7 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
         }
     }
     for(const auto& pair:node.animations) {
-        auto tag=lowered(pair.first);
+        auto tag=participantKey(pair.first);
         const int id=pair.second;
         auto clip=cut(id);
         if(clip.empty()) {
@@ -218,10 +237,61 @@ bool Cinematic::camera(float elapsed,RoomCamera& out) const {
     return true;
 }
 
-bool Cinematic::actor(std::string participant,float elapsed,Instance& out) const {
-    auto found=actors_.find(lowered(std::move(participant)));
+bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float speakerHeight,
+                             float speakerYaw,Position listenerFeet,float listenerHeight,RoomCamera& out) const {
+    using namespace materials;
+    if(placed_ || shot_.model || computer_ || angle_<1 || angle_>3) return false;
+    const auto delta=sub(listenerFeet,speakerFeet);
+    const auto separation=std::hypot(delta.x,delta.y);
+    if(separation<.3f || separation>12.f || !std::isfinite(separation) || !std::isfinite(speakerYaw)) return false;
+    const float height=std::clamp(speakerHeight,.45f,4.f);
+    const float other=std::clamp(listenerHeight,.45f,4.f);
+    const auto speaker=add(speakerFeet,{0,0,height*.87f});
+    const auto listener=add(listenerFeet,{0,0,other*.87f});
+    const Position axis{delta.x/separation,delta.y/separation,0},across{axis.y,-axis.x,0};
+    const Position facing{std::sin(speakerYaw),std::cos(speakerYaw),0};
+    const bool pair=angle_==3 && separation<5.f;
+    const bool shoulder=angle_==2 && separation>.7f && separation<3.6f;
+    const Position target=pair ? sub(mix(speaker,listener,.5f),{0,0,.2f*height}) :
+        add(speaker,add(mul(axis,shoulder?.2f:.08f),{0,0,shoulder?-.08f:0.f}));
+    Position best{};
+    float score=-1;
+    for(float side:{side_,-side_}) {
+        Position desired;
+        if(pair) {
+            const float reach=std::max(.78f*height,.84f*separation+.38f);
+            desired=add(target,add(mul(across,side*reach),{0,0,.18f*height}));
+        } else if(shoulder) {
+            desired=add(listener,add(mul(axis,.28f),mul(across,side*std::clamp(.34f*other,.39f,.84f))));
+            desired.z=.66f*listener.z+.34f*speaker.z+.035f*other;
+        } else {
+            const float reach=std::clamp(.4f*height,.46f,1.6f);
+            const auto lateral=Position{facing.y,-facing.x,0};
+            desired=add(speaker,add(mul(facing,.86f*reach),mul(lateral,.5f*side*reach)));
+            desired.z+=.035f*height;
+        }
+        const auto eye=movement.camera(target,desired,.12f);
+        const auto ray=sub(eye,target),intended=sub(desired,target);
+        const auto separationFromListener=std::hypot(eye.x-listener.x,eye.y-listener.y);
+        if(separationFromListener<.28f || dot(ray,ray)<.16f) continue;
+        if(pair && (!movement.visible(eye,speaker) || !movement.visible(eye,listener))) continue;
+        const float quality=dot(ray,ray)/std::max(.01f,dot(intended,intended));
+        if(quality>score) {score=quality;best=eye;}
+        if(quality>.95f) break;
+    }
+    if(score<(pair?.72f:.36f)) return false;
+    const auto aim=sub(target,best);
+    out={best.x,best.y,best.z,std::atan2(aim.x,aim.y),std::atan2(aim.z,std::hypot(aim.x,aim.y)),0,55};
+    return true;
+}
+
+bool Cinematic::actor(std::string participant,float elapsed,Instance& out,const Motion* rig) const {
+    auto found=actors_.find(participantKey(std::move(participant)));
     if(found==actors_.end()) return false;
     const auto& cue=found->second;
+    // A few cutscene actors use clips embedded in their own model. If a
+    // replacement rig lacks the clip, keep its placed pose in the scene.
+    if(cue.world && !cue.model && rig && rig->duration(cue.clip)<0) return false;
     out.clip=cue.clip;
     out.clipTime=std::max(0.f,elapsed);
     out.loop=cue.loop;

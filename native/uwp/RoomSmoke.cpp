@@ -150,9 +150,14 @@ int wmain(int argc, wchar_t** argv) try {
     need(hidden[80*240+60]==redPixel && hidden[80*240+180]==redPixel,"Hidden model");
     mesh.instances.front()={};
     mesh.rigs.push_back({0,std::make_shared<TestMotion>()});
+    mesh.sections[1].joint={0,1};
     view.load(device.Get(),argv[1],mesh);
     auto skinned=frame();
     need(skinned[80*240+60]==mixPixel && skinned[80*240+180]==redPixel,"Weighted joint transform");
+    mesh.instances.front().clip="hide";
+    auto disabled=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
+    need(disabled==hidden,"Animated actor opacity");
+    mesh.instances.front().clip.clear();
     auto room=std::make_shared<k1::RoomMotion>();
     room->motion=mesh.rigs[0].motion;
     room->pose.clip="scriptloop01";
@@ -169,6 +174,28 @@ int wmain(int argc, wchar_t** argv) try {
     need(changed[80*240+60]==redPixel && changed[80*240+180]==redPixel,"Room animation switch");
     mesh.roomMotions.clear();
     mesh.sections[1].joint={};
+    {
+        // Top-down view of a suspended panel and its shadow, displaced
+        // along the ceiling-light direction on a lightmapped floor.
+        auto scene=mesh;
+        scene.vertices={{-.2f,-.2f,1.5f},{.2f,-.2f,1.5f},{.2f,.2f,1.5f},{-.2f,.2f,1.5f},
+                        {-6,-6,0},{6,-6,0},{6,6,0},{-6,6,0}};
+        scene.sections[1].object=0;
+        scene.rigs.push_back({0,{},"panel",1.5f,true});
+        scene.environment.shadowOpacity=1;
+        view.load(device.Get(),argv[1],scene);
+        const k1::RoomCamera overhead{0,0,4,0,-1.5707963f};
+        auto projected=frame(overhead);
+        const auto at=68*240+139;
+        const auto shadowRed=(projected[at]>>16)&255;
+        scene.instances[0].visible=false;
+        auto clearFloor=render(device.Get(),context.Get(),view,overhead,240,160,&scene.instances);
+        std::printf("Actor shadow %08x %08x\n",projected[at],clearFloor[at]);
+        need(shadowRed>24 && shadowRed<80 && clearFloor[at]==redPixel,"Actor shadow map");
+        scene.sections[0].emission={1,0,0};
+        view.load(device.Get(),argv[1],scene);
+        need((frame(overhead)[at]&0xffffffu)==0xff0000u,"Self-illumination");
+    }
     {
         auto equipment=mesh;
         std::rotate(equipment.vertices.begin(),equipment.vertices.begin()+4,equipment.vertices.end());
@@ -218,7 +245,7 @@ int wmain(int argc, wchar_t** argv) try {
     need(effect[80*240+60]==redPixel,"Invisible transition surface");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, room animations, fog, monitor, actor updates, particles and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, animations, shadows, self-illumination, fog, monitor, actor updates, particles and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

@@ -298,12 +298,19 @@ struct Saved {
 
 
 namespace {
+bool same_string(Text a,Text b) {
+    // PC scripts compare tags with constants of different capitalization.
+    // Fold ASCII for equality only, preserving the bytes for display/slicing.
+    auto lower=[](char ch){return ch>='A'&&ch<='Z'?ch-'A'+'a':int(ch);};
+    return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin(),
+        [&](char l,char r){return lower(l)==lower(r);});
+}
 bool same(const Value& a,const Value& b) {
     if(a.kind!=b.kind) return false;
     switch(a.kind) {
         case K::Int: return a.i==b.i;
         case K::Float: return a.f==b.f;
-        case K::String: return a.s==b.s;
+        case K::String: return same_string(a.s,b.s);
         default: return a.object==b.object;
     }
 }

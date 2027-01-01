@@ -292,6 +292,7 @@ struct Lab {
     std::shared_ptr<std::atomic<int>> progress=std::make_shared<std::atomic<int>>(-1);
     string status,clip;
     unsigned last=0;
+    k1::MenuRepeat repeat;
     bool connected=false,interrupted=false;
     float rumble_left=0;
     string edit;
@@ -396,13 +397,18 @@ struct Lab {
         auto pads=Gamepad::Gamepads;
         Buttons btn{};
         connected=false;
-        if(!pads->Size){last=0;return btn;}
+        if(!pads->Size){repeat={};last=0;return btn;}
         GamepadReading p{};
-        try{p=pads->GetAt(0)->GetCurrentReading();}catch(Platform::Exception^){last=0;return btn;}
+        try{p=pads->GetAt(0)->GetCurrentReading();}catch(Platform::Exception^){repeat={};last=0;return btn;}
         connected=true;
         unsigned bits=static_cast<unsigned>(p.Buttons),edge=bits&~last;last=bits;
-        auto hit=[edge](GamepadButtons b){return (edge&static_cast<unsigned>(b))!=0;};
         using B=GamepadButtons;
+        const auto arrows=static_cast<unsigned>(B::DPadUp)|static_cast<unsigned>(B::DPadDown)|
+                          static_cast<unsigned>(B::DPadLeft)|static_cast<unsigned>(B::DPadRight);
+        const bool cursor=page==Page::Character || (page==Page::Game&&play&&!interrupted&&
+                          (play->paused()||state->game->talk.responses.size()>1));
+        edge|=repeat.update(cursor?(bits&arrows):0,dt);
+        auto hit=[edge](GamepadButtons b){return (edge&static_cast<unsigned>(b))!=0;};
         btn.held=p.RightTrigger>.32||(bits&static_cast<unsigned>(B::A));
         btn.a=hit(B::A);btn.b=hit(B::B);btn.x=hit(B::X);btn.y=hit(B::Y);
         btn.lb=hit(B::LeftShoulder);btn.rb=hit(B::RightShoulder);
@@ -582,17 +588,27 @@ struct Lab {
         camera.fov=state->geometry.environment.fov;
         if(state->mini.active())mini_camera(state->mini.view());
         if(g.talk.cursor.active&&g.talk.revision==shot){
-            movie.camera(float(play->elapsed),camera);
+            const bool directed=movie.camera(float(play->elapsed),camera);
             auto speaker=g.get(g.talk.speaker);
             auto& node=g.talk.data.entries.at(g.talk.cursor.entry);
             auto listener=g.get(node.listener.empty()?g.leader:g.find(node.listener));
             if(listener==speaker)listener=g.get(g.talk.owner);
+            if(!directed&&!g.talk.data.animated_cut&&speaker&&listener&&speaker!=listener&&
+               speaker->kind==k1::ObjectKind::Creature&&listener->kind==k1::ObjectKind::Creature){
+                const auto& a=speaker->pose;const auto& b=listener->pose;
+                auto yaw=play->orientation_lock.count(speaker->id)?
+                    std::atan2(a.dir_x,a.dir_y):std::atan2(b.x-a.x,b.y-a.y);
+                movie.conversation(state->movement,{a.x,a.y,a.z},
+                    k1::model_height(state->geometry,state->actors,speaker->id),yaw,{b.x,b.y,b.z},
+                    k1::model_height(state->geometry,state->actors,listener->id),camera);
+            }
             for(std::size_t i=0;i<state->actors.size();++i){
                 auto e=g.get(state->actors[i]);
                 if(!e)continue;
                 auto& pose=state->geometry.instances[i];
-                movie.actor(e->id==k1::Campaign::player?"PLAYER":e->tag,float(play->elapsed),pose);
-                if(e->id==g.talk.owner)movie.actor("OWNER",float(play->elapsed),pose);
+                const auto rig=i<state->geometry.rigs.size()?state->geometry.rigs[i].motion.get():nullptr;
+                movie.actor(e->id==k1::Campaign::player?"PLAYER":e->tag,float(play->elapsed),pose,rig);
+                if(e->id==g.talk.owner)movie.actor("OWNER",float(play->elapsed),pose,rig);
                 if(e->id==g.talk.speaker)movie.speak(float(play->elapsed),pose);
                 auto other=e==speaker?listener:e==listener?speaker:nullptr;
                 if(!other||other==e||pose.stunt||g.talk.data.animated_cut||e->dying||
@@ -791,6 +807,7 @@ struct Lab {
     }
     void show_panel(Screen& g){
         auto& game=*state->game;
+        if(play->panel==Panel::Roster)play->refresh_list();
         auto p=play->panel;auto n=play->row;
         auto pc=game.get(game.leader);
         if(p==Panel::Pause){
@@ -891,7 +908,8 @@ struct Lab {
                 auto item=game.get(list[i]);if(!item)continue;
                 auto label=item->name;
                 if(store)label+="     "+to_string(play->quote(item->id))+" cr";
-                if(roster&&std::find(play->chosen.begin(),play->chosen.end(),item->id)!=play->chosen.end())label+="     [in party]";
+                if(roster&&std::find(play->forced.begin(),play->forced.end(),item->id)!=play->forced.end())label+="     [required]";
+                else if(roster&&std::find(play->chosen.begin(),play->chosen.end(),item->id)!=play->chosen.end())label+="     [in party]";
                 if(item->item.stack>1)label+="    ×"+to_string(item->item.stack);
                 if(item->equipped)label+="    •";
                 g.choice(148,281+59.f*(i-start),720,label,n==i);

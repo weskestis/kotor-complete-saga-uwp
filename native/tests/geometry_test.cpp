@@ -277,6 +277,11 @@ void animation() {
     rig.sample(pose,2,cursor,palette.data());
     v=palette[1].point(scene.vertices[1]);
     check(near(v.x,1) && near(v.y,3));
+    pose.layers={{"stride",0,false},{"stride",1,false},{"absent",0,false}};
+    rig.sample(pose,2,cursor,palette.data());
+    v=palette[1].point(scene.vertices[1]);
+    check(near(v.x,1) && near(v.y,4));
+    pose.layers.clear();
     auto set=std::make_shared<k1::RoomMotion>();
     std::memcpy(library.data()+clip+8,"scriptloop09",12);
     set->name="testroom"; set->origin={21,32,-8};
@@ -331,6 +336,24 @@ void animation() {
     node.camera_angle=6;node.camera_id=24;
     movie.begin(node,area);
     check(!movie.camera(.1f,camera));
+    k1::Movement space;
+    auto shot=[&](int angle) {
+        node.camera_angle=angle;
+        movie.begin(node,area);
+        return movie.conversation(space,{},1.8f,0,{0,1.8f,0},1.65f,camera);
+    };
+    check(shot(1) && camera.y>.4f && camera.y<.9f && camera.x>0 && near(camera.fov,55));
+    space.blockers.push_back({{.32f,.46f,0},0,.13f,.13f,2});
+    check(shot(1) && camera.x<0);
+    space.blockers.clear();
+    check(shot(2) && camera.y>1.8f && camera.x>.3f);
+    check(shot(3) && camera.x>1.5f && near(camera.y,.9f));
+    check(shot(5) && camera.x>1.5f && near(camera.y,.9f));
+    node.animations={{"Battle Screen 2",1201}};
+    movie.begin(node,area);
+    pose.origin={1,2,3};
+    check(!movie.actor("BattleScreen2",1,pose,&rig) && pose.origin.x==1);
+    check(movie.actor("BattleScreen2",1,pose) && pose.clip=="cut002w");
     lips[217]=16;
     files.save("lips/Scene_LOC.MOD",lips);
     bool badLips=false;
@@ -435,6 +458,14 @@ void test_geometry_pc(const std::filesystem::path& root) {
         }
         check(baked==61916*3 && scene.textures.size()==127 && scene.textures.at("cm_endar").cube);
         check(scene.emitters.size()==12 && scene.lights.size()==134);
+        std::size_t lit=0,casters=0;
+        for(const auto& section:scene.sections) if(section.emission.x>.1f) ++lit;
+        for(const auto& lamp:scene.lights) if(lamp.shadow) ++casters;
+        check(lit>32 && casters>40);
+        k1::PointLight sun{{200,-200,200},{1,1,1},2000,1,{},true};
+        const auto field=k1::materials::shadow_area({sun},{0,0,1},{0,1,0});
+        check(field.slope.x>.9f && field.slope.y<-.9f && field.contains({0,2,0},0));
+        check(!field.contains({-20,2,0},0));
         bool animatedLamp=false;
         for(const auto& room:scene.roomMotions) {
             k1::RoomCursor cursor;
@@ -448,6 +479,35 @@ void test_geometry_pc(const std::filesystem::path& root) {
             }
         }
         check(animatedLamp);
+        if(db.has("m17mg_camera",2002)) {
+            k1::Geometry dashboard;
+            k1::append_model(dashboard,db,{"m17mg_camera","","",""},{});
+            const auto& dial=*dashboard.rigs.at(0).motion;
+            check(dial.duration("milsecone3")==0 && dial.duration("secone4")==0);
+            k1::Instance driving;
+            k1::MotionState state;
+            std::vector<k1::Bone> transforms(dial.count());
+            const auto moved=[&]() {
+                dial.sample(driving,.5f,state,transforms.data());
+                return std::count_if(transforms.begin(),transforms.end(),[](const auto& b) {
+                    return std::abs(b.m[2][3])>95;
+                });
+            };
+            check(moved()==0);
+            driving.layers={{"milsecone3",0,true}};
+            check(moved()==2);
+            driving.layers.push_back({"secone4",0,true});
+            check(moved()==4);
+            driving.layers.push_back({"s3",.5f,false});
+            check(moved()==4);
+            bool housing=false,halo=false;
+            for(const auto& section:dashboard.sections) {
+                const auto& material=state.modifiers.at(section.joint.node);
+                if(material.opacity==1 && material.color.x==0) housing=true;
+                if(material.opacity==0 && material.color.x==1) halo=true;
+            }
+            check(housing && halo);
+        }
         if(db.has("m12aa_01q",2002)) {
             auto ship=k1::load_geometry(db,"m12aa");
             check(k1::play_room(ship,"M12AA_01Q",9) && !k1::play_room(ship,"m12aa_01q",11));
@@ -463,6 +523,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
         }
         k1::Geometry actor;
         k1::append_model(actor,db,{"pmbam","","pmhc01",""},{});
+        check(actor.rigs.front().castsShadow);
         check(actor.vertices.size()==1920 && actor.indices.size()==2703*3 && actor.instances.size()==1);
         float high=0;
         for(auto point:actor.vertices) high=std::max(point.z,high);

@@ -120,7 +120,7 @@ struct Scale {float time; float value;};
 struct MaterialTrack {
     bool curved=false;
     std::vector<Move> colors;
-    std::vector<Scale> alpha,amount;
+    std::vector<Scale> alpha,amount,speed;
 };
 struct Track {
     U parent=0;
@@ -132,6 +132,7 @@ struct Track {
 };
 struct Clip {
     float seconds=0,transitionTime=0;
+    bool materials=false;
     std::unordered_map<U,Track> tracks;
 };
 struct Joint {
@@ -182,7 +183,7 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
         if(kind==20 && (width==2 || width==4)) stride=width==2 ? 1 : 4;
         if(kind==36 && (width==1 || width==17)) stride=width==17 ? 3 : 1;
         if(room && (kind==76 || kind==100) && (width==3 || width==19)) stride=width==19 ? 9 : 3;
-        if(room && (kind==132 || kind==88) && width==1) stride=1;
+        if(room && (kind==132 || kind==88 || kind==168) && width==1) stride=1;
         if(!stride) continue;
         need(rows<=keysLeft && time+rows<=n && first+rows*stride<=n,"Invalid PC animation curve");
         keysLeft-=rows;
@@ -205,6 +206,7 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
                 t.turns.push_back({seconds,q});
             } else if(kind==36) t.scales.push_back({seconds,std::clamp(r.f(value),0.f,100.f)});
             else if(kind==132) t.material->alpha.push_back({seconds,std::clamp(r.f(value),0.f,1.f)});
+            else if(kind==168) t.material->speed.push_back({seconds,r.f(value)});
             else t.material->amount.push_back({seconds,std::clamp(r.f(value),0.f,512.f)});
         }
     }
@@ -217,6 +219,7 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
         std::sort(m.colors.begin(),m.colors.end(),earlier);
         std::sort(m.alpha.begin(),m.alpha.end(),earlier);
         std::sort(m.amount.begin(),m.amount.end(),earlier);
+        std::sort(m.speed.begin(),m.speed.end(),earlier);
     }
 }
 
@@ -242,6 +245,7 @@ void clips(Reader r, Library& lib,bool room=false) {
                 Track track;
                 track.parent=parent==absent ? 0 : static_cast<U>(parent);
                 controllers(r,at,track,keysLeft,room);
+                if(track.material) clip.materials=true;
                 clip.tracks.emplace(number,std::move(track));
             }
             return number;
@@ -321,15 +325,14 @@ V interpolate(const Move& a,const Move& b,float t,bool curved) {
     const float s=1.f-t;
     return a.value*(s*s*s)+first*(3*s*s*t)+second*(3*s*t*t)+b.value*(t*t*t);
 }
-Pose evaluate(const Joint& joint,const Choice& chosen,MotionState::Modifier* modifier=nullptr) {
-    Pose result=joint.rest;
-    if(!chosen.clip || !joint.enabled) return result;
+void applyTrack(Pose& result,const Joint& joint,const Choice& chosen,MotionState::Modifier* modifier) {
+    if(!chosen.clip || !joint.enabled) return;
     auto found=chosen.clip->tracks.find(joint.number);
-    if(found==chosen.clip->tracks.end() || found->second.parent!=joint.parentNumber) return result;
+    if(found==chosen.clip->tracks.end() || found->second.parent!=joint.parentNumber) return;
     const auto& track=found->second;
     sampleTrack(track.moves,chosen.seconds,[&](const Move& a,const Move& b,float t) {
         const auto offset=interpolate(a,b,t,track.curved);
-        result.translation=result.translation+offset*chosen.scale;
+        result.translation=joint.rest.translation+offset*chosen.scale;
     });
     sampleTrack(track.turns,chosen.seconds,[&](const Turn& a,const Turn& b,float t){
         result.rotation=slerp(a.q,b.q,t);
@@ -348,9 +351,39 @@ Pose evaluate(const Joint& joint,const Choice& chosen,MotionState::Modifier* mod
         sampleTrack(material.amount,chosen.seconds,[&](const Scale& a,const Scale& b,float t) {
             modifier->amount=a.value+(b.value-a.value)*t;
         });
+        sampleTrack(material.speed,chosen.seconds,[&](const Scale& a,const Scale& b,float t) {
+            modifier->hasSpeed=true;
+            modifier->speed=a.value+(b.value-a.value)*t;
+        });
     }
+}
+Pose evaluate(const Joint& joint,const Choice& chosen,MotionState::Modifier* modifier=nullptr) {
+    Pose result=joint.rest;
+    applyTrack(result,joint,chosen,modifier);
     return result;
 }
+// SWMG scripts play a separate clip for every dial, digit and indicator.
+// Newer clips override only the controllers they actually key.
+struct Layers {
+    std::array<Choice,48> tracks;
+    Size count=0;
+    bool materials=false;
+    void selectFrom(const Library* lib,const std::vector<Instance::Layer>& layers) {
+        Size start=layers.size()>tracks.size() ? layers.size()-tracks.size() : 0;
+        for(Size i=start;i<layers.size();++i) {
+            const auto& entry=layers[i];
+            auto choice=find(lib,entry.clip);
+            if(!choice.clip || entry.time<0) continue;
+            const float length=choice.clip->seconds;
+            if(length>1.e-6f) choice.seconds=entry.loop ? std::fmod(entry.time,length) : std::min(entry.time,length);
+            materials|=choice.clip->materials;
+            tracks[count++]=choice;
+        }
+    }
+    void apply(Pose& current,const Joint& joint,MotionState::Modifier* modifier) const {
+        for(Size i=0;i<count;++i) applyTrack(current,joint,tracks[i],modifier);
+    }
+};
 struct Part {
     std::shared_ptr<const Library> lib;
     Size first=0,end=0;
@@ -399,11 +432,15 @@ struct Program final:Motion {
         const auto age=std::max(0.f,clock-state.started);
         const bool transition=state.transitioning && age<.25f;
         state.absolute.resize(joints.size());
-        if(!roomJoints.empty()) state.modifiers.assign(joints.size(),{});
+        state.modifiers.clear();
+        if(!roomJoints.empty()) state.modifiers.resize(joints.size());
         for(const auto& part:parts) {
             const auto lib=pose.stunt && !part.weapon ? pose.stunt.get() : part.lib.get();
             const auto next=part.weapon ? select(lib,pose.weaponClip,true,pose.weaponTime,false) :
                                           select(lib,name,false,state.last,pose.loop);
+            Layers layers;
+            if(!part.weapon && !pose.stunt && !pose.layers.empty()) layers.selectFrom(lib,pose.layers);
+            if(layers.materials || (next.clip && next.clip->materials)) state.modifiers.resize(joints.size());
             // The speech table is local to the live face, including when
             // another skeleton is driving a cutscene. Each LIP shape spans
             // one sixteenth of the talk clip.
@@ -431,7 +468,8 @@ struct Program final:Motion {
                     const auto seconds=channel.clip->seconds;
                     channel.seconds=seconds>1.e-6f ? std::fmod(clock,seconds) : 0;
                 }
-                auto current=evaluate(joint,channel,roomJoints.empty()?nullptr:&state.modifiers[i]);
+                auto mod=state.modifiers.empty()?nullptr:&state.modifiers[i];
+                auto current=evaluate(joint,channel,mod);
                 if(previous.clip) {
                     const auto old=evaluate(joint,previous);
                     const float x=age/fade, share=x*x*(3.f-2.f*x);
@@ -439,6 +477,7 @@ struct Program final:Motion {
                     current.rotation=slerp(old.rotation,current.rotation,share);
                     current.scale=old.scale+(current.scale-old.scale)*share;
                 }
+                layers.apply(current,joint,mod);
                 if(first.clip && joint.enabled) {
                     const auto it=first.clip->tracks.find(joint.number);
                     if(it!=first.clip->tracks.end() && it->second.parent==joint.parentNumber) {
@@ -483,7 +522,7 @@ std::shared_ptr<const Library> source(AnimationCache& cache,const Resources& db,
     cache.sourceBytes+=mdl.b.size();
     need(cache.sourceBytes<=256*1024*1024,"Excessive motion data");
     auto lib=std::make_shared<Library>();
-    clips(mdl,*lib);
+    clips(mdl,*lib,true);
     const auto parent=mdl.name(136);
     // A few stock heads reference supermodels that were never shipped.
     // Their own motion and attachment to the body's headhook remain usable.
@@ -594,6 +633,18 @@ bool sample_hook(const Stunt& model,std::string_view clip,float seconds,bool loo
     const auto chosen=clip.empty() ? Choice{} : select(model.get(),clip,false,std::max(0.f,seconds),loop);
     result=Bone{};
     for(const auto& j:model->hookPath) result=compose(result,matrix(evaluate(j,chosen)));
+    return true;
+}
+bool sample_hook(const Stunt& model,const std::vector<Instance::Layer>& layers,Bone& result) {
+    if(!model || model->hookPath.empty()) return false;
+    Layers active;
+    active.selectFrom(model.get(),layers);
+    result=Bone{};
+    for(const auto& joint:model->hookPath) {
+        auto local=joint.rest;
+        active.apply(local,joint,nullptr);
+        result=compose(result,matrix(local));
+    }
     return true;
 }
 Bone placed_camera(const std::array<float,4>& orientation,float pitch) {

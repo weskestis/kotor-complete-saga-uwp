@@ -41,6 +41,9 @@ std::string decimal(float n,int width,int precision) {
     auto result=std::to_chars(buf.data(),buf.data()+buf.size(),n,std::chars_format::fixed,precision);
     if(result.ec!=std::errc{}) return {};
     std::string text(buf.data(),result.ptr);
+    // The race meter and scoreboard scripts strip the terminal point from
+    // zero-precision values before selecting a numbered animation.
+    if(!precision&&std::isfinite(n))text.push_back('.');
     if(text.size()<static_cast<std::size_t>(width))
         text.insert(0,static_cast<std::size_t>(width)-text.size(),' ');
     return text;

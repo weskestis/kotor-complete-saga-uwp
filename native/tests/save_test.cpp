@@ -142,6 +142,8 @@ void test_save_pc(const fs::path& root) {
         return id;
     };
     Id jolee=add_member("p_jolee",4,true),hk=add_member("p_hk47",3,true),t3=add_member("p_t3m4",7,false);
+    g.get(t3)->staged_area="end_m01aa";
+    g.get(t3)->surrendered=true;
     g.story.party={Campaign::player,hk,jolee};
     g.leader=jolee;
     auto& knight=g.entities.at(jolee);
@@ -196,6 +198,7 @@ void test_save_pc(const fs::path& root) {
             loaded.classes[0].powers==knight.classes[0].powers && loaded.inventory==knight.inventory &&
             restored->entities.at(blade).item.upgrades==3 && restored->get(hk)->stealth &&
             restored->get(hk)->reputation==robot.reputation && !restored->get(t3)->active &&
+            restored->get(t3)->staged_area=="end_m01aa" && restored->get(t3)->surrendered &&
             restored->get(hk)->animation_start==1.5 && restored->get(hk)->animation_rate==.75f &&
             restored->get(hk)->animation_loop,
             "Saved recruit equipment or level data changed");
@@ -208,6 +211,8 @@ void test_save_pc(const fs::path& root) {
     require(!restored->magic.stats(jolee).temporary_hp && !restored->magic.stats(jolee).abilities[Wis],
             "Temporary effect did not expire");
     restored->enter_module(load_module(root,"end_m01aa",db.get()),"end_m01aa","");
+    require(restored->get(t3)->active && restored->get(t3)->staged_area.empty() &&
+            restored->find(restored->get(t3)->tag)==t3,"Stored scene actor did not return");
     require(restored->get(locker) && restored->get(locker)->open &&
             restored->get(sword) && restored->get(sword)->owner==Campaign::player &&
             !restored->owned(locker,"g_w_shortswrd01"),"Area cache lost container state or duplicated loot");

@@ -125,6 +125,7 @@ void synthetic() {
     check(math({4,3,0,0,0,9,4,3,0,0,0,2,23,32,32,0}).i==4,"Integer division");
     check(math({4,3,0,0,0,1,4,4,63,0,0,0,20,37,32,0}).f==1.5f,"Mixed addition");
     check(math({4,5,0,1,'x',4,5,0,2,'y','z',20,35,32,0}).s=="xyz","String addition");
+    check(math({4,5,0,2,'A','x',4,5,0,2,'a','X',11,35,32,0}).i==1,"Tag comparison");
     check(math({4,3,0,0,0,2,4,3,0,0,0,2,11,36,0,4,32,0}).i==1,"Struct equality");
     check(math({4,3,0,0,0,0,31,0,0,0,0,12,4,3,0,0,0,7,4,3,0,0,0,3,32,0}).i==3,
           "Conditional branch");
@@ -201,6 +202,7 @@ void utilities(const Actions& actions,const k1::Resources& db) {
     check(invoke("StringToInt",{s(" +42.5")}).i==42,"Numeric string prefix");
     check(invoke("StringToFloat",{s(" -4.5")}).f==-4.5f,"Decimal conversion");
     check(invoke("FloatToString",{f(5.25f),i(6),i(2)}).s=="  5.25","Fixed decimal");
+    check(invoke("FloatToString",{f(3.1f),i(1),i(0)}).s=="3.","Meter decimal point");
     check(invoke("IntToHexString",{i(-2)}).s=="0xfffffffe","Hex conversion");
     check(invoke("ObjectToString",{V::obj(0x1a)}).s=="1a","Object conversion");
     check(invoke("GetStringByStrRef",{i(1)}).s==db.text(1),"Text table lookup");

@@ -8,6 +8,17 @@ namespace {
 float distance(const Pose& a,const Pose& b){return std::hypot(a.x-b.x,a.y-b.y);}
 bool hostile(int reputation){return reputation>=0&&reputation<=10;}
 }
+unsigned MenuRepeat::update(unsigned direction,float dt){
+    if(!direction || direction!=prior){
+        prior=direction;delay=.4f;held=0;
+        return 0; // the controller edge already accounts for the first press
+    }
+    dt=std::clamp(dt,0.f,.1f);
+    delay-=dt;held+=dt;
+    if(delay>0)return 0;
+    delay+=held<1.6f?.115f:.065f;
+    return direction;
+}
 Control::Control(Session& session):s(session){reset_view();}
 bool Control::paused() const{return panel!=Panel::Play;}
 std::size_t Control::cycle(std::size_t i,std::size_t n,int delta){
@@ -31,6 +42,23 @@ void Control::refresh_list(){
         for(auto id:g.story.party)if(g.get(id))list.push_back(id);
     }
     if(panel==Panel::Roster){
+        // A script may open the roster and then destroy its staged copy of
+        // an NPC. Resolve slot numbers again when drawing or accepting it.
+        std::vector<Id> selected;
+        auto include=[&](Id id){
+            if(id!=g.player&&g.get(id)&&selected.size()<2&&
+               std::find(selected.begin(),selected.end(),id)==selected.end())selected.push_back(id);
+        };
+        for(auto slot:required_slots)
+            if(auto it=g.story.available.find(slot);it!=g.story.available.end())include(it->second);
+        forced=selected;
+        for(auto id:chosen){
+            auto prior=last_roster.find(id);
+            if(prior==last_roster.end())include(id);
+            else if(auto it=g.story.available.find(prior->second);it!=g.story.available.end())include(it->second);
+        }
+        chosen=std::move(selected);last_roster.clear();
+        for(auto [index,id]:g.story.available)if(g.get(id))last_roster[id]=index;
         for(auto [index,id]:g.story.available)if(id!=g.player&&g.get(id)&&
              (!g.story.selectable.count(index)||g.story.selectable.at(index)||
               std::find(forced.begin(),forced.end(),id)!=forced.end()))list.push_back(id);
@@ -188,16 +216,10 @@ bool Control::handle(const ncs::Call& c){
         open(Panel::Store);return true;
     }
     if(c.name=="ShowPartySelectionGUI"){
-        forced.clear();leave_script=c.args.at(0).s;
-        for(int i=1;i<=2;++i){
-            auto index=c.args.at(i).i;
-            if(index<0||!g.story.available.count(index))continue;
-            auto id=g.story.available.at(index);
-            if(g.get(id)&&std::find(forced.begin(),forced.end(),id)==forced.end())forced.push_back(id);
-        }
-        chosen=forced;
-        for(auto id:g.story.party)if(id!=g.player&&chosen.size()<2&&
-           std::find(chosen.begin(),chosen.end(),id)==chosen.end())chosen.push_back(id);
+        required_slots.clear();last_roster.clear();chosen.clear();
+        leave_script=c.args.at(0).s;
+        for(int i=1;i<=2;++i)if(c.args.at(i).i>=0)required_slots.push_back(c.args.at(i).i);
+        for(auto id:g.story.party)if(id!=g.player)chosen.push_back(id);
         open(Panel::Roster);
         return true;
     }
@@ -209,13 +231,14 @@ bool Control::handle(const ncs::Call& c){
     return false;
 }
 void Control::finish_party(){
+    refresh_list();
     auto& g=*s.game;
     for(auto id:g.story.party)if(id!=g.player&&std::find(chosen.begin(),chosen.end(),id)==chosen.end())
         if(auto e=g.get(id)){stash(g,id);e->active=false;e->target=0;}
     g.story.party={g.player};
     for(auto id:chosen)if(auto e=g.get(id);e&&id!=g.player&&g.story.party.size()<3){
         if(!e->active||distance(e->pose,g.entities.at(g.player).pose)>8)e->pose=g.entities.at(g.player).pose;
-        e->active=true;e->faction=0;
+        e->active=true;e->staged_area.clear();e->faction=0;
         for(auto [slot,who]:g.story.available)if(who==id)e->slot=slot;
         g.story.party.push_back(id);
         if(!e->spawned){e->spawned=true;g.run(e->on_spawn,id);}
@@ -231,6 +254,7 @@ void Control::party(const Buttons& p){
     auto& g=*s.game;
     if(panel==Panel::Roster){
         if(p.b||p.menu){finish_party();return;}
+        refresh_list();
         if(list.empty())return;
         row=cycle(row,list.size(),int(p.down)-int(p.up));
         if(p.a){

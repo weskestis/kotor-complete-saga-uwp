@@ -28,6 +28,8 @@ struct MotionState {
     struct Modifier {
         Position color{-1,-1,-1}; // Self-illumination or light color.
         float opacity=-1,amount=-1; // Light radius or emitter rate.
+        float speed=0;
+        bool hasSpeed=false;
     };
     std::vector<Modifier> modifiers;
 };
@@ -86,6 +88,7 @@ using Stunt=std::shared_ptr<const Library>;
 Stunt load_hook(const Resources& db,const std::string& model,std::string_view hookName,std::size_t& budget);
 float duration(const Stunt& model,std::string_view clip);
 bool sample_hook(const Stunt& model,std::string_view clip,float seconds,bool loop,Bone& result);
+bool sample_hook(const Stunt& model,const std::vector<Instance::Layer>& layers,Bone& result);
 Bone placed_camera(const std::array<float,4>& orientation,float pitch);
 }
 } // namespace k1

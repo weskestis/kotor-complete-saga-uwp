@@ -30,7 +30,8 @@ inline Illumination lighting(const std::vector<PointLight>& lights,Position cent
         const auto delta=sub(light.origin,center);
         const float r2=light.radius*light.radius,d2=dot(delta,delta);
         if(d2>=r2) continue;
-        const float falloff=1.f-d2/r2,weight=light.brightness*falloff*falloff;
+        const float intensity=std::max(light.color.x,std::max(light.color.y,light.color.z));
+        const float falloff=1.f-d2/r2,weight=light.brightness*falloff*falloff*intensity;
         if(weight<=priority[1]) continue;
         unsigned slot=1;
         if(weight>priority[0]) {
@@ -41,6 +42,36 @@ inline Illumination lighting(const std::vector<PointLight>& lights,Position cent
         priority[slot]=weight;
     }
     return found;
+}
+
+// Project toward the principal overhead light. Short-range sources change
+// across a doorway, so use a fixed ceiling direction indoors. Snap the
+// projected center to texels to keep stationary shadows still as we pan.
+struct ShadowArea {
+    static constexpr unsigned resolution=1024;
+    static constexpr float extent=12.f;
+    Position center{},slope{-.42f,-.25f,1};
+    bool contains(Position p,float margin) const {
+        return std::abs(p.x-p.z*slope.x-center.x)<extent+margin &&
+               std::abs(p.y-p.z*slope.y-center.y)<extent+margin &&
+               std::abs(p.z-center.z)<16.f+margin;
+    }
+};
+inline ShadowArea shadow_area(const std::vector<PointLight>& lights,Position eye,Position forward) {
+    ShadowArea area;
+    float best=0;
+    for(const auto& lamp:lights) {
+        if(!lamp.shadow || lamp.radius<40 || lamp.brightness<=0 || lamp.origin.z<std::max(12.f,eye.z+12)) continue;
+        const float weight=lamp.radius*lamp.brightness*dot(lamp.color,lamp.color);
+        if(weight<=best) continue;
+        best=weight;
+        const float scale=1.f/std::max(lamp.origin.z,.65f*std::hypot(lamp.origin.x,lamp.origin.y));
+        area.slope={lamp.origin.x*scale,lamp.origin.y*scale,1};
+    }
+    constexpr float unit=ShadowArea::resolution/(2.f*ShadowArea::extent);
+    const auto projected=sub(add(eye,mul(forward,6)),mul(area.slope,eye.z));
+    area.center={std::round(projected.x*unit)/unit,std::round(projected.y*unit)/unit,eye.z};
+    return area;
 }
 
 struct Vertex {
