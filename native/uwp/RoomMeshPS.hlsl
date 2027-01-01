@@ -19,11 +19,6 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
             float3 normal : TEXCOORD1, float4 uv : TEXCOORD2,
             float4 spriteColor : TEXCOORD3) : SV_Target
 {
-    [branch] if (surfaceMode.y > 0)
-    {
-        float4 sprite = colorTexture.SampleLevel(clampSampler, float3(uv.xy, 0), 0);
-        return sprite * spriteColor;
-    }
     float3 viewer = eye.xyz - world;
     float3 n = cross(ddx(world), ddy(world));
     n *= rsqrt(max(dot(n, n), 1.0e-20));
@@ -38,6 +33,7 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         if (features.w > 0) base = colorTexture.Sample(clampSampler, uvw);
         else base = colorTexture.Sample(repeatSampler, uvw);
     }
+    [branch] if (surfaceMode.y > 0) return base * spriteColor;
     if (dot(normal, normal) > .0001) n = normalize(normal);
     if (dot(n, viewer) < 0) n = -n;
     float3 light = 1;

@@ -286,13 +286,15 @@ struct RoomView::Impl {
         ctx->RSSetState(twoSided.Get());
         Material sprite;
         sprite.tint.w=1;
+        sprite.features.x=1;
         sprite.surfaceMode.y=1;
         ctx->UpdateSubresource(material.Get(),0,nullptr,&sprite,0,0);
         for(const auto& group:particles.draws) {
             const auto& fx=emitters[group.index];
             const auto image=textures.find(fx.texture);
             if(image==textures.end()) continue;
-            ctx->PSSetShaderResources(0,1,image->second.GetAddressOf());
+            ID3D11ShaderResourceView* inputs[]={image->second.Get(),nullptr,nullptr};
+            ctx->PSSetShaderResources(0,3,inputs);
             ctx->OMSetBlendState(fx.additive ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
             ctx->Draw(static_cast<UINT>(group.count),static_cast<UINT>(group.first));
         }

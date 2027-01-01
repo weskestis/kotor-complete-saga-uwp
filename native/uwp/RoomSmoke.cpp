@@ -152,6 +152,13 @@ int wmain(int argc, wchar_t** argv) try {
     need(check.vertices.size()==6,"Missing particle vertices");
     const auto& rgba=check.vertices.front().color.weights;
     std::printf("Particle colors %.3f %.3f %.3f %.3f\n",rgba[0],rgba[1],rgba[2],rgba[3]);
+    mesh.sections[0].base="green";
+    mesh.sections[0].lightmap="";
+    mesh.emitters[0].texture="red";
+    view.load(device.Get(),argv[1],mesh);
+    const auto reversed=frame();
+    std::printf("Reversed probe (red sprite, green wall) %08x %08x\n",
+                reversed[80*240+120],reversed[80*240+60]);
     std::printf("Particle probe %08x %08x %08x (%u changed, %u green)\n",effect[80*240+120],effect[80*240+123],
                 effect[80*240+60],static_cast<UINT>(std::count_if(effect.begin(),effect.end(),
                     [&](Pixel p){return p!=redPixel;})),
