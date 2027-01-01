@@ -339,7 +339,11 @@ void load_objects(Module& m,const Gff& git,const Resources* db) {
         camera.id=git.integer(r,"CameraID");
         auto pos=git.vector(r,"Position",false);
         camera.pose={pos[0],pos[1],pos[2]};
-        camera.orientation=git.vector(r,"Orientation",true);
+        // CameraList stores the four raw floats in scalar-first order.
+        // Normalize to the XYZW convention of the camera API. Treating
+        // the yaw scalar as X turns a typical view toward the floor.
+        const auto q=git.vector(r,"Orientation",true);
+        camera.orientation={q[1],q[2],q[3],q[0]};
         camera.pitch=git.number(r,"Pitch");
         camera.height=git.number(r,"Height");
         camera.fov=git.number(r,"FieldOfView");

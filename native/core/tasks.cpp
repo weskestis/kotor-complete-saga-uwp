@@ -59,6 +59,19 @@ std::size_t Campaign::pending() const {
     return count;
 }
 void Campaign::schedule(const ncs::Call& c) {
+    // During a cutscene an NPC can cross a speaker trigger. Some trigger
+    // scripts launch the speaker's default conversation even when their
+    // player-only setup was skipped. Discard that incidental self-talk,
+    // while keeping explicit dialogue chains and party checkpoints.
+    if(c.name=="ActionStartConversation"&&talk.cursor.active&&c.args.size()>=2&&
+       c.args[0].object==c.self&&c.args[1].s.empty()&&!party_member(context.who)){
+        auto entrant=get(context.who);
+        if(entrant&&entrant->kind==ObjectKind::Creature)
+            for(auto& pair:entities){
+                auto& source=pair.second;
+                if(source.kind==ObjectKind::Trigger&&source.on_enter==running)return;
+            }
+    }
     auto& jobs=queues[c.self];
     // A deliberate action replaces any idle wandering.
     std::erase_if(jobs,[](const Task& t){return t.type=="ActionRandomWalk";});

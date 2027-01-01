@@ -755,15 +755,18 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
             const auto ready=equip.stance ? stance(equip.stance,"r1") : "creadyr";
             if(area.rigs[i].motion->duration(ready)>0) {p.clip=ready;p.clipTime=-1;}
         }
-        if(!entity.dying && entity.animation<0 && p.clip=="pause1") {
+        const bool scripted=entity.animation>=0 && (entity.animation_loop || entity.anim_time>0);
+        if(!entity.dying && !scripted && (p.clip=="pause1" || p.clip=="tlknorm")) {
             const auto& rig=*area.rigs[i].motion;
-            if(entity.hp>0 && entity.hp<entity.max_hp*.25f && rig.duration("pauseinj")>0)
-                p.clip="pauseinj";
+            if(entity.hp>0 && entity.hp<entity.max_hp*.25f) {
+                const char* hurt=p.clip=="pause1"?"pauseinj":"talkinj";
+                if(rig.duration(hurt)>0) p.clip=hurt;
+            }
             // Avoid synchronized breathing and eye blinks when several
             // characters use one supermodel. Keep the same phase across
             // an equipment refresh without consuming gameplay randomness.
             const auto period=rig.duration(p.clip);
-            if(period>0) {
+            if(period>0 && (p.clip=="pause1" || p.clip=="pauseinj")) {
                 const auto phase=double((entity.id*2654435761u)>>8)/16777216.;
                 p.clipTime=static_cast<float>(std::fmod(now+period*phase,period));
             }

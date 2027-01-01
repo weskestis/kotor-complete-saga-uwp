@@ -91,6 +91,7 @@ struct Draw {
     Position center{};
     float radius=0;
     RoomJoint joint{};
+    materials::SkinBounds skin;
 };
 
 ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const Texture& image) {
@@ -382,6 +383,18 @@ struct RoomView::Impl {
         ctx->OMSetRenderTargets(0,nullptr,shadowDepth.Get());
         ctx->ClearDepthStencilView(shadowDepth.Get(),D3D11_CLEAR_DEPTH,1,0);
         ctx->PSSetShader(nullptr,nullptr,0);
+        // Actor sections share a world transform and palette. Without a
+        // pixel shader there is no reason to split at texture boundaries.
+        const Draw* group=nullptr;
+        UINT groupCount=0;
+        auto flush=[&](){
+            if(!group) return;
+            auto data=group->data;
+            placeActor(data,objects[static_cast<UINT>(group->object)]);
+            ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
+            ctx->DrawIndexed(groupCount,group->start,0);
+            groupCount=0;
+        };
         for(const auto& draw:batches) {
             if(draw.object<0 || draw.decal || draw.blend==Blend::Add) continue;
             const auto id=static_cast<UINT>(draw.object);
@@ -389,12 +402,15 @@ struct RoomView::Impl {
             if(!visibleActors[id] || !rigs[id].castsShadow || (!pose.stunt && !area.contains(pose.origin,rigs[id].height)))
                 continue;
             const auto mod=modifier(draw.joint,draw.object);
-            if((mod.opacity>=0 ? mod.opacity : draw.data.surfaceMode.x)<.5f) continue;
-            auto data=draw.data;
-            placeActor(data,pose);
-            ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
-            ctx->DrawIndexed(draw.count,draw.start,0);
+            if((mod.opacity>=0 ? mod.opacity : draw.data.surfaceMode.x)*pose.field.opacity<.5f) continue;
+            if(!group || group->object!=draw.object || group->start+groupCount!=draw.start ||
+               group->data.surfaceMode.w!=draw.data.surfaceMode.w) {
+                flush();
+                group=&draw;
+            }
+            groupCount+=draw.count;
         }
+        flush();
         const D3D11_VIEWPORT viewport={0,0,float(width),float(height),0,1};
         ctx->RSSetViewports(1,&viewport);
         ctx->OMSetRenderTargets(1,&target,depth.Get());
@@ -609,6 +625,7 @@ struct RoomView::Impl {
             float opacity=draw.data.surfaceMode.x;
             auto center=draw.center;
             auto radius=draw.radius;
+            bool unbounded=false;
             if(draw.joint.room || draw.object>=0) {
                 const auto mod=modifier(draw.joint,draw.object);
                 if(mod.opacity>=0) opacity=mod.opacity;
@@ -620,6 +637,9 @@ struct RoomView::Impl {
                 center=node.point(center);
                 const auto& m=node.m[0];
                 radius*=std::sqrt(m[0]*m[0]+m[1]*m[1]+m[2]*m[2]);
+            } else if(draw.object>=0 && draw.data.rotation.w>0) {
+                const auto base=offsets[static_cast<UINT>(draw.object)]-1;
+                unbounded=!draw.skin.sample(rows.data()+base,center,radius);
             }
             if(opacity<=0) continue;
             if(draw.object>=0) {
@@ -637,15 +657,12 @@ struct RoomView::Impl {
             }
             const float x=center.x-view.eye.x,y=center.y-view.eye.y,z=center.z-view.eye.z;
             const float viewDepth=f.x*x+f.y*y+f.z*z;
-            // Room bounds are rigid. Animated actors can move away from their
-            // bind-pose sphere, especially a hand, a door or a fallen body.
-            const bool dynamic=draw.object>=0 && draw.data.rotation.w>0 && !draw.rigid;
-            if(!dynamic && (viewDepth+radius<view.eye.w || viewDepth-radius>view.forward.w)) continue;
+            if(!unbounded && (viewDepth+radius<view.eye.w || viewDepth-radius>view.forward.w)) continue;
             const auto outside=[&](const DirectX::XMFLOAT4& axis) {
                 const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
                 return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+radius*std::sqrt(size2*(1+size2));
             };
-            if(!dynamic && ((view.display.z==0 && outside(view.right)) || outside(view.up))) continue;
+            if(!unbounded && ((view.display.z==0 && outside(view.right)) || outside(view.up))) continue;
             if(draw.blend==Blend::Add || draw.blend==Blend::Alpha || opacity<1)
                 transparent.emplace_back(-viewDepth,i);
             else submit(draw);
@@ -859,7 +876,8 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             draw.center={(lo.x+hi.x)/2,(lo.y+hi.y)/2,(lo.z+hi.z)/2};
             const float x=hi.x-lo.x,y=hi.y-lo.y,z=hi.z-lo.z;
             draw.radius=.5f*std::sqrt(x*x+y*y+z*z)+.001f;
-            next->batches.push_back(draw);
+            if(rig && rig->motion && !draw.rigid) draw.skin.build(mesh,part,*rig);
+            next->batches.push_back(std::move(draw));
         }
         if(at!=mesh.indices.size()) throw std::runtime_error("Incomplete scene batch coverage");
     }

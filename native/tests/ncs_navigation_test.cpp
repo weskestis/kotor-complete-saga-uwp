@@ -328,4 +328,16 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(race.dispatch(dismiss).i&&race.main_pc()==Campaign::player&&race.leader==Campaign::player&&
           !race.get(ally_id)->active&&race.get(Campaign::player)->active&&
           race.get(recovered)->owner==Campaign::player,"Release did not restore protagonist and inventory");
+    // The scripted Sith enter a late-game speaker volume during the
+    // opening duel. They must not queue the player's return dialogue.
+    Campaign forge(db,load_module(root,"sta_m45aa",db.get()),hero,origin,"Test",130);
+    auto crossing=forge.find("k45_init_carth"),sith=forge.find("sta45a_Sith01");
+    check(crossing&&sith&&forge.find("sta_invis_bastila"),"Forge speaker trigger inputs");
+    auto& script=forge.get(crossing)->on_enter;
+    forge.talk.cursor.active=forge.talk.paused=true;
+    forge.run(script,crossing,{sith});
+    check(forge.faults.empty()&&!forge.pending(),"NPC interrupted an active conversation");
+    forge.talk={};
+    forge.run(script,crossing,{sith});
+    check(forge.faults.empty()&&forge.pending(),"Idle speaker lost its conversation");
 }

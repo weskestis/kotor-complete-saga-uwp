@@ -686,7 +686,8 @@ struct Lab {
                 if(!other||other==e||pose.stunt||g.talk.data.animated_cut||e->dying||
                    e->kind!=k1::ObjectKind::Creature||g.talk.paused)continue;
                 float dx=other->pose.x-e->pose.x,dy=other->pose.y-e->pose.y;
-                if(std::hypot(dx,dy)<.25f)continue;
+                auto distance=std::hypot(dx,dy);
+                if(node.camera_effect==0||distance<.25f||distance>12.f)continue;
                 float facing=std::atan2(dx,dy);
                 if(!play->orientation_lock.count(e->id))pose.yaw=facing;
                 float delta=facing-pose.yaw;

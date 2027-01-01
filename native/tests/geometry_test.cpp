@@ -735,6 +735,11 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 k1::Instance companion;
                 movie.perform("player",false,false,true,1,.108f,companion,rig.motion.get());
                 check(companion.clip=="listen" && !companion.speech.weight);
+                companion.clip="pauseinj";
+                movie.perform("player",false,false,true,1,.108f,companion,rig.motion.get());
+                check(companion.clip=="listeninj");
+                movie.perform("npc",true,true,false,1,.108f,companion,rig.motion.get());
+                check(companion.clip=="talkinj" && companion.speech.first==2);
                 k1::Instance pose;
                 movie.perform("npc",true,true,false,1,.108f,pose,rig.motion.get());
                 check(pose.clip=="tlknorm" && pose.clipTime==1 && pose.speech.first==2);
@@ -816,6 +821,8 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 movie.prepare(db,carth);
                 movie.begin(carth.entries.at(3),bridge);
                 check(movie.camera(0,shot));
+                check(std::abs(shot.yaw-1.6057f)<.001f && std::abs(shot.pitch-.17453f)<.001f &&
+                      std::abs(shot.roll)<.001f && shot.near_clip==.2f);
             }
             {
                 const auto trask=k1::load_dialog(area,db,"end_trask01");
@@ -838,7 +845,9 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 check(movie.camera(0,first));
                 check(movie.response(exchange,choice,summit,12,10,false));
                 check(movie.camera(12,answer));
-                check(std::hypot(first.x-answer.x,first.y-answer.y)>.05f);
+                check(std::hypot(first.x-answer.x,first.y-answer.y)>.05f &&
+                      std::abs(first.yaw-1.22609f)<.001f && std::abs(answer.yaw+1.30725f)<.001f &&
+                      std::abs(first.roll)<.001f && std::abs(answer.roll)<.001f);
                 k1::Instance listener;
                 movie.perform("sta_45darthMalak",true,false,true,12,12,listener,rig.motion.get());
                 check(listener.clip=="kdtlksad" && listener.clipTime==12 && !listener.speech.weight);

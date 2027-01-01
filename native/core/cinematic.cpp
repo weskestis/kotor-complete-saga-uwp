@@ -217,6 +217,7 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
             placed_=false;
             shot_={std::move(name),node.camera_animation>=1400,true,track_};
             if(!shot_.loop) length_=time;
+            view_={};
             if(node.fov>0) view_.fov=node.fov;
         }
     }
@@ -225,6 +226,9 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
             if(c.id!=node.camera_id) continue;
             view_={c.pose.x,c.pose.y,c.pose.z+c.height};
             if(c.fov>0) view_.fov=c.fov;
+            // Fixed security feeds can start inside the monitor housing.
+            // Clip the near panel (about 10 cm from the Endar lens).
+            if(node.camera_effect==0) view_.near_clip=.2f;
             angle(view_,motion::placed_camera(c.orientation,c.pitch*radians));
             placed_=true;
             break;
