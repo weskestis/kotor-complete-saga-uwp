@@ -218,6 +218,10 @@ struct Effects::State {
     std::map<Id,std::vector<Part>> templates;
     std::map<Id,Instance> applied;
     std::map<Id,std::vector<Id>> actors;
+    // Rebuilt lazily after a module change or restore. Only the active
+    // area is in Campaign::entities, but cached actors retain their IDs.
+    std::set<Id> cached;
+    std::string scene;
     std::map<Id,std::deque<Id>> cursors;
     std::map<Id,Talent> talents;
     std::map<std::pair<int,int>,Id> by_talent;
@@ -290,7 +294,7 @@ struct Effects::State {
             applied.erase(id);
             return true;
         }),ids.end());
-        if(ids.empty())actors.erase(target);
+        if(ids.empty()){actors.erase(target);cached.erase(target);}
     }
     void apply(Effects& owner,Campaign& game,Id target,Id handle,int mode,float seconds);
     void attach(Campaign& game,Instance instance);
@@ -609,6 +613,7 @@ void Effects::State::collect(Campaign& game) {
 void Effects::tick(Campaign& game,float seconds) {
     if(!std::isfinite(seconds) || seconds<=0)return;
     auto& s=*state_;
+    if(s.scene!=game.code){s.cached.clear();s.scene=game.code;}
     if(!game.depth && !s.contexts.empty()) {
         std::set<Id> retained;
         for(const auto& task:game.timers)retained.insert(task.event.power);
@@ -627,7 +632,14 @@ void Effects::tick(Campaign& game,float seconds) {
     std::vector<std::pair<Id,Id>> expired;
     for(auto& [id,entry]:s.applied) {
         auto actor=game.get(entry.target);
-        if(!actor) {expired.emplace_back(entry.target,id);continue;}
+        if(!actor && !s.cached.count(entry.target)) {
+            bool kept=std::any_of(game.persistent.begin(),game.persistent.end(),[&](const auto& area){
+                auto found=area.second.find(entry.target);
+                return found!=area.second.end() && !found->second.removed;
+            });
+            if(!kept){expired.emplace_back(entry.target,id);continue;}
+            s.cached.insert(entry.target);
+        }
         const auto& p=entry.part;
         double elapsed=seconds;
         if(entry.duration==1) {
@@ -635,7 +647,9 @@ void Effects::tick(Campaign& game,float seconds) {
             entry.remaining-=elapsed;
             if(entry.remaining<=1e-6)expired.emplace_back(entry.target,id);
         }
-        if(entry.interval<=0 || actor->dying)continue;
+        // Temporary effects can expire while away. Never run hit or
+        // regeneration pulses against a target outside the loaded area.
+        if(!actor || entry.interval<=0 || actor->dying)continue;
         entry.phase+=elapsed;
         const int pulses=static_cast<int>(std::clamp(std::floor((entry.phase+1e-7)/entry.interval),0.0,1024.0));
         if(!pulses)continue;

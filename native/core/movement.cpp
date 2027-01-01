@@ -418,6 +418,22 @@ CameraFrame Movement::portrait(Position feet,float height,float facing) const {
     return {eye,std::atan2(delta.x,delta.y),std::atan2(delta.z,std::hypot(delta.x,delta.y))};
 }
 
+CameraFrame Movement::observer(Position marker,Position feet,float height,float facing) const {
+    // Invisible conversation placeables have their origin on the floor.
+    // Look from the authored marker toward the moving listener. Recheck the
+    // sightline as animated doors open between them.
+    const auto desired=marker+V{0,0,1.5f};
+    const auto horizontal=std::hypot(marker.x-feet.x,marker.y-feet.y);
+    if(horizontal<.6f || horizontal>20.f) return portrait(feet,height,facing);
+    const float fraction=std::clamp(.85f-.075f*horizontal,.57f,.82f);
+    const auto focus=feet+V{0,0,height*fraction};
+    const auto eye=camera(focus,desired,.14f);
+    const auto delta=focus-eye;
+    const auto distance=std::hypot(delta.x,delta.y);
+    if(distance<.55f || std::abs(delta.z)>distance*1.5f) return portrait(feet,height,facing);
+    return {eye,std::atan2(delta.x,delta.y),std::atan2(delta.z,distance)};
+}
+
 bool Movement::visible(Position from,Position to) const {
     if(!valid(from) || !valid(to)) return false;
     const float distance=length(to-from);

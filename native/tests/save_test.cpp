@@ -165,6 +165,43 @@ void test_save_pc(const fs::path& root) {
                "Save test",appearance.player(start.profession,start.gender));
     Sandbox dir;
     const auto slot=dir.root/"slots"/"one.k1save";
+    if(fs::exists(root/"modules"/"tar_m09aa.rim") && fs::exists(root/"modules"/"tar_m02ae.rim")){
+        // The droid's spawn script installs a permanent shield. Leaving
+        // the base and saving elsewhere must not bypass that encounter.
+        auto base=load_module(root,"tar_m09aa",db.get());
+        Campaign visit(db,base,pc,start,"Shield test",appearance.player(start.profession,start.gender));
+        visit.code="tar_m09aa";
+        visit.begin();
+        auto droid=visit.find("tar09_shielddrd");
+        require(droid && visit.magic.count(droid)==2 && visit.magic.absorb(droid,5,4096)==0,
+                "Missing Taris droid shield");
+        using V=ncs::Value;
+        auto cmd=[&](const char* name,std::vector<V> args){
+            ncs::Call c;
+            c.id=static_cast<std::uint16_t>(visit.actions.find(name));
+            c.self=droid;c.name=name;c.args=std::move(args);
+            c.result=visit.actions.at(c.id).result;c.supplied=c.args.size();
+            return visit.dispatch(c);
+        };
+        auto bonus=cmd("EffectTemporaryHitpoints",{V::integer(8)});
+        cmd("ApplyEffectToObject",{V::integer(1),bonus,V::obj(droid),V::real(.5f)});
+        require(visit.magic.stats(droid).temporary_hp==8,"Temporary NPC bonus missing");
+        visit.enter_module(load_module(root,"tar_m02ae",db.get()),"tar_m02ae","");
+        visit.magic.tick(visit,.25f);
+        require(!visit.get(droid)&&visit.magic.count(droid)==3,"Cached NPC lost its effects");
+        const auto other=dir.root/"cached.k1save";
+        visit.save(other);
+        auto reloaded=Campaign::restore(db,other);
+        reloaded->magic.tick(*reloaded,.5f);
+        reloaded->enter_module(std::move(base),"tar_m09aa","");
+        reloaded->tick(.25f);
+        require(reloaded->get(droid)&&reloaded->magic.count(droid)==2&&
+                !reloaded->magic.stats(droid).temporary_hp&&reloaded->magic.absorb(droid,5,4096)==0,
+                "Cached shield or temporary expiry changed after restore");
+        reloaded->remove(droid);
+        reloaded->magic.tick(*reloaded,.25f);
+        require(!reloaded->magic.count(droid),"Deleted NPC retained its effects");
+    }
     g.begin();
     require(!g.movies.empty() && !g.can_save(),"Opening movie must block saving");
     rejects([&]{g.save(slot);});
@@ -236,6 +273,30 @@ void test_save_pc(const fs::path& root) {
     require(Campaign::restore(db,slot)->get(Campaign::player)->credits==73,"Slot replacement failed");
     const auto backup=save_backup(slot);
     require(fs::exists(backup),"Missing previous generation");
+    auto set_version=[](const fs::path& path,std::uint32_t version){
+        std::fstream file(path,std::ios::in|std::ios::out|std::ios::binary);
+        file.seekp(8);
+        for(unsigned i=0;i<4;++i)file.put(static_cast<char>(version>>(8*i)));
+        require(bool(file),"Cannot set test format version");
+    };
+    set_version(slot,native_save_version+1);
+    rejects([&]{g.save(slot);});
+    rejects([&]{Campaign::restore(db,slot);});
+    set_version(slot,native_save_version);
+    set_version(backup,native_save_version+1);
+    rejects([&]{g.save(slot);});
+    set_version(backup,native_save_version);
+    require(Campaign::restore(db,slot)->get(Campaign::player)->credits==73&&
+            Campaign::restore(db,backup)->get(Campaign::player)->credits==21,"Newer generation overwritten");
+    // The header version is outside the checksum. A mismatched schema
+    // keeps its valid checksum but must not displace a playable backup.
+    set_version(slot,2);
+    require(Campaign::restore(db,slot)->get(Campaign::player)->credits==21,"Schema recovery failed");
+    g.save(slot);
+    require(Campaign::restore(db,backup)->get(Campaign::player)->credits==21,"Unplayable backup rotated");
+    fs::remove(slot);
+    require(Campaign::restore(db,slot)->get(Campaign::player)->credits==21,"Interrupted rotation recovery failed");
+    g.save(slot);
     fs::resize_file(slot,11);
     require(Campaign::restore(db,slot)->get(Campaign::player)->credits==21,"Backup recovery failed");
     fs::remove(backup);

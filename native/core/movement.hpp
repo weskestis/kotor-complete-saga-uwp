@@ -28,6 +28,7 @@ public:
     Position camera(Position focus, Position desired,float clearance=.14f) const;
     CameraFrame follow(const Geometry&,Position feet,float height,float yaw,float pitch) const;
     CameraFrame portrait(Position feet,float height,float facing) const;
+    CameraFrame observer(Position marker,Position feet,float height,float facing) const;
     bool visible(Position from,Position to) const;
 private:
     struct Index;

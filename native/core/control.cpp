@@ -411,6 +411,22 @@ void Control::update_camera(){
     if(g.talk.cursor.active) {
         if(auto e=g.get(g.talk.speaker)){
             auto& t=e->pose;
+            if(e->kind==ObjectKind::Placeable) {
+                const auto it=std::find(s.actors.begin(),s.actors.end(),e->id);
+                const auto i=std::size_t(it-s.actors.begin());
+                if(i<s.specs.size() && s.specs[i].body=="plc_invis") {
+                    const auto& tag=g.talk.line().listener;
+                    auto listener=tag.empty()?nullptr:g.get(g.dialog_actor(tag));
+                    if(listener && listener->active && listener->kind==ObjectKind::Creature) {
+                        const auto& b=listener->pose;
+                        const auto height=model_height(s.geometry,s.actors,listener->id);
+                        const auto view=s.movement.observer({t.x,t.y,t.z},{b.x,b.y,b.z},height,
+                                                            std::atan2(b.dir_x,b.dir_y));
+                        camera={view.eye,view.yaw,view.pitch};
+                        return;
+                    }
+                }
+            }
             float a=std::atan2(t.dir_x,t.dir_y);
             if(!orientation_lock.count(e->id)&&distance(t,p)>.4f)a=std::atan2(p.x-t.x,p.y-t.y);
             const auto h=model_height(s.geometry,s.actors,e->id);

@@ -42,7 +42,18 @@ struct Replay {
         if(ended)return;
         if(credits.active()){credits.tick(.05f);g.tick(.05f);return;}
         if(!g.movies.empty()){++films;g.movies.pop_front();}
-        else pad.step(input,.05f);
+        else {
+            pad.step(input,.05f);
+            if(g.talk.cursor.active && g.talk.data.resref=="sta_walkaway" && pad.elapsed>.4) {
+                // The invisible speaker marks the lens. The departing player
+                // is the listener and must remain in front of that lens.
+                const auto& actor=g.entities.at(g.main_pc()).pose;
+                const auto& view=pad.camera;
+                const float x=actor.x-view.eye.x,y=actor.y-view.eye.y;
+                check(x*std::sin(view.yaw)+y*std::cos(view.yaw)>.95f*std::hypot(x,y),
+                      "Exit camera lost the walking player");
+            }
+        }
         check(pad.panel!=Panel::Dead,"party defeated");
     }
     void press(bool Buttons::*member){Buttons p;p.*member=true;frame(p);}

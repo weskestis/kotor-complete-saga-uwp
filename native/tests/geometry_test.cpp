@@ -472,6 +472,10 @@ void camera_collision() {
     check(follow.eye.y>1.8f && follow.eye.y<2.f && std::abs(follow.eye.z-1.35f)<.001f);
     auto portrait=movement.portrait({0,1.7f,0},1.8f,0);
     check(portrait.eye.y<2 && std::abs(portrait.eye.x)>.65f);
+    const auto observer=movement.observer({0,-3,0},{0,0,0},1.8f,0);
+    check(observer.eye.y==-3 && observer.eye.z==1.5f && observer.yaw==0 && observer.pitch<0);
+    const auto occluded=movement.observer({0,5,0},{0,0,0},1.8f,0);
+    check(occluded.eye.y>1.8f && occluded.eye.y<2 && movement.visible({0,0,1},occluded.eye));
 }
 void mine_clips(const k1::Resources& db) {
     for(const auto& model:{"v_mnfrag","v_mnplasma","v_mnstun","v_mngas","v_mndeadfall_1","v_mndeadfall_2"}) {

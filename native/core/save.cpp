@@ -65,11 +65,26 @@ bool regular_or_missing(const fs::path& path) {
     auto s=fs::symlink_status(path);
     return !fs::exists(s) || fs::is_regular_file(s);
 }
-void publish(const fs::path& dest,const Bytes& data) {
+void protect_newer(const fs::path& path) {
+    // Version and signature precede both the length and the checksum.
+    // Check them even when a future format exceeds our current size cap.
+    if(!fs::is_regular_file(fs::symlink_status(path)))return;
+    std::ifstream file(path,std::ios::binary);
+    check(bool(file),"Cannot inspect existing save");
+    Bytes prefix(12);
+    if(!file.read(reinterpret_cast<char*>(prefix.data()),12)){
+        check(file.eof(),"Cannot read existing save");
+        return;
+    }
+    check(std::memcmp(prefix.data(),magic,8)!=0||word(prefix,8)<=native_save_version,
+          "Newer save format. Update the game or choose another slot.");
+}
+void publish(const fs::path& dest,const Bytes& data,bool rotate) {
     auto tmp=dest;
     tmp+=".tmp";
-    check(regular_or_missing(dest) && regular_or_missing(tmp),"Invalid save destination");
-    // Same-directory rename keeps the old slot intact through failed writes.
+    const auto backup=save_backup(dest);
+    check(regular_or_missing(dest) && regular_or_missing(tmp) &&
+          (!rotate||regular_or_missing(backup)),"Invalid save destination");
     // Discard the staging directory entry first to avoid changing hard links.
     fs::remove(tmp);
     try {
@@ -78,6 +93,9 @@ void publish(const fs::path& dest,const Bytes& data) {
         out.close();
         check(bool(out),"Cannot finish writing save");
         check(read_file(tmp)==data,"Save verification failed");
+        // Stage and verify before moving either existing generation. If
+        // suspended between these renames, restore can still load .bak.
+        if(rotate)fs::rename(dest,backup);
         fs::rename(tmp,dest);
     } catch(...) {
         std::error_code ec;
@@ -413,23 +431,31 @@ bool Campaign::can_save() const {
 void Campaign::save(const fs::path& path) const {
     check(can_save(),"Cannot save during a sequence or combat");
     check(!path.empty() && regular_or_missing(path),"Invalid save slot");
+    protect_newer(path);
+    protect_newer(save_backup(path));
+    bool rotate=false;
+    if(fs::exists(path)) {
+        // A matching checksum only proves that the payload is intact.
+        // Confirm it can be resumed before it can displace a good backup.
+        try {
+            CampaignArchive::decode(db,read_file(path));
+            rotate=true;
+        }catch(const std::runtime_error&){
+        }catch(const std::logic_error&){}
+    }
     auto data=CampaignArchive::encode(*this);
     if(!path.parent_path().empty())fs::create_directories(path.parent_path());
-    if(fs::exists(path)) {
-        Bytes previous;
-        // A corrupt current generation must never replace a good backup.
-        try {previous=read_file(path);}catch(const std::runtime_error&){}
-        if(!previous.empty())publish(save_backup(path),previous);
-    }
-    publish(path,data);
+    publish(path,data,rotate);
 }
 
 std::unique_ptr<Campaign> Campaign::restore(std::shared_ptr<const Resources> db,const fs::path& path) {
+    protect_newer(path);
     try {
         return CampaignArchive::decode(db,read_file(path));
     } catch(const std::exception&) {
         auto backup=save_backup(path);
         if(!fs::exists(backup))throw;
+        protect_newer(backup);
         auto restored=CampaignArchive::decode(std::move(db),read_file(backup));
         restored->notification="Recovered previous saved game";
         return restored;
