@@ -97,6 +97,11 @@ void Control::shop_input(const Buttons& p){
 }
 bool Control::handle(const ncs::Call& c){
     auto& g=*s.game;
+    if(c.name=="RevealMap"){
+        auto& v=c.args.at(0).v;
+        g.automap.reveal(g,v.x,v.y,c.args.at(1).i);
+        return true;
+    }
     if(c.name=="PlayPazaak"){
         if(!cards.begin(g,c))return false;
         open(Panel::Cards);return true;
@@ -128,7 +133,10 @@ bool Control::handle(const ncs::Call& c){
         open(Panel::Roster);
         return true;
     }
-    if(c.name=="ShowLevelUpGUI"){open(Panel::Party);return true;}
+    if(c.name=="ShowLevelUpGUI"){
+        if(!levels.begin(g,c))return false;
+        open(Panel::Training);return true;
+    }
     if(c.name=="PauseGame"){open(c.args.at(0).i?Panel::Pause:Panel::Play);return true;}
     return false;
 }
@@ -171,7 +179,7 @@ void Control::party(const Buttons& p){
     if(list.empty())return;
     row=cycle(row,list.size(),int(p.down)-int(p.up));
     if(p.x)if(auto e=g.get(list[row])){
-        if(g.growth.level_up(g,*e)){message("Level "+std::to_string(e->level()));s.refresh();}
+        if(levels.begin(g,e->id))open(Panel::Training);
         else message("More experience needed");
         return;
     }
@@ -227,7 +235,7 @@ void Control::select(int direction) {
         if(creature){
             if(e.dying&&e.inventory.empty())continue;
             if(!e.dying&&g.party_member(id)&&e.conversation.empty())continue;
-        }else if(!door&&e.kind!=ObjectKind::Item&&
+        }else if(!door&&e.kind!=ObjectKind::Item&&!(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known)&&
                  !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty())))continue;
         float d=distance(p,e.pose);
         if(d>(hostile_target?18:7))continue;
@@ -273,6 +281,8 @@ void Control::move(const Buttons& input,float dt){
 void Control::world(const Buttons& p,float dt) {
     auto& g=*s.game;
     if(p.view){hide=!hide;return;}
+    if(p.map){open(Panel::Map);return;}
+    if(p.powers){show_actions();return;}
     if(p.menu){open(Panel::Pause);return;}
     if(p.y){open(Panel::Inventory);return;}
     if(p.up){open(Panel::Party);return;}
@@ -301,10 +311,91 @@ void Control::world(const Buttons& p,float dt) {
     else g.interact(target);
     if(g.loot)open(Panel::Container);
 }
+void Control::show_actions(){
+    auto& game=*s.game;
+    auto pc=game.get(game.leader);
+    if(!pc)return;
+    moves.clear();
+    auto load=[&](const TwoDA& table,int id,bool power) {
+        if(id<0||static_cast<std::size_t>(id)>=table.rows())return;
+        int name=table.integer(id,"name");
+        if(name<0)return;
+        bool offensive=!power||table.integer(id,"forcehostile",-1)>=0;
+        std::string caption=game.db->text(name);
+        if(caption.empty())return;
+        auto icon=table.get(id,power?"iconresref":"icon");
+        auto text=game.db->text(table.integer(id,power?"spelldesc":"description"));
+        moves.push_back({id,power?std::max(0,table.integer(id,"forcepoints",0)):0,
+                           power,offensive,std::move(caption),std::move(icon),std::move(text)});
+    };
+    auto feats=pc->feats;
+    auto equipment=game.gear.stats(game,*pc);
+    feats.insert(feats.end(),equipment.feats.begin(),equipment.feats.end());
+    auto table=game.db->table("feat");
+    for(auto id:feats){
+        if(id<0||static_cast<std::size_t>(id)>=table.rows())continue;
+        auto name=table.get(id,"label");
+        auto contains=[&](const char* token){return name.find(token)!=std::string::npos;};
+        auto melee=contains("POWER_ATTACK")||contains("FLURRY")||contains("CRITICAL_STRIKE")||contains("WHIRLWIND_ATTACK");
+        auto ranged=contains("POWER_BLAST")||contains("RAPID_SHOT")||contains("SNIPER_SHOT")||contains("MULTI_SHOT");
+        if(equipment.main.ranged?ranged:melee)load(table,id,false);
+    }
+    auto spells=game.db->table("spells");
+    std::set<int> powers(pc->special_powers.begin(),pc->special_powers.end());
+    for(auto& cl:pc->classes)powers.insert(cl.powers.begin(),cl.powers.end());
+    for(auto spell:powers)
+        if(spell>=0&&static_cast<std::size_t>(spell)<spells.rows()&&spells.integer(spell,"usertype")==1)
+            load(spells,spell,true);
+    open(Panel::Abilities);
+}
+void Control::actions(const Buttons& p){
+    if(p.b||p.menu||p.powers){open(Panel::Play);return;}
+    auto& game=*s.game;
+    auto pc=game.get(game.leader);if(!pc)return;
+    if(p.y){game.solo=!game.solo;return;}
+    if(moves.empty())return;
+    row=cycle(row,moves.size(),int(p.down)-int(p.up));
+    if(!p.a)return;
+    const auto& move=moves.at(row);
+    auto e=game.get(target);
+    if(move.offensive&&(!e||e->dying||e->kind!=ObjectKind::Creature||!hostile(game.reputation(pc,e)))){
+        message("Select a hostile target with LB or RB first");return;
+    }
+    auto dest=move.offensive?e:pc;
+    if(move.offensive&&move.power&&
+       (distance(pc->pose,dest->pose)>16||(game.line_of_sight&&!game.line_of_sight(pc->pose,dest->pose)))){
+        message("Target out of reach");return;
+    }
+    if(pc->cooldown>.05f){message("Finish the current combat round first");return;}
+    if(move.power){
+        if(!game.magic.cast(game,pc->id,dest->id,move.id)){
+            message("Power unavailable");return;
+        }
+        pc->cooldown=3;
+    }else{
+        Task feat;
+        feat.owner=pc->id;feat.type="ActionUseFeat";
+        feat.args={ncs::Value::integer(move.id),ncs::Value::obj(dest->id)};
+        if(!game.magic.task(game,feat)){message("Unable to use feat");return;}
+    }
+    if(panel==Panel::Abilities)open(Panel::Play);
+}
 void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
     if(timeout>0)timeout=std::max(0.f,timeout-dt);
     if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
+    if(panel==Panel::Map){if(p.b||p.map||p.menu)open(Panel::Play);return;}
+    if(panel==Panel::Abilities){actions(p);return;}
+    if(panel==Panel::Training){
+        row=cycle(row,levels.options.size(),int(p.down)-int(p.up));
+        if(p.b||p.menu){levels.cancel(g);row=0;}
+        else if(p.a&&row<levels.options.size()){levels.choose(g,row);row=0;}
+        if(!levels.active()&&panel==Panel::Training){
+            if(levels.committed){s.refresh();message("Level up");}
+            open(Panel::Play);
+        }
+        return;
+    }
     if(panel==Panel::Galaxy){
         row=cycle(row,galaxy.options.size(),int(p.down)-int(p.up));
         if(p.b){galaxy.cancel(g);row=0;}
@@ -349,6 +440,7 @@ void Control::step(const Buttons& p,float dt) {
     }else world(p,dt);
     if(paused())return;
     g.tick(dt);
+    if(!s.mini.active())g.automap.explore(g);
     if(tracked!=g.leader)reset_view();
     if(!g.notification.empty()){message(g.notification);g.notification.clear();}
     if(line!=g.talk.revision){line=g.talk.revision;elapsed=0;}

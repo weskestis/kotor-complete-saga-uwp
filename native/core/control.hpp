@@ -6,11 +6,11 @@
 #include "galaxy.hpp"
 #include <string>
 namespace k1 {
-enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store, Cards, Workshop, Galaxy };
+enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store, Cards, Workshop, Galaxy, Map, Training };
 struct Buttons {
     bool a=false,b=false,x=false,y=false,lb=false,rb=false,menu=false,view=false;
     bool up=false,down=false,left=false,right=false;
-    bool held=false;
+    bool held=false,map=false,powers=false;
     float forward=0,side=0,yaw=0,pitch=0;
 };
 struct Camera {
@@ -25,6 +25,15 @@ public:
     std::size_t row=0;
     std::vector<Id> list;
     Id target=0,shop=0;
+    LevelScreen levels;
+    struct Move{
+        int id,cost;
+        bool power,offensive;
+        std::string title,icon,text;
+    };
+    std::vector<Move> moves;
+    void show_actions();
+    void actions(const Buttons&);
     Pazaak cards;
     UpgradeScreen workshop;
     GalaxyMap galaxy;

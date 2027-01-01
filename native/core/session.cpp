@@ -101,6 +101,15 @@ void Session::refresh(bool change_area) {
     game->line_of_sight=[this](const Pose& a,const Pose& b) {return movement.visible({a.x,a.y,a.z+1.4f},{b.x,b.y,b.z+1.4f});};
     geometry=std::move(updated);actors=std::move(ids);
     specs.clear();for(auto& m:models)specs.push_back(std::move(m.first));
+    if(!mini.active()){
+        combat.prepare(*database,geometry,specs);
+        game->magic.visual=[this](Id id,int effect,float duration){combat.visual(id,effect,duration,game->now);};
+        game->magic.visual_at=[this](const Pose& p,int effect,float duration){combat.visual_at({p.x,p.y,p.z},effect,duration,game->now);};
+        game->attack_event=[this](Id a,Id b,int result,bool ranged,bool offhand){
+            combat.strike(a,b,result,ranged,offhand,game->now);
+        };
+        if(change_area)game->automap.explore(*game);
+    }
     drawn=game->model_revision;++revision;
     pose(0);
 }
@@ -145,5 +154,6 @@ void Session::pose(float dt) {
             if(block.valid())movement.blockers.push_back(block);
         }
     }
+    combat.pose(*game,geometry,actors,specs);
 }
 }

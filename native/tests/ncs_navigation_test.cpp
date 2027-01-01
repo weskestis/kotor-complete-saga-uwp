@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "campaign.hpp"
+#include "navigation.hpp"
+#include <cmath>
+#include <stdexcept>
+
+void test_navigation_pc(const std::filesystem::path& root){
+    using namespace k1;
+    auto db=std::make_shared<Resources>(root);
+    auto rules=load_rules(*db);
+    auto origin=rules.choices.front();
+    auto hero=new_character(rules,origin.profession,rules.classes.at(origin.profession).recommended);
+    // Isolate navigation from the opening cinematic and story triggers.
+    auto data=load_module(root,"end_m01aa",db.get());
+    Module floor;floor.area=data.area;floor.entry=data.entry;floor.path_points=data.path_points;
+    Campaign game(db,std::move(floor),hero,origin,"Test",130);
+    game.begin();
+    auto walk=load_walk(*db,data.area);
+    auto geometry=load_geometry(*db,data.area);
+    Movement world;world.rebuild(geometry,db.get());
+    Navigation paths;paths.attach(game,walk,world);
+    auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+    auto node=[&](std::size_t i){
+        auto& mark=data.path_points.at(i);
+        Position p{mark.x,mark.y,data.entry.z};
+        check(walk.snap(p),"Path point not on walkmesh");
+        return Pose{p.x,p.y,p.z};
+    };
+    auto d=[](const Pose& a,const Pose& b){return std::hypot(a.x-b.x,a.y-b.y);};
+    auto& pc=*game.get(game.player);
+    pc.pose=node(0);
+    auto goal=node(5);
+    for(unsigned i=0;i<1400&&d(pc.pose,goal)>.15f;++i){
+        auto before=pc.pose;
+        game.now+=.05;
+        game.advance(pc,goal,.17f);
+        check(d(before,pc.pose)<.2f,"NPC skipped a navigation segment");
+        Position p{pc.pose.x,pc.pose.y,pc.pose.z};
+        check(walk.snap(p)&&std::abs(p.z-pc.pose.z)<.01f,"NPC left walkable floor");
+    }
+    check(d(pc.pose,goal)<.15f,"PC PTH did not route through connected rooms");
+    pc.pose=node(22);auto bridge_exit=node(47);
+    float far_y=pc.pose.y;
+    for(int i=0;i<360&&d(pc.pose,bridge_exit)>.15f;++i){
+        game.now+=.05;
+        game.advance(pc,bridge_exit,.17f);
+        far_y=std::max(far_y,pc.pose.y);
+    }
+    check(far_y>148&&d(pc.pose,bridge_exit)<.15f,"Route across bridge did not go around railing");
+    auto start=node(8);
+    pc.pose=node(7);
+    Blocker box;
+    box.origin={(start.x+pc.pose.x)/2,(start.y+pc.pose.y)/2,start.z};
+    box.halfWidth=box.halfDepth=.45f;
+    world.blockers.push_back(box);
+    ObjectSpawn ally;ally.pose=start;ally.max_hp=ally.hp=50;
+    auto companion=game.add(ally);
+    game.story.party.push_back(companion);
+    auto& npc=*game.get(companion);
+    game.solo=true;
+    for(int i=0;i<20;++i)game.tick(.05f);
+    check(d(npc.pose,start)==0,"Companion ignored solo mode");
+    game.solo=false;
+    float offset=0;
+    for(int i=0;i<100&&d(npc.pose,pc.pose)>1.7f;++i){
+        game.tick(.05f);
+        auto ax=std::abs(npc.pose.x-box.origin.x),ay=std::abs(npc.pose.y-box.origin.y);
+        check(ax>=.45f||ay>=.45f,"Companion passed through dynamic blocker");
+        offset=std::max(offset,ax);
+    }
+    check(offset>.45f&&d(npc.pose,pc.pose)<=1.7f,"Companion failed detour");
+    using V=ncs::Value;
+    auto call=[&](std::string_view name,std::vector<V> args){
+        auto id=game.actions.find(name);check(id>=0,"Missing PC declaration");
+        ncs::Call command;
+        command.self=pc.id;command.name=name;command.result=game.actions.at(id).result;
+        command.id=static_cast<std::uint16_t>(id);command.args=std::move(args);
+        return game.dispatch(command);
+    };
+    auto subject=V::obj(companion),observer=V::obj(pc.id);
+    npc.faction=5;
+    check(call("GetIsNeutral",{subject,observer}).i==1,"Neutral faction");
+    call("AdjustReputation",{subject,observer,V::integer(-50)});
+    check(call("GetIsEnemy",{subject,observer}).i==1,"Changed reputation");
+    game.line_of_sight=[](const Pose&,const Pose&){return false;};
+    check(!call("GetObjectSeen",{subject,observer}).i&&call("GetObjectHeard",{subject,observer}).i,
+          "Sight and hearing should differ behind a wall");
+    game.line_of_sight={};npc.pose=goal;
+    check(!call("GetObjectSeen",{subject,observer}).i&&!call("GetObjectHeard",{subject,observer}).i,
+          "Perception should have bounded range without a renderer");
+    // A paused dialogue can release hit-point protection between a queued
+    // cinematic attack and its actual impact.
+    game.talk.cursor.active=game.talk.paused=true;
+    npc.hp=10;npc.min_one_hp=true;
+    call("CutsceneAttack",{subject,V::integer(239),V::integer(1),V::integer(40)});
+    game.tick(.1f);game.tick(.25f);
+    check(npc.hp==10,"Premature cinematic impact");
+    npc.min_one_hp=false;game.tick(.25f);
+    check(npc.dying&&npc.killed_by==pc.id,"Cinematic attack during pause");
+    game.talk.cursor.active=game.talk.paused=false;
+    game.story.party={pc.id};
+    pc.hp=pc.max_hp=100;
+    auto point=node(7);
+    auto region=[&](ObjectKind kind) {
+        ObjectSpawn def;def.kind=kind;def.pose=point;
+        for(auto xy:{std::pair{-1,-1},{1,-1},{1,1},{-1,1}})def.polygon.push_back({point.x+xy.first,point.y+xy.second,point.z});
+        return def;
+    };
+    auto trap=region(ObjectKind::Trigger);
+    trap.trap=trap.trap_once=trap.trap_detectable=trap.trap_disarmable=true;
+    trap.trap_type=3;trap.faction=13;
+    auto mine=game.add(trap);
+    game.move_to(point.x,point.y,point.z,0);
+    check(!game.get(mine)->trap&&pc.hp<100&&pc.hp>=82,"Fragmentation trap script");
+    game.move_to(start.x,start.y,start.z,0);
+    auto second_mine=game.add(trap);
+    pc.skills[1]=30;
+    game.tick(.25f);game.tick(.25f);game.tick(.25f);
+    check(game.get(second_mine)->trap_known&&game.interact(second_mine)&&!game.get(second_mine)->trap,
+          "Mine detection and disarm");
+    auto encounter=region(ObjectKind::Encounter);
+    encounter.choices.push_back({"g_kinrath01",6,false});
+    encounter.max_creatures=encounter.recommended_creatures=2;
+    encounter.spawn_points={start};
+    auto zone=game.add(encounter);
+    game.move_to(point.x,point.y,point.z,0);
+    std::vector<Id> spawned;
+    for(auto& [id,e]:game.entities)if(e.encounter_id==zone&&e.encounter)spawned.push_back(id);
+    check(spawned.size()==2,"Encounter spawn roster");
+    for(auto id:spawned)game.remove(id);
+    game.tick(.25f);game.tick(.25f);game.tick(.25f);
+    check(!game.get(zone)->active,"Encounter exhaustion");
+    check(game.faults.empty()&&game.missing.empty(),"Navigation host errors");
+}

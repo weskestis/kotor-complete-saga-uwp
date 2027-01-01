@@ -172,6 +172,54 @@ struct Screen {
             return true;
         }catch(const std::exception&){return false;}
     }
+    struct MapCache {
+        ComPtr<ID2D1Bitmap1> image;
+        unsigned width=0,height=0;
+        std::uint64_t revision=0;
+    } local_map,area_map;
+    void reset_maps(){local_map={};area_map={};}
+    void map_view(k1::Campaign& game,bool small){
+        if(!icons)icons=std::make_unique<k1::TextureSource>(*game.db,true);
+        auto& frame=game.automap.frame(game,*icons,small);
+        if(!frame.width||!frame.height||frame.pixels.empty()){
+            if(!small)label(149,321,30,dim,"No map for this area");
+            return;
+        }
+        auto& cache=small?local_map:area_map;
+        if(!cache.image||cache.width!=frame.width||cache.height!=frame.height){
+            cache.image.Reset();cache.width=frame.width;cache.height=frame.height;cache.revision=0;
+            auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
+            check(d2->CreateBitmap(D2D1::SizeU(frame.width,frame.height),nullptr,0,&props,cache.image.GetAddressOf()));
+        }
+        if(!cache.revision||cache.revision!=frame.revision){
+            check(cache.image->CopyFromMemory(nullptr,frame.pixels.data(),frame.width*4));
+            cache.revision=frame.revision;
+        }
+        const float scale=small?208.f/frame.width:std::min(1000.f/frame.width,621.f/frame.height);
+        const float x=small?1589.f:171.f,y=small?91.f:274.f;
+        const float w=scale*frame.width,h=scale*frame.height;
+        fill(x-5,y-5,w+10,h+10,0x0d2939,.89f);
+        auto box=D2D1::RectF(x,y,x+w,y+h);
+        d2->DrawBitmap(cache.image.Get(),&box,small?.84f:1.f,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
+        int count=0;
+        for(auto& m:frame.markers){
+            if(m.x<0||m.y<0||m.x>1||m.y>1)continue;
+            float xx=x+w*m.x,yy=y+h*m.y;
+            if(m.party){
+                unsigned color=m.leader?gold:mint;
+                fill(xx-6,yy-6,12,12,bg);
+                fill(xx-4,yy-4,8,8,color);
+                if(m.leader)for(int i=0;i<12;++i)fill(xx-2+i*m.dx,yy-2+i*m.dy,4,4,color);
+            }else if(!small){
+                ++count;
+                fill(xx-11,yy-12,27,28,0x164655);
+                label(xx-8,yy-12,18,paper,to_string(count),26);
+                if(count<=12)label(1212,272+46.f*(count-1),24,mint,to_string(count)+"     "+m.text,544);
+            }else fill(xx-2,yy-2,5,5,paper);
+        }
+        if(small)fill(x-5,y+h+3,w+10,2,mint,.8f);
+    }
     void trim() {
         ctx->ClearState(); ctx->Flush();
         ComPtr<IDXGIDevice3> device;
@@ -241,6 +289,7 @@ struct Lab {
         btn.held=p.RightTrigger>.32||(bits&static_cast<unsigned>(B::A));
         btn.a=hit(B::A);btn.b=hit(B::B);btn.x=hit(B::X);btn.y=hit(B::Y);
         btn.lb=hit(B::LeftShoulder);btn.rb=hit(B::RightShoulder);
+        btn.map=hit(B::LeftThumbstick);btn.powers=hit(B::RightThumbstick);
         btn.menu=hit(B::Menu);btn.view=hit(B::View);
         btn.up=hit(B::DPadUp);btn.down=hit(B::DPadDown);btn.left=hit(B::DPadLeft);btn.right=hit(B::DPadRight);
         auto axis=[](double v){return std::abs(v)<.17?0.f:float(std::copysign((std::abs(v)-.17)/.83,v));};
@@ -291,12 +340,12 @@ struct Lab {
         }
     }
     void to_title(){
-        playback.stop();playback.pause(false);play.reset();screen->rooms.reset();
+        playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
         state->game.reset();row=0;tab=0;page=Page::Title;clip.clear();movie={};notice=0;
     }
     void start(){
         playback.stop();playback.pause(false);
-        screen->rooms.reset();revision=0;shot=0;movie={};clip.clear();play.reset();
+        screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
         if(page==Page::Start){
             state->choice=hero->choice;state->hero=hero->hero;
             state->start(hero->name,hero->appearance(),[&](k1::Entity& e){hero->apply(e);});
@@ -553,16 +602,16 @@ struct Lab {
             g.label(1000,314,38,paper,pc->name);
             g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP");
             g.label(1000,462,27,dim,"Credits      "+to_string(game.get(game.player)->credits));
-            g.paragraph(1000,635,26,dim,"Left stick    Move\nRight stick    Look\nLB / RB    Change target\nLeft / Right    Switch party member\nView    Hide interface",720,215);
+            g.paragraph(1000,635,26,dim,"Left stick    Move / Press for map\nRight stick    Look / Press for actions\nLB / RB    Change target\nLeft / Right    Switch party member\nView    Hide interface",720,215);
         }else if(p==Panel::Dead){
             heading(g,"CAMPAIGN","Game over","A    Load game          Left / Right    Save slot          B    Main menu");
             g.label(150,340,35,paper,slot_name()+(fs::exists(save_file())?"":"    Empty"));
-        }else if(p==Panel::Cards||p==Panel::Workshop||p==Panel::Galaxy){
-            bool cards=p==Panel::Cards,galaxy=p==Panel::Galaxy;
-            auto& labels=galaxy?play->galaxy.options:cards?play->cards.options:play->workshop.options;
-            auto& body=galaxy?play->galaxy.text:cards?play->cards.text:play->workshop.text;
-            auto& title=galaxy?play->galaxy.title:cards?play->cards.title:play->workshop.title;
-            heading(g,galaxy?"GALAXY MAP":cards?"PAZAAK":"WORKBENCH",title,cards?
+        }else if(p==Panel::Cards||p==Panel::Training||p==Panel::Workshop||p==Panel::Galaxy){
+            bool training=p==Panel::Training,cards=p==Panel::Cards,galaxy=p==Panel::Galaxy;
+            auto& labels=training?play->levels.options:galaxy?play->galaxy.options:cards?play->cards.options:play->workshop.options;
+            auto& body=training?play->levels.text:galaxy?play->galaxy.text:cards?play->cards.text:play->workshop.text;
+            auto& title=training?play->levels.title:galaxy?play->galaxy.title:cards?play->cards.title:play->workshop.title;
+            heading(g,training?"LEVEL UP":galaxy?"GALAXY MAP":cards?"PAZAAK":"WORKBENCH",title,cards?
                       "A    Select          Left / Right    Wager          B    Back":"A    Select          B    Cancel");
             auto offset=first(n,labels.size());
             for(auto i=offset;i<labels.size()&&i<offset+10;++i)
@@ -573,6 +622,26 @@ struct Lab {
                 g.label(1184,352,39,mint,selected.name,522);
                 g.paragraph(905,539,25,paper,selected.description,849,334);
             }else g.paragraph(902,272,26,paper,body,849,599);
+        }else if(p==Panel::Abilities){
+            heading(g,"COMBAT",pc->name,"A    Use action          Y    Toggle solo mode          B    Return");
+            auto& list=play->moves;
+            auto start=first(n,list.size());
+            if(list.empty())g.label(150,354,29,dim,"No available combat feats or powers");
+            for(auto i=start;i<list.size()&&i<start+10;++i)
+                g.choice(148,274+60.f*(i-start),741,list[i].title,n==i);
+            if(n<list.size()){
+                auto& ability=list[n];
+                g.picture(*state->database,ability.icon,949,274,96,96);
+                g.label(1071,285,33,paper,ability.title,645);
+                if(ability.power)g.label(1071,333,24,mint,"Cost    "+to_string(ability.cost)+" FP");
+                auto actor=ability.offensive?game.get(play->target):pc;
+                g.label(949,408,26,gold,actor?"Target    "+actor->name:"Select an enemy first");
+                g.paragraph(949,470,25,paper,ability.text,811,311);
+            }
+            g.label(951,849,24,dim,game.solo?"Solo mode":"Party mode");
+        }else if(p==Panel::Map){
+            heading(g,"DATAPAD",state->location,"B    Return");
+            g.map_view(game,false);
         }else if(p==Panel::Journal){
             heading(g,"DATAPAD","Journal","D-pad    Select quest          B    Return");
             auto entries=game.growth.journal(game);
@@ -695,6 +764,7 @@ struct Lab {
         else if(!play->hide&&play->fade<.95f){
             auto pc=game.get(game.leader);
             if(!pc)return;
+            g.map_view(game,true);
             g.fill(107,816,403,168,bg,.9f);
             g.fill(107,816,403,3,mint);
             g.label(128,836,31,paper,pc->name,353);

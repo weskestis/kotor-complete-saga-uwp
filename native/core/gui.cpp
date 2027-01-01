@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "gui.hpp"
+#include "archive.hpp"
+#include "campaign.hpp"
+#include "texture.hpp"
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+
+namespace k1 {
+namespace {
+using archive::Gff;
+using archive::U32;
+using archive::absent;
+using archive::lower;
+std::array<float,3> tint(const Gff& g,U32 row) {
+    if(!g.has(row,"COLOR"))return {{1,1,1}};
+    auto v=g.vector(row,"COLOR",false);
+    return {{v[0],v[1],v[2]}};
+}
+GuiBorder border(const Gff& g,U32 row) {
+    if(row==absent)return {};
+    return {g.ref(row,"CORNER",false),g.ref(row,"EDGE",false),g.ref(row,"FILL",false),
+            g.integer(row,"FILLSTYLE"),g.integer(row,"DIMENSION"),g.integer(row,"INNEROFFSET"),
+            tint(g,row),g.integer(row,"PULSING")!=0};
+}
+GuiControl control(const Resources& db,const Gff& g,U32 row,int depth=0) {
+    archive::ensure(depth<4,"Invalid nested GUI control");
+    GuiControl c;
+    c.type=g.integer(row,"CONTROLTYPE");
+    c.id=g.integer(row,"ID",-1);
+    c.tag=g.text(row,"TAG",false);
+    c.parent=g.text(row,"Obj_Parent",false);
+    c.parent_id=g.integer(row,"Obj_ParentID",-1);
+    c.layer=g.integer(row,"Obj_Layer");
+    c.color=tint(g,row);
+    auto bounds=g.child("EXTENT",row);
+    if(bounds!=absent)c.rect={float(g.integer(bounds,"LEFT")),float(g.integer(bounds,"TOP")),
+                              float(g.integer(bounds,"WIDTH")),float(g.integer(bounds,"HEIGHT"))};
+    c.border=border(g,g.child("BORDER",row));
+    c.highlight=border(g,g.child("HILIGHT",row));
+    c.selected=border(g,g.child("SELECTED",row));
+    c.highlight_selected=border(g,g.child("HILIGHTSELECTED",row));
+    c.progress=border(g,g.child("PROGRESS",row));
+    if(auto t=g.child("TEXT",row);t!=absent) {
+        c.text_color=tint(g,t);
+        c.font=g.ref(t,"FONT",false);
+        c.alignment=g.integer(t,"ALIGNMENT");
+        c.pulse=g.integer(t,"PULSING")!=0;
+        auto ref=g.field(t,"STRREF",4,absent);
+        c.text=ref==absent?g.text(t,"TEXT",false):db.text(ref);
+    }
+    if(auto r=g.child("MOVETO",row);r!=absent)
+        c.move={{g.integer(r,"LEFT",-1),g.integer(r,"RIGHT",-1),g.integer(r,"UP",-1),g.integer(r,"DOWN",-1)}};
+    for(auto sub:{"PROTOITEM","SCROLLBAR"})
+        if(auto r=g.child(sub,row);r!=absent)c.children.push_back(control(db,g,r,depth+1));
+    if(auto r=g.child("THUMB",row);r!=absent)c.thumb=g.ref(r,"IMAGE",false);
+    if(auto r=g.child("DIR",row);r!=absent)c.direction=g.ref(r,"IMAGE",false);
+    c.value=g.integer(row,"CURVALUE");
+    c.maximum=g.integer(row,"MAXVALUE");
+    c.padding=g.integer(row,"PADDING");
+    c.loop=g.integer(row,"LOOPING")!=0;
+    c.checked=g.integer(row,"ISSELECTED")!=0;
+    c.from_left=g.integer(row,"STARTFROMLEFT")!=0;
+    return c;
+}
+std::string indexed(std::string prefix,int index) {
+    if(index<1 || index>999)return {};
+    auto suffix=std::to_string(index);
+    suffix.insert(0,3-suffix.size(),'0');
+    return lower(prefix)+"_"+suffix;
+}
+bool allowed(const Campaign& g) {
+    if(g.module.unescapable || g.busy() || g.restricted || g.now<g.input_after || g.minigame_command)
+        return false;
+    for(auto id:g.story.party)if(auto e=g.get(id);e && e->target)return false;
+    for(auto& [id,e]:g.entities)if(!e.removed && e.active && !e.dying && e.target && g.party_member(e.target))
+        return false;
+    return true;
+}
+}
+
+GuiLayout::GuiLayout(const Resources& db,std::string resref) {
+    auto data=db.read(std::move(resref),2047);
+    Gff g(archive::view(data),"GUI V3.2");
+    root=control(db,g,0);
+    for(auto row:g.list("CONTROLS",true))controls.push_back(control(db,g,row));
+}
+const GuiControl* GuiLayout::find(std::string tag) const {
+    auto key=lower(tag);
+    for(auto& c:controls)if(lower(c.tag)==key)return &c;
+    return nullptr;
+}
+const GuiControl* GuiLayout::find(int id) const {
+    if(id<0)return nullptr;
+    for(auto& c:controls)if(c.id==id)return &c;
+    return nullptr;
+}
+GuiRect GuiLayout::fit(const GuiControl& c,float width,float height) const {
+    if(width<=0 || height<=0 || root.rect.width<=0 || root.rect.height<=0)return {};
+    // Control rectangles are already absolute within the GUI, including
+    // controls belonging to a parent button. Avoid translating them twice.
+    auto scale=std::min(width/root.rect.width,height/root.rect.height);
+    return {(width-root.rect.width*scale)*.5f+(c.rect.left-root.rect.left)*scale,
+            (height-root.rect.height*scale)*.5f+(c.rect.top-root.rect.top)*scale,
+            c.rect.width*scale,c.rect.height*scale};
+}
+
+GuiIcons::GuiIcons(const Resources& db):items_(db.table("baseitems")),portraits_(db.table("portraits")) {}
+std::string GuiIcons::item(TextureSource& gui,const Entity& e) const {
+    const auto& it=e.item;
+    if(e.kind!=ObjectKind::Item || it.base_item<0 || static_cast<std::size_t>(it.base_item)>=items_.rows())
+        return {};
+    auto prefix="i"+items_.get(it.base_item,"itemclass");
+    for(int variation:{it.model_variation,it.texture_variation,1}) {
+        auto ref=indexed(prefix,variation);
+        if(!ref.empty() && gui.has(ref))return ref;
+    }
+    auto standard=lower(items_.get(it.base_item,"defaulticon"));
+    return !standard.empty() && gui.has(standard)?standard:std::string{};
+}
+std::string GuiIcons::portrait(TextureSource& gui,const Entity& e) const {
+    if(e.kind!=ObjectKind::Creature || e.portrait<0 || static_cast<std::size_t>(e.portrait)>=portraits_.rows())
+        return {};
+    auto variation=e.alignment<10?"baseresrefvvve":e.alignment<20?"baseresrefvve":
+                   e.alignment<30?"baseresrefve":e.alignment<40?"baseresrefe":"baseresref";
+    for(auto key:{variation,"baseresref"}) {
+        auto ref=lower(portraits_.get(e.portrait,key));
+        if(!ref.empty() && gui.has(ref))return ref;
+    }
+    return {};
+}
+
+bool Credits::begin(const Resources& db,const ncs::Call& call) {
+    if(call.name!="StartCreditSequence")return false;
+    transparent=!call.args.empty() && call.args.front().i!=0;
+    lines_.clear();
+    offset_=0;
+    const auto table=db.table("credits");
+    float y=1;
+    for(std::size_t i=0;i<table.rows();++i) {
+        std::istringstream block(db.text(table.integer(i,"name")));
+        std::string row;
+        bool heading=true;
+        while(std::getline(block,row)) {
+            if(!row.empty() && row.back()=='\r')row.pop_back();
+            if(row.empty()) {
+                y+=.023f;
+                heading=true;
+            } else {
+                lines_.push_back({row,y,heading});
+                y+=heading?.052f:.041f;
+                heading=false;
+            }
+        }
+        y+=.045f;
+    }
+    running_=!lines_.empty();
+    return running_;
+}
+void Credits::tick(float seconds) {
+    if(!running_ || !std::isfinite(seconds) || seconds<=0)return;
+    offset_+=seconds*.135f;
+    if(offset_>lines_.back().y+.1f)running_=false;
+}
+std::vector<CreditLine> Credits::visible() const {
+    std::vector<CreditLine> result;
+    if(!running_)return result;
+    for(auto& line:lines_) {
+        if(line.y-offset_>1.05f)break;
+        if(line.y-offset_>=-.06f)result.push_back({line.text,line.y-offset_,line.heading});
+    }
+    return result;
+}
+
+bool ReturnToBase::begin(Campaign& game) {
+    open_=false;
+    title=game.db->text(38550);
+    text.clear();
+    options.clear();
+    area_=game.code;
+    if(!allowed(game) || !game.module.has("k_sup_guiopen",2010,game.db.get()) ||
+       !game.module.has("k_sup_gohawk",2010,game.db.get()))return false;
+    game.can_return=false;
+    game.run("k_sup_guiopen",Campaign::player,{Campaign::player});
+    if(game.return_string>0)title=game.db->text(game.return_string);
+    if(!game.can_return || game.return_query<=0)return false;
+    text=game.expand(game.db->text(game.return_query));
+    options={title,game.db->text(1581)};
+    open_=true;
+    return true;
+}
+void ReturnToBase::cancel(Campaign&) {
+    open_=false;
+    options.clear();
+}
+bool ReturnToBase::choose(Campaign& game,std::size_t index) {
+    if(!open_ || index>=options.size())return false;
+    cancel(game);
+    if(index==1)return true;
+    if(!allowed(game) || !game.can_return || game.code!=area_)return false;
+    // This script owns the saved waypoint, party healing, ambush checks and
+    // destination. A direct jump would skip its plot and transit validation.
+    game.run("k_sup_gohawk",Campaign::player,{Campaign::player});
+    return true;
+}
+} // namespace k1

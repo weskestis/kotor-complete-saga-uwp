@@ -63,6 +63,8 @@ struct ObjectSpawn {
         type = 0, trap_type = 0, disarm_dc = 0, detect_dc = 0;
     float bearing = 0, challenge = 0;
     int perception_range = 11;
+    bool trap_detectable=false, trap_disarmable=false;
+    int recommended_creatures=0, difficulty_index=2, spawn_option=0;
     std::array<int,6> abilities{};
     std::array<int,8> skills{};
     std::array<int,3> save_bonus{};
@@ -106,10 +108,16 @@ struct PathPoint {
     float x = 0, y = 0;
     std::vector<std::size_t> links;
 };
+struct AreaMap {
+    int resolution=0, axis=0, zoom=1;
+    float wx1=0,wy1=0,wx2=0,wy2=0;
+    float mx1=0,my1=0,mx2=0,my2=0;
+};
 
 // Every loaded module owns its original script, dialogue and template bytes.
 // Instances in objects are distinct even when they use the same template.
 struct Module {
+    AreaMap map;
     std::string area, tag, on_enter;
     std::uint32_t name_ref = 0xffffffffu;
     Pose entry;

@@ -135,6 +135,7 @@ void Campaign::begin() {
     }
     run(module.on_client_enter,module_id,{player});
     run(module.on_enter,area,{leader});
+    automap.explore(*this);
     tick_tasks(0);
     process_talk();
 }

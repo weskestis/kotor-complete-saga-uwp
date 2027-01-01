@@ -6,6 +6,7 @@
 #include "catalog.hpp"
 #include "inventory.hpp"
 #include "progression.hpp"
+#include "automap.hpp"
 #include "module.hpp"
 #include "ncs.hpp"
 #include "resources.hpp"
@@ -20,6 +21,10 @@ struct Entity : ObjectSpawn {
     Id id=0, owner=0, target=0, last_user=0, last_enemy=0, killed_by=0;
     std::string name;
     bool encounter=false, destroyable=true, raiseable=true, selectable_dead=false;
+    Id encounter_id=0;
+    int encounter_count=0;
+    bool encounter_started=false, trap_known=false, stealth=false;
+    double reset_at=0;
     bool drop=true, infinite=false;
     bool removed=false, open=false, commandable=true, dying=false, spawned=false;
     int skill_points=0;
@@ -30,7 +35,7 @@ struct Entity : ObjectSpawn {
     std::vector<Id> inventory;
     std::map<int,int> flags,numbers;
     std::map<int,int> reputation;
-    int last_damage=0, last_attack_action=0, last_attack_result=0;
+    int last_damage=0, last_damage_type=7, last_attack_action=0, last_attack_result=0;
     Id last_damager=0;
     bool non_equippable=false;
     int level() const;
@@ -85,6 +90,7 @@ public:
     Effects magic;
     InventoryRules gear{*db};
     Advancement growth{*db};
+    Automap automap;
     Rules rules=load_rules(*db);
     ncs::Actions actions;
     Module module;
@@ -108,6 +114,7 @@ public:
     int rumble=-1, return_string=0, return_query=0;
     int last_pazaak=0, selected_planet=-1, sub_screen=-1;
     std::vector<int> pazaak_deck;
+    std::set<int> tutorials;
     int stealth_max=0, stealth_xp=0, stealth_decrement=0;
     bool stealth_enabled=false;
     std::map<int,bool> planet_available,planet_selectable;
@@ -153,7 +160,7 @@ public:
     bool unlock(Id id);
     void move_to(float x,float y,float z,float yaw);
     Id nearest_usable(float radius=3.2f) const;
-    void damage(Id victim,int amount,Id by);
+    void damage(Id victim,int amount,Id by,int type=7);
     void attack(Id source,Id target);
     void add_quest(const std::string& category,int value,bool force=false);
     void start_talk(Id owner,std::string ref);
@@ -199,6 +206,11 @@ private:
     void speak(std::string words,int ref=-1);
     void signal_speech(Id speaker,const std::string& words,int volume);
     void companions(float dt,bool assess);
+    void encounters();
+    void start_encounter(Entity& region,Entity& party_leader);
+    void trigger_trap(Entity& trap,Entity& subject);
+    void detect_traps();
+    bool disarm(Entity& trap,Entity& subject,bool recover=false);
     void schedule(const ncs::Call& call);
     void tick_tasks(float dt);
     void tick_combat(float dt);

@@ -62,6 +62,8 @@ void test_save_pc(const fs::path& root) {
     g.story.locations["position"]=player.pose;
     player.flags[47]=1;
     g.pazaak_deck={0,0,1,1,2,2,3,3,4,4};
+    g.automap.reveal(g,g.module.map.wx2,g.module.map.wy2,3);
+    g.sound_variance[player.id]=1.25f;
     player.credits=21;
     g.entities.at(locker).open=true;
     g.save(slot);
@@ -71,7 +73,8 @@ void test_save_pc(const fs::path& root) {
             restored->story.visited==g.story.visited && restored->code==g.code &&
             restored->entities.size()==g.entities.size() && restored->pending()==g.pending() &&
             restored->rng==g.rng && restored->now==g.now && restored->scripts_run==g.scripts_run &&
-            restored->pazaak_deck==g.pazaak_deck,
+            restored->pazaak_deck==g.pazaak_deck && restored->sound_variance==g.sound_variance &&
+            restored->automap.discovered(*restored,g.module.map.wx2,g.module.map.wy2),
             "Saved campaign state changed");
     auto& saved=restored->entities.at(Campaign::player);
     require(saved.flags==player.flags && saved.credits==21 && saved.pose.x==player.pose.x &&

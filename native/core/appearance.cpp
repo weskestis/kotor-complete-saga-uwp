@@ -76,7 +76,11 @@ std::string Appearance::skin(const std::string& root,int variation) const {
 ModelSpec Appearance::model(const Campaign& game,const Entity& e) const {
     ModelSpec spec;
     int id=e.appearance;
-    if(e.kind==ObjectKind::Door) {
+    if(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known){
+        auto traps=db_.table("traps");
+        if(row(traps,e.trap_type))spec.body=field(traps,e.trap_type,"model");
+        if(!spec.body.empty()&&!exists(spec.body))spec.body.clear();
+    } else if(e.kind==ObjectKind::Door) {
         if(id && row(tile_doors_,id) && tile_doors_.integer(id,"visiblemodel",1))
             spec.body=field(tile_doors_,id,"model");
         if(spec.body.empty() && row(doors_,e.generic_type) && doors_.integer(e.generic_type,"visiblemodel",1))

@@ -136,6 +136,8 @@ ObjectSpawn decode_spawn(ObjectKind kind, const std::string& ref, const Gff& g, 
     if (kind==K::Trigger || kind==K::Door || kind==K::Placeable) {
         o.trap=n("TrapFlag")!=0;
         o.trap_once=n("TrapOneShot")!=0;
+        o.trap_detectable=n("TrapDetectable")!=0;
+        o.trap_disarmable=n("TrapDisarmable")!=0;
         o.trap_type=n("TrapType");
         o.disarm_dc=n("DisarmDC");
         o.detect_dc=n("TrapDetectDC");
@@ -185,6 +187,9 @@ ObjectSpawn decode_spawn(ObjectKind kind, const std::string& ref, const Gff& g, 
         o.map_note_ref=g.localized("MapNote",0,false);
     } else if (kind==K::Encounter) {
         o.max_creatures=n("MaxCreatures");
+        o.recommended_creatures=n("RecCreatures");
+        o.difficulty_index=n("DifficultyIndex",2);
+        o.spawn_option=n("SpawnOption");
         o.respawns=n("Respawns");
         o.reset=n("Reset")!=0;
         o.reset_time=n("ResetTime");
@@ -472,6 +477,11 @@ Module parse_module(const Bytes& area_rim,const Bytes& template_rim,const Resour
 
     // 0901 area_load_0050e190 reads the properties and rooms before objects.
     const Gff area(resource(result.area, 2012), "ARE V3.2");
+    if(auto row=area.child("Map");row!=absent) {
+        result.map={area.integer(row,"MapResX"),area.integer(row,"NorthAxis"),area.integer(row,"MapZoom",1),
+            area.number(row,"WorldPt1X"),area.number(row,"WorldPt1Y"),area.number(row,"WorldPt2X"),area.number(row,"WorldPt2Y"),
+            area.number(row,"MapPt1X"),area.number(row,"MapPt1Y"),area.number(row,"MapPt2X"),area.number(row,"MapPt2Y")};
+    }
     result.name_ref = area.localized("Name");
     result.tag = area.text(0, "Tag");
     result.on_enter = area.ref(0, "OnEnter", false);

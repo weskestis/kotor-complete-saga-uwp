@@ -2,6 +2,7 @@
 #pragma once
 #include "appearance.hpp"
 #include "campaign.hpp"
+#include "combat_view.hpp"
 #include "catalog.hpp"
 #include "geometry.hpp"
 #include "media_index.hpp"
@@ -20,6 +21,7 @@ struct Session {
     Movement movement;
     Navigation navigator;
     Minigame mini;
+    CombatView combat;
     std::unique_ptr<Campaign> game;
     std::unique_ptr<Appearance> appearance;
     std::unique_ptr<MediaIndex> media;

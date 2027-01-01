@@ -4,7 +4,7 @@
 #include <cmath>
 
 namespace k1 {
-void Campaign::damage(Id victim,int amount,Id by) {
+void Campaign::damage(Id victim,int amount,Id by,int type) {
     auto target=get(victim);
     if(!target||target->dying||amount<=0)return;
     target->last_enemy=by;
@@ -12,7 +12,7 @@ void Campaign::damage(Id victim,int amount,Id by) {
     const int before=target->hp;
     const auto floor=target->min_one_hp?1:0;
     target->hp=std::max(floor,target->hp-std::max(0,amount-target->hardness));
-    target->last_damager=by;target->last_damage=before-target->hp;
+    target->last_damage_type=type;target->last_damager=by;target->last_damage=before-target->hp;
     bool dead=target->hp<=0;
     if(dead){target->dying=true;target->killed_by=by;target->target=0;}
     run(target->on_damaged,victim,{by});
@@ -37,10 +37,25 @@ void Campaign::attack(Id source,Id target) {
 void Campaign::tick_combat(float dt) {
     auto roll=[&](int sides){return std::uniform_int_distribution<int>(1,std::max(1,sides))(rng);};
     auto mod=[](int score){return ability_mod(static_cast<Byte>(std::clamp(score,0,255)));};
+    // A scripted conversation may pause until a nearby fight resolves.
+    // Only opposing NPCs already in the same engagement can continue then.
+    const bool staged=talk.cursor.active&&talk.paused;
     auto limit=next_id;
     for(auto& [id,e]:entities) {
-        if(id>=limit||busy())break;
+        if(id>=limit||!movies.empty()||!transition.module.empty()||
+           (talk.cursor.active&&!talk.paused)||staged!=talk.cursor.active)break;
         if(e.removed||e.kind!=ObjectKind::Creature||!e.active||e.dying)continue;
+        if(staged){
+            if(party_member(id))continue;
+            auto foe=get(e.target?e.target:e.last_enemy);
+            if(!foe||foe->dying||!foe->active||party_member(foe->id)||
+               (foe->target!=id&&foe->last_enemy!=id)||reputation(&e,foe)>10)continue;
+            auto& p=entities.at(leader).pose;
+            if(std::hypot(p.x-e.pose.x,p.y-e.pose.y)>24||(!e.target&&
+               std::hypot(foe->pose.x-e.pose.x,foe->pose.y-e.pose.y)>3.f))continue;
+            if(!e.target&&e.min_one_hp==foe->min_one_hp)continue;
+            e.target=foe->id;
+        }
         e.anim_time=std::max(0.f,e.anim_time-dt);
         e.cooldown=std::max(0.f,e.cooldown-dt);
         if(!e.target)continue;

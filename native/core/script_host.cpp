@@ -90,6 +90,15 @@ int Campaign::perception(const Entity* from,const Entity* target) const {
     float sight=static_cast<float>(ranges.integer(row,"primaryrange",20));
     if(!line_of_sight)sight=std::min(sight,20.f);
     const float hearing=static_cast<float>(ranges.integer(row,"secondaryrange",20));
+    if(target->stealth&&from->faction!=target->faction&&d>1.5f&&d<=std::max(sight,hearing)){
+        auto skill=[&](const Entity& e,int index,Ability ability){
+            const auto equipment=gear.stats(*this,e);
+            const auto buff=magic.stats(e.id);
+            return e.skills[index]+equipment.skills[index]+buff.skills[index]+
+                ability_mod(static_cast<Byte>(std::clamp(e.abilities[ability]+equipment.abilities[ability]+buff.abilities[ability],0,255)));
+        };
+        if(!magic.stats(from->id).see_invisible&&skill(*from,3,Wis)<skill(*target,2,Dex)+d*.25f)return 0;
+    }
     int mask=d<=hearing?2:0;
     if(d<=sight && (!magic.stats(target->id).invisible||magic.stats(from->id).see_invisible)
         && (!line_of_sight||line_of_sight(from->pose,target->pose)))mask|=1;
@@ -184,8 +193,13 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="IsCreditSequenceInProgress" || n=="GetLoadFromSaveGame")
         return answer(interface_command && interface_command(c));
+    if(n=="RevealMap"){
+        auto point=arg(0).v;
+        automap.reveal(*this,point.x,point.y,num(1));
+        return done;
+    }
     if(n=="StartCreditSequence" || n=="EndGame" || n=="ShowPartySelectionGUI" ||
-       n=="RevealMap" || n=="SetDialogPlaceableCamera" || n=="SetLockOrientationInDialog" ||
+       n=="SetDialogPlaceableCamera" || n=="SetLockOrientationInDialog" ||
        n=="SetLockHeadFollowInDialog" || n=="PlayRoomAnimation" || n=="DuplicateHeadAppearance" ||
        n=="OpenStore" || n=="PlayPazaak" || n=="ShowUpgradeScreen" || n=="ShowTutorialWindow" ||
        n=="ShowGalaxyMap" || n=="ShowLevelUpGUI" || n=="PauseGame" || n=="DoSinglePlayerAutoSave" ||
@@ -481,6 +495,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return done;
     }
     if(n=="GetCurrentStealthXP")return answer(stealth_xp);
+    if(n=="GetMaxStealthXP")return answer(stealth_max);
+    if(n=="GetStealthXPEnabled")return answer(stealth_enabled);
+    if(n=="GetStealthXPDecrement")return answer(stealth_decrement);
     if(n=="SetMaxStealthXP"){stealth_max=std::max(0,num(0));stealth_xp=stealth_max;return done;}
     if(n=="SetCurrentStealthXP"){stealth_xp=std::max(0,num(0));return done;}
     if(n=="SetStealthXPEnabled"){stealth_enabled=num(0)!=0;return done;}
@@ -618,11 +635,26 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="SetMapPinEnabled"){if(auto e=who(0))e->map_note_enabled=num(1)!=0;return done;}
     if(n=="SetEncounterActive"){if(auto e=who(1))e->active=num(0)!=0;return done;}
     if(n=="GetEncounterActive")return answer(who(0)&&who(0)->active);
+    if(n=="GetEncounterDifficulty")return answer(who(0)?who(0)->difficulty_index:0);
+    if(n=="SetEncounterDifficulty"){if(auto e=who(1))e->difficulty_index=std::clamp(num(0),0,4);return done;}
+    if(n=="GetEncounterSpawnsMax")return answer(who(0)?who(0)->respawns:0);
+    if(n=="SetEncounterSpawnsMax"){if(auto e=who(1))e->respawns=std::max(-1,num(0));return done;}
+    if(n=="GetEncounterSpawnsCurrent")return answer(who(0)?who(0)->encounter_count:0);
+    if(n=="SetEncounterSpawnsCurrent"){if(auto e=who(1))e->encounter_count=std::max(0,num(0));return done;}
+    if(n=="GetTrapDetectable")return answer(who(0)&&who(0)->trap&&who(0)->trap_detectable);
+    if(n=="GetTrapDisarmable")return answer(who(0)&&who(0)->trap&&who(0)->trap_disarmable);
+    if(n=="GetTrapFlagged"||n=="GetTrapDetectedBy")return answer(who(0)&&who(0)->trap_known);
+    if(n=="GetTrapKeyTag")return V::string(who(0)?who(0)->key_name:"");
+    if(n=="GetTrapCreator")return V::obj(who(0)?who(0)->owner:0);
+    if(n=="SetTrapDetectedBy"){
+        auto e=who(0);if(!e||!e->trap||!who(1))return answer(0);
+        e->trap_known=true;++model_revision;return answer(1);
+    }
     if(n=="GetTrapBaseType")return answer(who(0)?who(0)->trap_type:-1);
     if(n=="GetTrapOneShot")return answer(who(0)&&who(0)->trap_once);
     if(n=="GetTrapDisarmDC")return answer(who(0)?who(0)->disarm_dc:0);
     if(n=="GetTrapDetectDC")return answer(who(0)?who(0)->detect_dc:0);
-    if(n=="SetTrapDisabled"){if(auto e=who(0))e->trap=false;return done;}
+    if(n=="SetTrapDisabled"){if(auto e=who(0)){e->trap=false;++model_revision;}return done;}
     if(n=="YavinHackCloseDoor"){if(auto e=who(0);e&&e->kind==ObjectKind::Door)e->open=false;return done;}
     if(n=="GetIsDoorActionPossible"||n=="DoDoorAction"){
         auto e=who(0);
@@ -681,6 +713,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetLastKiller")return V::obj(self->killed_by);
     if(n=="GetLastDamager")return V::obj(self->last_damager);
     if(n=="GetTotalDamageDealt")return answer(self->last_damage);
+    if(n=="GetDamageDealtByType")return answer((self->last_damage_type&num(0))?self->last_damage:0);
     if(n=="GetLastPlayerDied")return V::obj(get(player)&&get(player)->dying?player:0);
     if(n=="GetLastAttackAction")return answer(who(0)?who(0)->last_attack_action:0);
     if(n=="GetLastAttackResult")return answer(who(0)?who(0)->last_attack_result:0);
@@ -799,7 +832,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="JumpToObject"){if(auto e=who(0))self->pose=e->pose;return done;}
     if(n=="JumpToLocation"){self->pose=locations[obj(0)];return done;}
     if(n=="PlayAnimation"){self->animation=num(0);self->anim_time=arg(2).f;return done;}
-    if(n=="CutsceneAttack"){self->animation=num(1);damage(obj(0),std::max(0,num(3)),self->id);return done;}
+    if(n=="CutsceneAttack"){schedule(c);return done;}
     if(n.substr(0,6)=="Action"){schedule(c);return done;}
     if(ncs::utility(c,done,rng,*db,module.minutes_per_hour))return done;
     ++missing[std::string(n)];

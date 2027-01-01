@@ -22,6 +22,13 @@ struct SpeechPose {
     std::uint8_t first=0,second=0;
     float blend=0,weight=0;
 };
+struct CombatSprite {
+    std::string texture;
+    Position start{},end{},color{1,1,1};
+    float size=.1f,alpha=1;
+    unsigned columns=1,rows=1,frame=0;
+    bool additive=true;
+};
 struct Instance {
     Position origin{};
     float yaw=0; // Radians from +Y toward +X. Actors face +Y at rest.
@@ -33,6 +40,9 @@ struct Instance {
     std::shared_ptr<const motion::Library> stunt{}; // Optional external DLG motion source.
     SpeechPose speech{};
     float pitch=0,roll=0; // Local roll, then pitch (+Y toward +Z), then yaw.
+    std::string weaponClip{};
+    float weaponTime=0;
+    std::vector<CombatSprite> bursts{};
 };
 struct ModelSpec {
     std::string body, skin, head, face;
@@ -90,6 +100,7 @@ Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
 // Model-local triangles of a hidden collision proxy, before placement.
 std::vector<Position> collision_mesh(const Resources& db,const std::string& model,
                                      const std::string& label="hitbump");
+std::vector<Emitter> load_emitters(const Resources& db,const std::string& model);
 void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance);
 void append_models(Geometry& scene,const Resources& db,
                    const std::vector<std::pair<ModelSpec, Instance>>& models);

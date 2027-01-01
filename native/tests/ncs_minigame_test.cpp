@@ -12,10 +12,11 @@ void test_minigames_pc(const std::filesystem::path& root) {
     auto origin=rules.choices.front();
     auto player=new_character(rules,origin.profession,rules.classes.at(origin.profession).recommended);
     auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
-    auto play=[&](std::string area,std::string destination,bool lose=false) {
+    auto play=[&](std::string area,std::string destination,bool lose=false,bool practice=false) {
         Campaign game(db,load_module(root,area,db.get()),player,origin,"Test",130);
         game.code=area;
         game.story.numbers["k_kotor_master"]=10;
+        if(practice)game.story.flags["k_hk47_simulation"]=1;
         bool ended=false,boost=false,obstacle=false;
         game.interface_command=[&](const ncs::Call& c){
             if(c.name=="EndGame")ended=true;
@@ -60,7 +61,9 @@ void test_minigames_pc(const std::filesystem::path& root) {
             pressed=fire;
         }
         check(game.faults.empty()&&game.missing.empty(),"Minigame script error");
-        check(game.transition.module==destination&&ended==lose,"Minigame outcome");
+        check(game.transition.module==destination&&ended==(lose&&!practice),"Minigame outcome");
+        if(practice)check(game.transition.waypoint=="K_MINI_GAME"&&!game.story.flags["k_hk47_simulation"],
+                          "Turret simulation return");
         if(h.race){
             check(h.gear==6&&h.progress>.999f&&h.seconds>10&&h.seconds<110,"Race finish");
             if(area=="tar_m03mg")check(boost&&obstacle&&game.story.flags["tar_swoop_run"],"Race collisions");
@@ -72,4 +75,5 @@ void test_minigames_pc(const std::filesystem::path& root) {
     play("manm26mg","manm26ab");
     play("m12ab","ebo_m12aa");
     play("m12ab","",true);
+    play("m12ab","ebo_m12aa",true,true);
 }

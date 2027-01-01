@@ -106,6 +106,7 @@ struct Model {
     std::string replacement;
     Attachments hooks{};
     std::string proxy{};
+    bool effectsOnly=false;
 
     // Static MDL property tracks have the same descriptor layout as the
     // motion curves. Read only the default value on the rest-pose node.
@@ -143,7 +144,7 @@ struct Model {
         const Size h=node+80;
         mdl.check(h,160);
         const auto update=mdl.name(h+32,32);
-        if(update!="fountain" && update!="single") return;
+        if(update!="fountain" && update!="single" && !(effectsOnly && update=="explosion")) return;
         Emitter p;
         p.texture=mdl.name(h+128,32);
         if(p.texture.empty()) return;
@@ -188,11 +189,46 @@ struct Model {
             default:break;
             }
         });
+        if(effectsOnly) {
+            scene.emitters.push_back(std::move(p));
+            require(scene.emitters.size()<=512,"Excessive visual-effect nodes");
+            return;
+        }
         if(!p.single && (p.rate<=0 || p.life<=0)) return;
         if(p.single && p.life<=0) p.life=p.fps>0 ? (p.last+1.f)/p.fps : 1.f;
         if(p.life>0 && scene.emitters.size()<2048) scene.emitters.push_back(std::move(p));
     }
 
+    void saber(Size h,const Transform& pose) {
+        // The blade has two strips in the MDL, each followed by space
+        // for a history of its motion. Only the current strips are solid.
+        mdl.check(h,344);
+        const Size n=mdl.word(h+304);
+        if(!n || !mdl.dword(h+12) || !mdl.data[h+313]) return;
+        require(n>=16 && !(n%2) && scene.vertices.size()+16<=3000000 &&
+                scene.indices.size()+36<=12000000 && scene.sections.size()<65536,
+                "Invalid blade geometry");
+        const Size xyz=mdl.dword(h+332),uv=mdl.dword(h+336),normal=mdl.dword(h+340);
+        mdl.check(xyz,n,12);mdl.check(uv,n,8);mdl.check(normal,n,12);
+        Section section;
+        section.start=static_cast<std::uint32_t>(scene.indices.size());
+        section.object=object;section.count=36;
+        section.base=mdl.name(h+88,32);
+        for(Size side=0;side<2;++side) {
+            const auto first=static_cast<std::uint32_t>(scene.vertices.size());
+            for(Size k=0;k<8;++k) {
+                const Size j=k+side*(n/2);
+                scene.vertices.push_back(pose.point(mdl.vector(xyz+12*j)));
+                scene.surfaces.push_back({pose.rotate(mdl.vector(normal+12*j)),
+                    mdl.uv(uv+j*8),mdl.uv(uv+j*8+4),0,0});
+            }
+            for(unsigned k=0;k<3;++k) {
+                const auto a=first+k;
+                scene.indices.insert(scene.indices.end(),{a,a+4,a+5,a,a+5,a+1});
+            }
+        }
+        scene.sections.push_back(std::move(section));
+    }
     void mesh(Size h, const Transform& pose) {
         mdl.check(h,332);
         const Size count=mdl.word(h+304), faces=mdl.dword(h+12);
@@ -286,7 +322,10 @@ struct Model {
         }
         // Include skinned actor surfaces in their rest pose. Room models keep
         // the original draw filter, excluding walkmeshes and effect geometry.
-        if (proxy.empty() && (flags&0x20) && !(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
+        if(!effectsOnly && proxy.empty() && (flags&0x20)) {
+            if(object>=0 && (flags&0x800)) saber(at+80,pose);
+            else if(!(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
+        }
         const Size children=mdl.dword(at+44), count=mdl.dword(at+48);
         require(count<=32768-visited.size(),"Too many MDL child nodes");
         if (count) mdl.check(children,count,4);
@@ -339,6 +378,21 @@ std::vector<Position> collision_mesh(const Resources& db,const std::string& mode
     triangles.reserve(g.indices.size());
     for(auto index:g.indices) triangles.push_back(g.vertices[index]);
     return triangles;
+}
+std::vector<Emitter> load_emitters(const Resources& db,const std::string& model) {
+    if(model.empty() || !db.has(model,2002)) return {};
+    auto bytes=db.read(model,2002);
+    View file{bytes.data(),bytes.size()};
+    file.check(0,12);
+    const auto length=file.dword(4);
+    file.check(12,length);
+    View body{bytes.data()+12,length};
+    require(body.dword(0)==4273776,"Expected a PC visual effect");
+    Geometry g;
+    Model parser{body,{nullptr,0},g,{},2000000,-1,{}};
+    parser.effectsOnly=true;
+    parser.node(body.dword(40),{},0);
+    return std::move(g.emitters);
 }
 
 Geometry load_geometry(const Resources& db, std::string layout) {

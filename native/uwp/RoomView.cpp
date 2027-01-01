@@ -290,12 +290,11 @@ struct RoomView::Impl {
         sprite.surfaceMode.y=1;
         ctx->UpdateSubresource(material.Get(),0,nullptr,&sprite,0,0);
         for(const auto& group:particles.draws) {
-            const auto& fx=emitters[group.index];
-            const auto image=textures.find(fx.texture);
+            const auto image=textures.find(*group.texture);
             if(image==textures.end()) continue;
             ID3D11ShaderResourceView* inputs[]={image->second.Get(),nullptr,nullptr};
             ctx->PSSetShaderResources(0,3,inputs);
-            ctx->OMSetBlendState(fx.additive ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
+            ctx->OMSetBlendState(group.additive ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
             ctx->Draw(static_cast<UINT>(group.count),static_cast<UINT>(group.first));
         }
     }
@@ -436,7 +435,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->areaLights=mesh.lights;
     next->actorLights.resize(mesh.instances.size());
     next->emitters=mesh.emitters;
-    if(!mesh.emitters.empty()) {
+    if(!mesh.emitters.empty() || mesh.textures.count("fx_spark")) {
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth=static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex));
         desc.Usage=D3D11_USAGE_DYNAMIC;

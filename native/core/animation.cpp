@@ -265,7 +265,7 @@ Choice resolve(const Library* lib,std::string_view name) {
     return c;
 }
 Choice select(const Library* lib,std::string_view name,bool weapon,float time,bool loop) {
-    Choice chosen=weapon ? find(lib,"powered") : resolve(lib,name);
+    Choice chosen=weapon ? find(lib,name.empty() ? "powered" : name) : resolve(lib,name);
     if(!chosen.clip && !weapon) {
         for(const char* fallback:{"pause1","cpause1","default","closed","pause","idle","creadyr"}) {
             chosen=find(lib,fallback);
@@ -319,6 +319,13 @@ struct Program final:Motion {
     std::vector<Joint> joints;
     std::vector<Influence> bindings;
     std::vector<Part> parts;
+    std::map<std::string,Size,std::less<>> anchors;
+    bool anchor(std::string_view tag,const MotionState& state,Position& result) const override {
+        auto it=anchors.find(tag);
+        if(it==anchors.end() || it->second>=state.absolute.size()) return false;
+        result=state.absolute[it->second].point({});
+        return true;
+    }
     Size count() const noexcept override {return joints.size();}
     const std::vector<Influence>& influences() const noexcept override {return bindings;}
     float duration(std::string_view clip) const override {
@@ -343,7 +350,8 @@ struct Program final:Motion {
         state.absolute.resize(joints.size());
         for(const auto& part:parts) {
             const auto lib=pose.stunt && !part.weapon ? pose.stunt.get() : part.lib.get();
-            const auto next=select(lib,name,part.weapon,state.last,pose.loop);
+            const auto next=part.weapon ? select(lib,pose.weaponClip,true,pose.weaponTime,false) :
+                                          select(lib,name,false,state.last,pose.loop);
             // The speech table is local to the live face, including when
             // another skeleton is driving a cutscene. Each LIP shape spans
             // one sixteenth of the talk clip.
@@ -358,7 +366,7 @@ struct Program final:Motion {
             }
             const float fade=next.clip ? next.clip->transitionTime : 0.f;
             Choice previous;
-            if(transition && fade>age)
+            if(!part.weapon && transition && fade>age)
                 previous=select(lib,state.previous,part.weapon,state.previousTime+age,state.previousLoop);
             for(Size i=part.first;i<part.end;++i) {
                 const auto& joint=joints[i];
@@ -423,7 +431,7 @@ std::shared_ptr<const Library> source(AnimationCache& cache,const Resources& db,
 void weights(Program& program,Reader mdl,Reader mdx,Size node,Size index,Size first) {
     const Size h=node+80;
     mdl.range(h,332);
-    const Size count=mdl.word(h+304);
+    const Size count=(mdl.word(node)&0x800) && mdl.word(h+304) ? 16 : mdl.word(h+304);
     if(!count || !mdl.d(h+12) || !mdl.b[mdl.base+h+313]) return;
     need(program.bindings.size()+count<=1000000,"Too many skin vertices");
     Influence rigid;
@@ -522,7 +530,7 @@ Bone placed_camera(const std::array<float,4>& orientation,float pitch) {
     return compose(matrix(aroundZ),matrix(aroundX));
 }
 void part(AnimationCache& cache,Program& p,const Resources& db,const std::string& name,
-          std::vector<Bone>& bind,Size attachment,Hooks* hooks,bool weapon=false) {
+          std::vector<Bone>& bind,Size attachment,Hooks* hooks,bool weapon=false,bool left=false) {
     const auto mdlBytes=db.read(name,2002), mdxBytes=db.read(name,3008);
     Reader mdl{mdlBytes,12},mdx{mdxBytes,0};
     mdl.range(0,196);
@@ -548,14 +556,18 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
         j.inverse=inverseBind(transform);
         p.joints.push_back(j);
         const Size label=mdl.word(node+4);
-        if(hooks && label<names) {
+        if((hooks || weapon) && label<names) {
             const auto tag=mdl.name(mdl.d(labels+label*4));
-            if(tag=="headhook") hooks->head=index;
-            else if(tag=="rhand") hooks->right=index;
-            else if(tag=="lhand") hooks->left=index;
+            if(hooks) {
+                if(tag=="headhook") hooks->head=index;
+                else if(tag=="rhand") hooks->right=index;
+                else if(tag=="lhand") hooks->left=index;
+                if(tag=="rhand" || tag=="lhand" || tag=="impact" || tag=="headhook" || tag=="bullethook")
+                    p.anchors[tag]=index;
+            } else if(tag=="bullethook" || tag=="muzzlehook") p.anchors[left ? "left"+tag : tag]=index;
         }
         const auto flags=mdl.word(node);
-        if((flags&32) && !(flags&0x0a80)) weights(p,mdl,mdx,node,index,first);
+        if((flags&32) && !(flags&0x0280)) weights(p,mdl,mdx,node,index,first);
         return index;
     });
     for(Size i=firstVertex;i<p.bindings.size();++i)
@@ -576,7 +588,7 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
     part(*cache,*program,db,key[0],bind,absent,&hooks);
     if(!key[1].empty()) part(*cache,*program,db,key[1],bind,hooks.head,nullptr);
     if(!key[2].empty() && hooks.right!=absent) part(*cache,*program,db,key[2],bind,hooks.right,nullptr,true);
-    if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true);
+    if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true,true);
     bool hasMotion=false;
     for(const auto& p:program->parts) if(p.lib->parent || !p.lib->clips.empty()) hasMotion=true;
     if(!hasMotion) program.reset();

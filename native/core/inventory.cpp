@@ -251,6 +251,33 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
     return s;
 }
 
+namespace {
+// Only combine matching retail templates. Changing the count must not
+// discard instance properties, upgrades, charges or scripted state.
+Id stack_inventory(Campaign& game,Entity& e){
+    if(!game.party_member(e.owner)||e.equipped||e.removed||e.item.upgrades||e.infinite||
+       !e.flags.empty()||!e.numbers.empty())return e.id;
+    const auto limit=game.gear.base(e.item.base_item).max_stack;
+    if(limit<=1)return e.id;
+    auto container=game.get(e.owner);
+    if(!container)return e.id;
+    for(auto id:container->inventory){
+        auto held=game.get(id);
+        if(!held||held==&e||held->equipped||held->item.upgrades||held->infinite||
+           held->item.stack>=limit||held->item.charges!=e.item.charges||
+           held->item.identified!=e.item.identified||held->item.base_item!=e.item.base_item||
+           held->resref!=e.resref||held->tag!=e.tag||held->plot!=e.plot||
+           !held->flags.empty()||!held->numbers.empty())continue;
+        int transfer=std::min(e.item.stack,limit-held->item.stack);
+        held->item.stack+=transfer;e.item.stack-=transfer;
+        if(e.item.stack<=0){
+            game.remove(e.id);
+            return id;
+        }
+    }
+    return e.id;
+}
+}
 Id Campaign::add_item(Id owner,const std::string& ref,int stack,std::uint32_t slot) {
     auto* holder=get(owner);
     if(!container(holder) || ref.empty() || !module.has(ref,2025,db.get()))return 0;
@@ -281,9 +308,10 @@ Id Campaign::add_item(Id owner,const std::string& ref,int stack,std::uint32_t sl
     entities.emplace(id,std::move(obj));
     holder->inventory.push_back(id);
     if(slot)++model_revision;
+    auto result=stack_inventory(*this,entities.at(id));
     if(began && party_member(owner) && !module.on_acquire.empty())
-        run(module.on_acquire,module_id,{0,id});
-    return id;
+        run(module.on_acquire,module_id,{0,result});
+    return result;
 }
 
 Id Campaign::owned(Id owner,const std::string& tag) const {
@@ -322,6 +350,7 @@ void Campaign::transfer(Id item,Id new_owner) {
         if(auto source=get(old))run(source->on_disturbed,old,{new_owner,item,1});
         run(dest->on_disturbed,new_owner,{old,item,0});
     }
+    if(now_party&&!was_party&&!e->removed)item=stack_inventory(*this,*e);
     if(began && !was_party && now_party)run(module.on_acquire,module_id,{old,item});
     if(began && was_party && !now_party)run(module.on_unacquire,module_id,{old,item});
 }

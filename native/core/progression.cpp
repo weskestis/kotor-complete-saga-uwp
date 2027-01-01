@@ -280,3 +280,202 @@ bool Advancement::grant_jedi(Campaign& game,Entity& e,int cls) const {
     return true;
 }
 } // namespace k1
+
+namespace k1 {
+bool LevelScreen::begin(Campaign& game,const ncs::Call& call) {
+    return call.name=="ShowLevelUpGUI" && begin(game,Campaign::player);
+}
+bool LevelScreen::begin(Campaign& game,std::uint32_t actor) {
+    if(active())return false;
+    committed=false;
+    auto e=game.get(actor);
+    if(!e || !game.party_member(actor) || e->dying)return false;
+    auto threshold=game.growth.next_xp(*e);
+    if(threshold<0 || e->xp<threshold)return false;
+    actor_=actor;
+    level_=e->level();
+    picks_={};
+    picks_.auto_skills=false;
+    page_=Page::Summary;
+    refresh(game);
+    return active();
+}
+void LevelScreen::close() {
+    actor_=0;
+    options.clear();
+    buttons_.clear();
+}
+void LevelScreen::cancel(Campaign& game) {
+    if(!active())return;
+    switch(page_) {
+    case Page::Summary:close();return;
+    case Page::FeatDetail:page_=Page::Feat;break;
+    case Page::PowerDetail:page_=Page::Power;break;
+    default:page_=Page::Summary;break;
+    }
+    refresh(game);
+}
+void LevelScreen::refresh(Campaign& game) {
+    const auto* actor=game.get(actor_);
+    if(!actor || actor->level()!=level_) {close();return;}
+    auto plan=game.growth.options(game,*actor,-1,picks_);
+    if(!plan.hero.count) {close();return;}
+    auto label=[&](int id){return game.db->text(id);};
+    auto push=[&](std::string s,Action action,int value=-1) {
+        options.push_back(std::move(s));
+        buttons_.push_back({action,value});
+    };
+    auto& hero=plan.hero;
+    auto& rules=game.rules;
+    const auto cls=hero.classes[hero.count-1];
+    options.clear();
+    buttons_.clear();
+    title=label(1071)+"   /   "+actor->name;
+    text=rules.classes.at(cls.profession).name+"   "+std::to_string(cls.level);
+    switch(page_) {
+    case Page::Summary: {
+        text+="\n";
+        for(std::size_t i=0;i<hero.base.size();++i)
+            text+=std::string(ability_keys[i])+" "+std::to_string(hero.base[i])+"   ";
+        bool needs_feat=plan.feat_count && !plan.feats.empty();
+        bool needs_power=plan.power_count && !plan.powers.empty();
+        if(plan.ability>=0)
+            push(label(209)+"   "+ability_names[plan.ability]+" +1",Action::Ability);
+        push(label(233)+"   "+std::to_string(hero.points),Action::Skill);
+        if(needs_feat || !picks_.feats.empty())
+            push(label(232)+"   "+std::to_string(plan.feat_count),Action::Feat);
+        if(needs_power || !picks_.powers.empty())
+            push(label(755)+"   "+std::to_string(plan.power_count),Action::Power);
+        if(!needs_feat && !needs_power)push(label(1073),Action::Confirm);
+        push(label(36812),Action::Auto);
+        break;
+    }
+    case Page::Ability:
+        title=label(209);
+        for(int i=0;i<6;++i)push(std::string(ability_names[i])+"   "+std::to_string(actor->abilities[i])+
+                          "  +1"+(i==plan.ability?"  *":""),Action::Raise,i);
+        break;
+    case Page::Skill:
+        title=label(233)+"   "+std::to_string(hero.points);
+        text.clear();
+        for(std::size_t i=0;i<hero.ranks.size();++i) {
+            int id=static_cast<int>(i),cost=hero.skill_cost(rules,i);
+            if(!cost)continue;
+            std::string row=rules.skills[i].name+"   "+std::to_string(hero.ranks[i])+
+                           "/"+std::to_string(hero.skill_cap(rules,i));
+            if(cost<=hero.points && hero.ranks[i]<hero.skill_cap(rules,i))
+                push("+  "+row+"  ("+std::to_string(cost)+")",Action::Train,id);
+            if(knows(picks_.skills,id))push("-  "+row,Action::Refund,id);
+        }
+        if(hero.points)push(label(221),Action::Recommend);
+        if(!picks_.skills.empty())push(label(38456),Action::Undo);
+        break;
+    case Page::Feat:
+        title=label(232);
+        for(auto& v:plan.feats)push(v.name,Action::Preview,v.id);
+        if(!picks_.feats.empty())push(label(38456),Action::Undo);
+        break;
+    case Page::Power:
+        title=label(755);
+        for(auto& v:plan.powers)push(v.name,Action::Preview,v.id);
+        if(!picks_.powers.empty())push(label(38456),Action::Undo);
+        break;
+    case Page::FeatDetail:case Page::PowerDetail: {
+        auto detail=[&](const auto& rows) {
+            for(auto& v:rows)if(v.id==preview_) {
+                title=v.name;
+                text=v.description;
+                push(label(1073),Action::Accept,v.id);
+            }
+        };
+        if(page_==Page::FeatDetail)detail(plan.feats);
+        else detail(plan.powers);
+        break;
+    }
+    case Page::Confirm:
+        title=label(1071);
+        if(plan.ability>=0)text+="\n"+std::string(ability_names[plan.ability])+" +1";
+        for(std::size_t i=0;i<hero.ranks.size() && i<actor->skills.size();++i) {
+            int added=hero.ranks[i]-actor->skills[i];
+            if(added>0)text+="\n"+rules.skills[i].name+" +"+std::to_string(added);
+        }
+        if(!picks_.feats.empty()) {
+            auto tab=game.db->table("feat");
+            for(int id:picks_.feats)text+="\n"+label(tab.integer(id,"name"));
+        }
+        if(!picks_.powers.empty()) {
+            auto tab=game.db->table("spells");
+            for(int id:picks_.powers)text+="\n"+label(tab.integer(id,"name"));
+        }
+        push(label(1073),Action::Apply);
+        break;
+    }
+    push(label(page_==Page::Summary?1581:219),Action::Back);
+}
+bool LevelScreen::choose(Campaign& game,std::size_t index) {
+    if(!active() || index>=buttons_.size())return false;
+    auto actor=game.get(actor_);
+    if(!actor || actor->level()!=level_ || !game.party_member(actor_)) {close();return false;}
+    auto [action,value]=buttons_[index];
+    switch(action) {
+    case Action::Back:cancel(game);return true;
+    case Action::Auto:case Action::Apply: {
+        auto selected=action==Action::Auto?LevelChoice{}:picks_;
+        if(!game.growth.level_up(game,*actor,-1,selected))return false;
+        committed=true;
+        close();
+        return true;
+    }
+    case Action::Ability:page_=Page::Ability;break;
+    case Action::Skill:page_=Page::Skill;break;
+    case Action::Feat:page_=Page::Feat;break;
+    case Action::Power:page_=Page::Power;break;
+    case Action::Confirm:page_=Page::Confirm;break;
+    case Action::Raise: {
+        // A changed prerequisite may invalidate already selected skills or
+        // feats. Preserve all valid choices and drop only the invalid tail.
+        picks_.ability=value;
+        while(!game.growth.options(game,*actor,-1,picks_).hero.count) {
+            if(!picks_.skills.empty())picks_.skills.pop_back();
+            else if(!picks_.feats.empty())picks_.feats.pop_back();
+            else if(!picks_.powers.empty())picks_.powers.pop_back();
+            else return false;
+        }
+        page_=Page::Summary;
+        break;
+    }
+    case Action::Train:picks_.skills.push_back(value);break;
+    case Action::Refund: {
+        auto it=std::find(picks_.skills.begin(),picks_.skills.end(),value);
+        if(it==picks_.skills.end())return false;
+        picks_.skills.erase(it);
+        break;
+    }
+    case Action::Recommend: {
+        auto plan=game.growth.options(game,*actor,-1,picks_);
+        auto trained=plan.hero;
+        trained.recommend(game.rules,actor->classes.back().id,actor_==Campaign::player);
+        for(std::size_t i=0;i<trained.ranks.size();++i)
+            for(int j=plan.hero.ranks[i];j<trained.ranks[i];++j)
+                picks_.skills.push_back(static_cast<int>(i));
+        break;
+    }
+    case Action::Undo:
+        if(page_==Page::Skill)picks_.skills.clear();
+        if(page_==Page::Feat && !picks_.feats.empty())picks_.feats.pop_back();
+        if(page_==Page::Power && !picks_.powers.empty())picks_.powers.pop_back();
+        break;
+    case Action::Preview:
+        preview_=value;
+        page_=page_==Page::Feat?Page::FeatDetail:Page::PowerDetail;
+        break;
+    case Action::Accept:
+        if(page_==Page::FeatDetail)picks_.feats.push_back(value);
+        else picks_.powers.push_back(value);
+        page_=Page::Summary;
+        break;
+    }
+    refresh(game);
+    return true;
+}
+} // namespace k1

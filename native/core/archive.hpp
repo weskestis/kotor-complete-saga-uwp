@@ -202,8 +202,9 @@ public:
         const auto f=find(row,name,type,false);
         return f.type==type ? f.value : fallback;
     }
-    U32 child(View name) const {
-        const auto f=find(0,name,14,false);
+    bool has(U32 row,View name) const {return find(row,name,absent,false).type!=absent;}
+    U32 child(View name,U32 row=0) const {
+        const auto f=find(row,name,14,false);
         if(f.type==absent) return absent;
         ensure(f.value && f.value<structs_.size()/12,"Invalid GFF child");
         return f.value;

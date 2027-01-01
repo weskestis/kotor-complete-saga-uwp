@@ -392,12 +392,13 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
     for(auto p:parts) {
         const int value=p.number();
         auto& n=p.name;
+        if(p.type==75&&owner.visual)owner.visual(target,value,mode==1?seconds:mode==2?-1.f:0.f);
         if(n=="EffectHeal") {
             if(!e->dying)e->hp=std::min(e->max_hp,e->hp+std::max(value,0));
         } else if(n=="EffectDamage") {
-            game.damage(target,owner.absorb(target,value,p.number(1),p.number(2)),p.creator);
+            game.damage(target,owner.absorb(target,value,p.number(1),p.number(2)),p.creator,p.number(1));
         } else if(n=="EffectDeath") {
-            game.damage(target,e->hp+std::max(0,e->hardness),p.creator);
+            game.damage(target,e->hp+std::max(0,e->hardness),p.creator,8);
         } else if(n=="EffectResurrection") {
             e->dying=false; e->hp=e->max_hp; e->killed_by=0; e->animation=-1; e->anim_time=0;
         } else if(n=="EffectHealForcePoints") {
@@ -477,7 +478,7 @@ void Effects::tick(Campaign& game,float seconds) {
     }
     for(auto pair:expired)s.remove(pair.first,pair.second);
     // User scripts can add or remove effects recursively during a damage event.
-    for(auto h:hits)game.damage(h.target,absorb(h.target,h.amount,8),h.creator);
+    for(auto h:hits)game.damage(h.target,absorb(h.target,h.amount,8),h.creator,8);
 }
 
 bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id location,int meta,Id item) {
@@ -654,6 +655,7 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         auto pos=game.locations.find(obj(2));
         if(pos==game.locations.end())return true;
         for(const auto& p:s.recipe(obj(1))) {
+            if(p.type==75&&visual_at)visual_at(pos->second,p.number(),num()==1?args.at(3).f:num()==2?-1.f:0.f);
             if(p.type!=20)continue;
             ObjectSpawn area;
             area.kind=ObjectKind::Trigger;

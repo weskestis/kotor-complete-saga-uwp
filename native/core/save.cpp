@@ -267,11 +267,13 @@ template<bool reading> class Codec {
                     v.reset_time,v.player_only,v.reset,v.sounds,v.volume,v.interval,v.interval_variation,
                     v.near_distance,v.far_distance,v.looping,v.positional,v.continuous,v.random,v.buy_sell,
                     v.mark_up,v.mark_down);
+            (*this)(v.trap_detectable,v.trap_disarmable,v.recommended_creatures,v.difficulty_index,v.spawn_option,
+                    v.encounter_id,v.encounter_count,v.encounter_started,v.trap_known,v.stealth,v.reset_at);
             (*this)(v.id,v.owner,v.target,v.last_user,v.last_enemy,v.killed_by,v.name,v.encounter,
                     v.destroyable,v.raiseable,v.selectable_dead,v.drop,v.infinite,v.removed,v.open,
                     v.commandable,v.dying,v.spawned,v.xp,v.skill_points,v.slot,v.credits,v.ai,v.animation,v.cooldown,
                     v.anim_time,v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
-                    v.last_damage,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
+                    v.last_damage,v.last_damage_type,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
             check(v.classes.size()<=8 && v.resref.size()<=16 && v.inventory.size()<=65536 &&
                   (v.equipped & (v.equipped-1u))==0,"Invalid saved entity");
         } else if constexpr(std::is_same_v<T,Progression>) {
@@ -302,7 +304,8 @@ struct CampaignArchive {
           g.stealth_enabled,g.planet_available,g.planet_selectable,
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,
-          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic);
+          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic,
+          g.sound_variance,g.automap.fog_);
     }
     static void validate(const Campaign& g) {
         check(g.now>=0 && g.next_id>Campaign::module_id && g.next_handle &&
@@ -342,6 +345,9 @@ struct CampaignArchive {
         check(g.timers.size()<=8192 && g.next_heartbeat>=0,"Invalid saved timer");
         check(g.pazaak_deck.empty() || g.pazaak_deck.size()==10,"Invalid Pazaak deck size");
         for(int card:g.pazaak_deck)check(card>=0 && card<18,"Invalid Pazaak card");
+        check(g.automap.fog_.size()<=1024,"Too many areas with map data");
+        for(const auto& [area,cells]:g.automap.fog_)
+            check(!area.empty() && area.size()<=16 && cells.size()<=65536,"Invalid fog map");
         for(const auto& q:g.queues)check(q.second.size()<=256,"Invalid saved action queue");
     }
     static Bytes encode(const Campaign& g) {

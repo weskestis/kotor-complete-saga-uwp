@@ -35,6 +35,7 @@ public:
     virtual std::size_t count() const noexcept=0;
     virtual const std::vector<Influence>& influences() const noexcept=0;
     virtual float duration(std::string_view clip) const=0;
+    virtual bool anchor(std::string_view,const MotionState&,Position&) const {return false;}
     virtual void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const=0;
 };
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,

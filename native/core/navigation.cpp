@@ -38,11 +38,28 @@ struct Navigation::State {
             nodes.push_back(node);
         }
     }
-    // The PC PTH resource supplies the long-range graph. Use only visible
-    // links so that a closed door cannot serve as a shortcut.
+    // An unobstructed ray can pass over an abyss or a low railing. Test
+    // proposed shortcuts against the walkable floor itself in short sweeps.
+    bool crosses(P start,P end) const {
+        const float d=distance(start,end);
+        if(d>24||!world.visible(eyes(start),eyes(end)))return false;
+        if(d<.05f)return std::abs(start.z-end.z)<.75f;
+        const int steps=std::max(1,static_cast<int>(std::ceil(d/1.5f)));
+        float dx=(end.x-start.x)/steps,dy=(end.y-start.y)/steps;
+        auto p=start;
+        for(int i=1;i<=steps;++i){
+            if(!walk.move(p,dx,dy))return false;
+            if(distance(p,{start.x+dx*i,start.y+dy*i,0})>.22f)return false;
+        }
+        return std::abs(p.z-end.z)<.75f;
+    }
+    // The PC PTH resource supplies the long-range graph. Authored links
+    // can turn at the edge of a ramp, so check dynamic blockers separately.
     std::deque<P> plan(P start,P goal) const {
         std::deque<P> result;
-        if(nodes.empty()||world.visible(eyes(start),eyes(goal)))return result;
+        if(nodes.empty()||crosses(start,goal))return result;
+        Movement dynamic;
+        for(const auto& b:world.blockers)if(!b.round)dynamic.blockers.push_back(b);
         auto n=nodes.size();
         std::vector<float> distance_to(n,std::numeric_limits<float>::infinity());
         std::vector<std::size_t> parent(n,n);
@@ -55,7 +72,7 @@ struct Navigation::State {
         for(auto [len,i]:nearby){
             if(len>18||open.size()>=6)break;
             const auto& p=nodes[i].feet;
-            if(!world.visible(eyes(start),eyes(p)))continue;
+            if(!crosses(start,p))continue;
             distance_to[i]=len;
             open.emplace(len+cost(p,goal),i);
         }
@@ -66,12 +83,12 @@ struct Navigation::State {
             if(closed[current])continue;
             closed[current]=true;
             auto p=nodes[current].feet;
-            if(world.visible(eyes(p),eyes(goal))){last=current;break;}
+            if(crosses(p,goal)){last=current;break;}
             for(auto i:game.module.path_points.at(current).links) {
                 if(i>=n||closed[i]||!nodes[i].usable)continue;
                 auto q=nodes[i].feet;
                 float len=distance_to[current]+cost(p,q);
-                if(len>=distance_to[i]||!world.visible(eyes(p),eyes(q)))continue;
+                if(len>=distance_to[i]||!dynamic.visible(eyes(p),eyes(q)))continue;
                 distance_to[i]=len;parent[i]=current;
                 open.emplace(len+cost(q,goal),i);
             }

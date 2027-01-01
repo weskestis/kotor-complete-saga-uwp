@@ -51,7 +51,11 @@ struct Vertex {
         color.weights={attrs.normal.x,attrs.normal.y,attrs.normal.z,attrs.lightU};
     }
 };
-struct Batch { std::size_t index,first,count; };
+struct Batch {
+    const std::string* texture;
+    bool additive;
+    std::size_t first,count;
+};
 struct Particles {
     static constexpr unsigned limit=4096*6;
     std::vector<Vertex> vertices;
@@ -62,6 +66,22 @@ struct Particles {
               Position eye,Position right,Position up,Position forward,float time,float farClip=750.f) {
         vertices.clear();draws.clear();queue.clear();
         right=unit(right);up=unit(up);
+        for(const auto& pose:poses) for(const auto& fx:pose.bursts) {
+            if(vertices.size()>=limit || fx.alpha<=0 || fx.size<=0) continue;
+            const auto center=mul(add(fx.start,fx.end),.5f);
+            const auto axis=mul(sub(fx.end,fx.start),.5f);
+            const float radius=fx.size*.5f;
+            auto dx=mul(right,radius),dy=mul(up,radius);
+            if(dot(axis,axis)>1.e-6f) {
+                const auto side=sub(mul(right,dot(axis,up)),mul(up,dot(axis,right)));
+                if(dot(side,side)>1.e-7f) {
+                    dx=mul(unit(side),radius);
+                    dy=axis;
+                }
+            }
+            draws.push_back({&fx.texture,fx.additive,vertices.size(),6});
+            quad(center,dx,dy,fx.color,fx.alpha,fx.columns,fx.rows,fx.frame);
+        }
         for(std::size_t i=0;i<effects.size();++i) {
             const auto& p=effects[i];
             Position center=p.origin;
@@ -91,7 +111,7 @@ struct Particles {
                 seed^=(static_cast<unsigned>(now)-j)*3266489917u;
                 spawn(p,poses,seed,age,right,up);
             }
-            if(vertices.size()>begin) draws.push_back({item.second,begin,vertices.size()-begin});
+            if(vertices.size()>begin) draws.push_back({&p.texture,p.additive,begin,vertices.size()-begin});
             if(vertices.size()>=limit) break;
         }
     }
@@ -147,7 +167,11 @@ private:
         unsigned frame=e.first;
         if(e.fps>0) frame+=static_cast<unsigned>(fraction*float(last-e.first+1));
         frame=std::min(frame,last);
-        const auto cols=std::max(e.columns,1u),rows=std::max(e.rows,1u);
+        quad(center,dx,dy,color,alpha,e.columns,e.rows,frame);
+    }
+    void quad(Position center,Position dx,Position dy,Position color,float alpha,
+              unsigned columns,unsigned rowCount,unsigned frame) {
+        const auto cols=std::max(columns,1u),rows=std::max(rowCount,1u);
         const float du=1.f/float(cols),dv=1.f/float(rows);
         const float u=float(frame%cols)*du,w=1.f-float(frame/cols+1)*dv;
         const Vertex bl{sub(sub(center,dx),dy),{color,u,w,alpha,0}};

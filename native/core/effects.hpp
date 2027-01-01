@@ -10,6 +10,7 @@ namespace k1 {
 class Campaign;
 struct Entity;
 struct Task;
+struct Pose;
 struct EffectStats {
     int attack=0, armor=0, damage=0, attacks=0, deflection=0, resistance=0;
     int temporary_hp=0, temporary_force=0, concealment=0, miss_chance=0;
@@ -33,6 +34,8 @@ public:
     // Call once at the start of the queued action, before generic movement.
     bool task(Campaign& game,const Task& task);
     EffectStats stats(Id target) const;
+    std::function<void(Id,int,float)> visual;
+    std::function<void(const Pose&,int,float)> visual_at;
     // Returns damage remaining after immunities, resistance pools and temporary HP.
     int absorb(Id victim,int amount,int damage_type=7,int damage_power=0);
     void clear(Id target);

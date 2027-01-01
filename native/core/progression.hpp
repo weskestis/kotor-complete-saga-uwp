@@ -6,6 +6,7 @@
 namespace k1 {
 class Campaign;
 struct Entity;
+namespace ncs {struct Call;}
 
 struct JournalItem {
     std::string tag,title,text;
@@ -50,5 +51,29 @@ private:
     std::map<std::string,std::map<int,JournalItem>> quests_;
     std::vector<PowerChoice> available(const Entity&,int class_id) const;
     bool advance(const Campaign&,Entity&,int class_id,const LevelChoice&,LevelOptions* options) const;
+};
+
+class LevelScreen {
+public:
+    bool begin(Campaign&,std::uint32_t actor);
+    bool begin(Campaign&,const ncs::Call&);
+    bool choose(Campaign&,std::size_t index);
+    void cancel(Campaign&);
+    bool active() const {return actor_!=0;}
+    std::string title,text;
+    std::vector<std::string> options;
+    bool committed=false;
+private:
+    enum class Page { Summary,Ability,Skill,Feat,Power,FeatDetail,PowerDetail,Confirm };
+    enum class Action { Auto,Ability,Skill,Feat,Power,Raise,Train,Refund,Recommend,
+                        Preview,Confirm,Accept,Back,Undo,Apply };
+    struct Button {Action action;int value;};
+    std::vector<Button> buttons_;
+    std::uint32_t actor_=0;
+    int level_=0,preview_=-1;
+    Page page_=Page::Summary;
+    LevelChoice picks_;
+    void refresh(Campaign&);
+    void close();
 };
 } // namespace k1

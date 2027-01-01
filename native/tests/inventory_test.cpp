@@ -27,7 +27,9 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(box->inventory.size()==4);
   auto bag=box->inventory;
   for(auto item:bag)g.transfer(item,player->id);
-  require(box->inventory.empty() && player->inventory.size()==4);
+  int units=0;
+  for(auto item:player->inventory)units+=g.get(item)->item.stack;
+  require(box->inventory.empty() && units==4);
   for(auto item:player->inventory) {
    auto t=g.get(item);
    auto slot=g.gear.slot(*player,*t);if(slot)g.equip(player->id,item,slot);

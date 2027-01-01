@@ -71,4 +71,41 @@ void test_progression_pc(const std::filesystem::path& root) {
         check(progress.next_xp(pc)==-1 && !progress.level_up(g,pc));
         check(pc.classes.back().powers.size()>=19);
     }
+    // The controller form previews mutations on a copy. Test a cancellation
+    // followed by a manual first power and a second automatic level.
+    pc=saved;
+    check(progress.grant_jedi(g,pc,4));
+    pc.xp=190000;
+    const auto original=pc;
+    LevelScreen screen;
+    ncs::Call show;
+    show.name="ShowLevelUpGUI";
+    check(screen.begin(g,show));
+    auto select=[&](int ref) {
+        auto label=db->text(ref);
+        auto it=std::find_if(screen.options.begin(),screen.options.end(),
+                              [&](const std::string& s){return s.substr(0,label.size())==label;});
+        check(it!=screen.options.end() && screen.choose(g,static_cast<std::size_t>(it-screen.options.begin())));
+    };
+    select(209);
+    check(screen.choose(g,Con));
+    screen.cancel(g);
+    check(!screen.active() && !screen.committed && pc.abilities==original.abilities && pc.level()==3);
+    check(screen.begin(g,pc.id));
+    select(209);
+    check(screen.choose(g,Con));
+    select(233);
+    check(screen.choose(g,0));
+    screen.cancel(g);
+    select(755);
+    check(screen.choose(g,0) && !screen.text.empty());
+    select(1073);
+    select(1073);
+    check(pc.abilities==original.abilities);
+    select(1073);
+    check(screen.committed && !screen.active() && pc.level()==4 && pc.abilities[Con]==original.abilities[Con]+1);
+    check(pc.classes.back().powers.size()==original.classes.back().powers.size()+1);
+    check(screen.begin(g,pc.id));
+    select(36812);
+    check(screen.committed && !screen.active() && pc.level()==5);
 }

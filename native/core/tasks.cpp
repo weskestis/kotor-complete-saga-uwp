@@ -35,7 +35,7 @@ int Campaign::current_action(Id id) const {
     if(n.find("Move")!=n.npos||n.find("Jump")!=n.npos||n=="ActionRandomWalk")return 0;
     if(n=="ActionPickUpItem"||n=="ActionTakeItem")return 1;
     if(n=="ActionPutDownItem"||n=="ActionGiveItem")return 2;
-    if(n=="ActionAttack")return 3;
+    if(n=="ActionAttack"||n=="CutsceneAttack")return 3;
     if(n.find("CastSpell")!=n.npos)return 4;
     if(n=="ActionOpenDoor")return 5;
     if(n=="ActionCloseDoor")return 6;
@@ -51,8 +51,10 @@ int Campaign::current_action(Id id) const {
 void Campaign::perceive(){
     // Script handlers can change the world. Compute transitions before delivery.
     std::vector<Id> creatures;
-    for(const auto& [id,e]:entities)if(!e.removed&&e.active&&!e.dying&&e.kind==ObjectKind::Creature)
+    for(auto& [id,e]:entities)if(!e.removed&&e.active&&!e.dying&&e.kind==ObjectKind::Creature){
+        if(e.stealth&&e.target)e.stealth=false;
         creatures.push_back(id);
+    }
     std::map<std::pair<Id,Id>,int> visible;
     for(auto from:creatures){
         auto observer_entity=get(from);
@@ -71,7 +73,14 @@ void Campaign::perceive(){
     for(const auto& [key,status]:perceived){
         auto it=prior.find(key);
         int old=it!=prior.end()?it->second:0;
-        if(status!=old)notify(key,(status&~old)|((old&~status)<<2));
+        if(status!=old){
+            if((status&~old&1)&&stealth_enabled&&party_member(key.second)){
+                auto subject=get(key.second);
+                if(subject&&subject->stealth&&reputation(get(key.first),subject)<=10)
+                    stealth_xp=std::max(0,stealth_xp-stealth_decrement);
+            }
+            notify(key,(status&~old)|((old&~status)<<2));
+        }
     }
     for(const auto& [key,status]:prior)if(!perceived.count(key))notify(key,status<<2);
 }
@@ -94,6 +103,26 @@ bool Campaign::task_step(Task& task,float dt) {
     }
     if(n=="DestroyObject"){remove(actor->id);return true;}
     if(n=="ActionWait")return delay(a.at(0).f);
+    if(n=="CutsceneAttack"){
+        auto target=get(who(0));
+        if(!target||actor->dying)return true;
+        if(!task.started){
+            face(actor->pose,target->pose);
+            actor->animation=number(1);
+            task.started=true;task.at=now+1;
+        }
+        actor->anim_time=static_cast<float>(std::max(0.,task.at-now));
+        // The impact follows the wind-up. Plot scripts can change damage
+        // protection in between, including while a conversation is paused.
+        if(now>=task.at-.5&&a.size()==4){
+            auto amount=std::max(0,number(3));
+            actor->last_attack_action=3;actor->last_attack_result=number(2);
+            a.push_back(ncs::Value::integer(1)); // Already resolved, including on resume.
+            if(attack_event)attack_event(actor->id,target->id,number(2),gear.stats(*this,*actor).main.ranged,false);
+            if(amount>0)damage(target->id,amount,actor->id);
+        }
+        return now>=task.at;
+    }
     if(n=="ActionRandomWalk"){
         if(actor->dying||actor->walk_rate==1||actor->target||!actor->active)return true;
         auto& p=actor->pose;
@@ -197,13 +226,14 @@ bool Campaign::task_step(Task& task,float dt) {
     if(n=="ActionUseSkill"){
         auto target=get(who(1));
         if(!target)return true;
+        if(number(0)==2){
+            actor->stealth=!actor->stealth&&!actor->target;
+            return true;
+        }
         if(number(0)==6){unlock(target->id);return true;}
         if(number(0)==1&&target->trap){
-            const auto skill=actor->skills[1]+gear.stats(*this,*actor).skills[1]+magic.stats(actor->id).skills[1];
-            if(skill>0&&skill+20>=target->disarm_dc){
-                target->trap=false;
-                run(target->on_disarm,target->id,{actor->id});
-            }else run(target->on_trap,target->id,{actor->id});
+            if(number(2)==100||number(2)==102){target->trap_known=true;++model_revision;}
+            else disarm(*target,*actor,number(2)==101);
             return true;
         }
         if(number(0)==0||number(0)==5){run(target->on_used,target->id,{actor->id});return true;}
@@ -252,6 +282,7 @@ bool Campaign::open_object(Id id,bool open) {
     auto e=get(id);
     if(!e||e->open==open)return e!=nullptr;
     if(open&&e->locked&&!unlock(id))return false;
+    if(open&&e->trap)if(auto pc=get(leader))trigger_trap(*e,*pc);
     e->last_user=leader;e->open=open;
     run(open?e->on_open:e->on_closed,id,{leader});
     return true;
@@ -260,6 +291,7 @@ bool Campaign::interact(Id id) {
     auto e=get(id),pc=get(leader);
     if(!e||!pc||busy()||now<input_after)return false;
     face(pc->pose,e->pose);e->last_user=leader;
+    if(e->trap&&e->trap_known&&e->trap_disarmable)return disarm(*e,*pc,true);
     switch(e->kind) {
         case ObjectKind::Door:
             if(!e->on_click.empty()){run(e->on_click,id,{leader});if(busy()||!queues[id].empty())return true;}
@@ -294,6 +326,7 @@ Id Campaign::nearest_usable(float radius) const {
         if(e.kind==ObjectKind::Creature){
             if(e.dying&&e.inventory.empty())continue;
         } else if(e.kind!=ObjectKind::Door && e.kind!=ObjectKind::Item &&
+                  !(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known&&e.trap_disarmable) &&
                   !(e.kind==ObjectKind::Placeable && (e.usable||e.has_inventory||!e.on_used.empty())))continue;
         auto d=dist(e.pose,pc->pose);
         const float dot=(e.pose.x-pc->pose.x)*pc->pose.dir_x+(e.pose.y-pc->pose.y)*pc->pose.dir_y;
@@ -302,19 +335,156 @@ Id Campaign::nearest_usable(float radius) const {
     }
     return found;
 }
+void Campaign::start_encounter(Entity& region,Entity& party_leader){
+    if(!region.active||region.encounter_started||region.reset_at>now||
+       (region.player_only&&!party_member(party_leader.id)))return;
+    region.encounter_started=true;
+    if(region.encounter_count<2147483647)++region.encounter_count;
+    run(region.on_enter,region.id,{party_leader.id});
+    if(!region.active||region.removed||region.choices.empty())return;
+    std::vector<EncounterChoice> roster;
+    for(auto& candidate:region.choices)
+        if(module.has(candidate.resref,2027,db.get()))roster.push_back(candidate);
+    if(roster.empty())return;
+    // Use the template's recommended count and allow the authored cap to
+    // absorb larger teams. A SingleSpawn row can only be drawn once.
+    int limit=std::clamp(region.max_creatures,1,64);
+    int count=std::clamp(region.recommended_creatures,1,limit);
+    if(story.party.size()>2&&region.difficulty_index>=2&&count<limit)++count;
+    const float challenge=static_cast<float>(std::max(1,party_leader.level()+region.difficulty_index-2));
+    auto anchor=region.pose;
+    if(!region.spawn_points.empty()){
+        auto best=std::max_element(region.spawn_points.begin(),region.spawn_points.end(),
+            [&](const Pose& a,const Pose& b){return dist(a,party_leader.pose)<dist(b,party_leader.pose);});
+        anchor=*best;
+    }
+    for(int i=0;i<count&&!roster.empty();++i) {
+        std::vector<double> weight;
+        for(auto& choice:roster)weight.push_back(1./(1.+std::abs(choice.rating-challenge)));
+        auto slot=std::discrete_distribution<std::size_t>(weight.begin(),weight.end())(rng);
+        auto npc=module.spawn(ObjectKind::Creature,roster[slot].resref,db.get());
+        if(roster[slot].single)roster.erase(roster.begin()+static_cast<std::ptrdiff_t>(slot));
+        npc.pose=anchor;
+        if(i){
+            const auto angle=i*2.399963f;
+            const auto radius=std::sqrt(static_cast<float>(i))*.8f;
+            npc.pose.x+=std::cos(angle)*radius;npc.pose.y+=std::sin(angle)*radius;
+            if(line_of_sight&&!line_of_sight(anchor,npc.pose))npc.pose=anchor;
+        }
+        face(npc.pose,party_leader.pose);
+        auto spawned=add(std::move(npc));
+        auto& actual=entities.at(spawned);
+        actual.encounter=actual.spawned=true;
+        actual.encounter_id=region.id;
+        run(actual.on_spawn,spawned,{region.id});
+    }
+}
+void Campaign::encounters(){
+    for(auto& [id,region]:entities){
+        if(region.removed||region.kind!=ObjectKind::Encounter)continue;
+        if(region.reset_at>0&&region.reset_at<=now){
+            region.active=true;region.reset_at=0;region.encounter_started=false;
+            inside.erase(id);
+        }
+        if(!region.encounter_started||!region.active)continue;
+        bool alive=std::any_of(entities.begin(),entities.end(),[id](const auto& pair){
+            auto& e=pair.second;
+            return e.encounter_id==id&&!e.dying&&!e.removed;
+        });
+        if(alive)continue;
+        region.active=false;region.encounter_started=false;
+        if(region.reset&&region.respawns!=0){
+            if(region.respawns>0)--region.respawns;
+            region.reset_at=now+std::max(1,region.reset_time);
+        }
+        run(region.on_exhausted,id,{leader});
+    }
+}
+void Campaign::detect_traps(){
+    auto pc=get(leader);
+    if(!pc||pc->dying)return;
+    for(auto& [id,t]:entities){
+        if(!t.trap||!t.trap_detectable||t.removed||!t.active||t.trap_known||dist(pc->pose,t.pose)>10.f)continue;
+        if(std::abs(t.pose.z-pc->pose.z)>3.f||(line_of_sight&&!line_of_sight(pc->pose,t.pose)))continue;
+        auto equip=gear.stats(*this,*pc);
+        auto effects=magic.stats(pc->id);
+        int awareness=pc->skills[3]+equip.skills[3]+effects.skills[3]+
+            ability_mod(static_cast<Byte>(std::clamp(pc->abilities[Wis]+equip.abilities[Wis]+effects.abilities[Wis],0,255)));
+        int roll=pc->target?std::uniform_int_distribution<int>(1,20)(rng):20;
+        if(roll+awareness<t.detect_dc)continue;
+        t.trap_known=true;
+        auto table=db->table("traps");
+        if(static_cast<unsigned>(t.trap_type)<table.rows()){
+            auto ref=table.integer(t.trap_type,"trapname");
+            if(ref>=0)t.name=db->text(static_cast<unsigned>(ref));
+        }
+        notification=t.name.empty()?"Mine detected":t.name;
+        ++model_revision;
+    }
+}
+void Campaign::trigger_trap(Entity& trap,Entity& subject){
+    if(!trap.trap||trap.removed||!trap.active||trap.owner==subject.id)return;
+    trap.last_user=subject.id;
+    auto table=db->table("traps");
+    if(static_cast<unsigned>(trap.trap_type)<table.rows()){
+        const auto& noise=table.get(trap.trap_type,"explosionsound");
+        if(!noise.empty()&&sound_queue.size()<64)sound_queue.push_back(noise);
+        const auto& script=table.get(trap.trap_type,"trapscript");
+        if(!script.empty()&&module.has(script,2010,db.get()))run(script,trap.id,{subject.id});
+        else if(!script.empty())++missing["Trap script "+script];
+    }
+    run(trap.on_trap,trap.id,{subject.id});
+    if(trap.trap_once){trap.trap=false;trap.trap_known=false;++model_revision;}
+}
+bool Campaign::disarm(Entity& trap,Entity& subject,bool recover){
+    if(!trap.trap||!trap.trap_disarmable||!trap.trap_known)return false;
+    auto equip=gear.stats(*this,subject);
+    auto effects=magic.stats(subject.id);
+    int skill=subject.skills[1]+equip.skills[1]+effects.skills[1];
+    if(skill<=0){notification="Demolitions training required";return false;}
+    int bonus=ability_mod(static_cast<Byte>(std::clamp(subject.abilities[Int]+equip.abilities[Int]+effects.abilities[Int],0,255)));
+    int roll=subject.target?std::uniform_int_distribution<int>(1,20)(rng):20;
+    int check=roll+bonus+skill;
+    if(check<trap.disarm_dc){
+        notification="Disarm failed";
+        if(check+10<trap.disarm_dc)trigger_trap(trap,subject);
+        return false;
+    }
+    trap.trap=false;trap.trap_known=false;
+    ++model_revision;
+    bool recovered=false;
+    if(recover&&check>=trap.disarm_dc+10){
+        auto table=db->table("traps");
+        if(static_cast<unsigned>(trap.trap_type)<table.rows())
+            recovered=add_item(subject.id,table.get(trap.trap_type,"resref"))!=0;
+    }
+    notification=recovered?"Mine recovered":"Mine disarmed";
+    run(trap.on_disarm,trap.id,{subject.id});
+    return true;
+}
 void Campaign::move_to(float x,float y,float z,float yaw){
     auto pc=get(leader);if(!pc||busy())return;
     pc->pose={x,y,z,std::sin(yaw),std::cos(yaw),0};
     for(auto& [id,e]:entities){
-        if(e.removed||!e.active||e.kind!=ObjectKind::Trigger)continue;
-        bool entered=e.contains(x,y) && std::abs(e.pose.z-z)<3.f;
+        if(e.removed||!e.active||(e.kind!=ObjectKind::Trigger&&e.kind!=ObjectKind::Encounter))continue;
+        bool entered=e.contains(x,y);
+        if(entered){
+            auto lower=e.pose.z,upper=lower;
+            for(auto& point:e.polygon){lower=std::min(lower,point.z);upper=std::max(upper,point.z);}
+            entered=z>=lower-3&&z<=upper+3;
+        }
         if(entered&&inside.insert(id).second) {
-            run(e.on_enter,id,{leader});
+            if(e.kind==ObjectKind::Encounter)start_encounter(e,*pc);
+            else {
+                if(e.trap)trigger_trap(e,*pc);
+                run(e.on_enter,id,{leader});
+            }
             if(!busy()&&!e.linked_module.empty())transition={e.linked_module,e.linked_to,{}};
         }
         if(!entered&&inside.erase(id)) run(e.on_exit,id,{leader});
         if(busy())break;
     }
+    automap.explore(*this);
 }
 void Campaign::companions(float dt,bool assess) {
     if(restricted||busy()||minigame_command||now<input_after)return;
@@ -375,10 +545,15 @@ void Campaign::tick(float seconds) {
     now+=dt;
     magic.tick(*this,dt);
     tick_tasks(dt);process_talk();
+    if(talk.cursor.active&&talk.paused&&movies.empty()&&transition.module.empty()){
+        tick_combat(dt);return;
+    }
     if(busy())return;
     const bool assess=now>=next_notice;
     if(assess) {
         next_notice=now+.5;
+        encounters();
+        detect_traps();
         perceive();
         if(busy())return;
     }
