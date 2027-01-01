@@ -132,6 +132,17 @@ int wmain(int argc, wchar_t** argv) try {
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
     {
+        auto split=mesh;
+        split.sections={{0,3,"red","lm"},{3,3,"red","lm"},mesh.sections.back()};
+        view.load(device.Get(),argv[1],split);
+        need(frame()==layered,"Joined adjacent opaque sections");
+        split.sections[1].tint={.5f,1,1};
+        view.load(device.Get(),argv[1],split);
+        const auto tinted=frame();
+        need(((tinted[80*240+60]>>16)&255)==64 && tinted[80*240+180]==mixPixel,
+             "Merged opaque sections with different tint");
+    }
+    {
         auto room=mesh;
         room.sections[1].object=-1;
         room.sections[1].solidSkin=true;

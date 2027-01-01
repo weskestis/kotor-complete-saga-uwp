@@ -64,9 +64,22 @@ void test_profile(const std::filesystem::path& scratch){
           !mode.interval&&mode.counter&&b.value(Profile::Music)==6);
     std::ofstream(path)<<"K1PROFILE3 1 2 3 4 10 10 0 1 1 3 0 1 0\n";
     b.load(path);check(b.value(Profile::Music)==6&&b.value(Profile::Resolution)==2);
+    DisplayMode::safe_mode(b);
+    DisplayMode::safe_mode(b);
+    check(DisplayMode::from(b).conservative()&&b.value(Profile::Music)==6&&
+          b.value(Profile::Challenge)==2&&b.movies.front().available&&b.value(Profile::FrameCounter));
     std::ofstream(path)<<"K1PROFILE1 3 5 7 4 9 9 1 0\n01a\n";
     b.load(path);check(b.value(Profile::Resolution)==0&&b.value(Profile::Challenge)==1);
     for(auto hz:{60u,120u}){
+        RefreshMeter refresh;
+        refresh.sample(10000000,0xfffffff0u,10000000);
+        check(!refresh.hz);
+        refresh.sample(20000000,0xfffffff0u+hz,10000000);
+        check(refresh.hz==hz);
+        refresh.sample(20000000,50,10000000);
+        check(!refresh.hz);
+        refresh.sample(42000000,65,0);
+        check(!refresh.hz);
         FramePacer pacer;
         FrameMeter meter;
         auto now=1000000000ll;

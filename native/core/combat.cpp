@@ -84,7 +84,7 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
             target->locked=false;
             run(target->on_unlock,victim,{by});
             if(!target->removed&&!target->locked)
-                open_object(victim);
+                open_for(victim,by);
         }
     }
     for(auto& [id,e]:entities)if(e.target==victim)e.target=0;

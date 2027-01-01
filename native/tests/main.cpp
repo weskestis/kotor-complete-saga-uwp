@@ -25,6 +25,7 @@ void test_profile(const fs::path&);
 void test_menu_pc(const fs::path&);
 void test_endings_pc(const fs::path&);
 void test_story_pc(const fs::path&,const fs::path&);
+void test_areas_pc(const fs::path&,const fs::path&);
 void test_controller_pc(const fs::path&);
 void test_minigames_pc(const fs::path&);
 void test_navigation_pc(const fs::path&);
@@ -118,6 +119,7 @@ int main(int argc,char** argv) {
             test_menu_pc(argv[1]);test_story_pc(argv[1],tmp.path);
             test_endings_pc(argv[1]);
         }
+        if(argc>=5&&std::string(argv[4])=="--areas")test_areas_pc(argv[1],tmp.path);
         if(argc>=3) {
             k1::unpack_pc(argv[2],tmp.path/"small");
             test_private(tmp.path/"small");

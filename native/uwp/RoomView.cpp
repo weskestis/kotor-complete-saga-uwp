@@ -661,7 +661,12 @@ struct RoomView::Impl {
         const Draw* bound=nullptr;
         ID3D11ShaderResourceView* boundField=nullptr;
         Material constants;
-        auto submit=[&](const Draw& draw) {
+        UINT pendingStart=0,pendingCount=0;
+        auto flush=[&]() {
+            if(pendingCount) ctx->DrawIndexed(pendingCount,pendingStart,0);
+            pendingCount=0;
+        };
+        auto submit=[&](const Draw& draw,bool opaque) {
             auto data=draw.data;
             ID3D11ShaderResourceView* skinEffect=nullptr;
             if(draw.object>=0) {
@@ -691,20 +696,32 @@ struct RoomView::Impl {
             }
             if(draw.object>=0) data.surfaceMode.x*=objects[static_cast<UINT>(draw.object)].field.opacity;
             draw.textureFrame(data,elapsed);
+            // Many PC models split a single material across adjacent
+            // nodes. Join only contiguous visible triangles with identical
+            // bindings and sampled constants. Keep alpha in depth order.
+            const bool same=bound && !std::memcmp(&constants,&data,sizeof(Material));
+            const bool sameImages=bound && bound->inputs==draw.inputs;
+            if(opaque && same && sameImages && pendingStart+pendingCount==draw.start &&
+               bound->normal==draw.normal && boundField==skinEffect && bound->decal==draw.decal) {
+                pendingCount+=draw.count;
+                return;
+            }
+            flush();
             if(!bound || bound->decal!=draw.decal)
                 ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
             // Large rooms often change only the lightmap or diffuse image
             // between sections. Avoid resubmitting identical constants.
-            if(!bound || std::memcmp(&constants,&data,sizeof(Material))) {
+            if(!same) {
                 ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
                 constants=data;
             }
-            if(!bound || bound->inputs!=draw.inputs) ctx->PSSetShaderResources(0,3,draw.inputs.data());
+            if(!sameImages) ctx->PSSetShaderResources(0,3,draw.inputs.data());
             if(!bound || bound->normal!=draw.normal) ctx->PSSetShaderResources(3,1,&draw.normal);
             if(!bound || boundField!=skinEffect) ctx->PSSetShaderResources(5,1,&skinEffect);
             bound=&draw;
             boundField=skinEffect;
-            ctx->DrawIndexed(draw.count,draw.start,0);
+            if(opaque) {pendingStart=draw.start;pendingCount=draw.count;}
+            else ctx->DrawIndexed(draw.count,draw.start,0);
         };
         const auto& f=view.forward;
         for(std::size_t i=0;i<batches.size();++i) {
@@ -741,16 +758,18 @@ struct RoomView::Impl {
             if(!unbounded && ((view.display.z==0 && outside(view.right)) || outside(view.up))) continue;
             if(draw.blend==Blend::Add || draw.blend==Blend::Alpha || opacity<1)
                 transparent.emplace_back(-viewDepth,i);
-            else submit(draw);
+            else submit(draw,true);
         }
+        flush();
         foliage(ctx,view,static_cast<float>(elapsed));
         bound=nullptr;
         std::sort(transparent.begin(),transparent.end());
         ctx->OMSetDepthStencilState(transparentDepth.Get(),0);
         for(const auto& item:transparent) {
             const auto& draw=batches[item.second];
-            ctx->OMSetBlendState(draw.blend==Blend::Add ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
-            submit(draw);
+            if(!bound || (bound->blend==Blend::Add)!=(draw.blend==Blend::Add))
+                ctx->OMSetBlendState(draw.blend==Blend::Add ? additive.Get() : alpha.Get(),nullptr,0xffffffffu);
+            submit(draw,false);
         }
         effects(ctx,view,objects,static_cast<float>(elapsed));
         ID3D11ShaderResourceView* nulls[6]{};

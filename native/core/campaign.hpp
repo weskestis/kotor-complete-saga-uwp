@@ -240,6 +240,8 @@ private:
     void trigger_trap(Entity& trap,Entity& subject);
     void detect_traps();
     bool disarm(Entity& trap,Entity& subject,bool recover=false);
+    bool unlock_by(Id id,Id user);
+    bool open_for(Id id,Id user,bool open=true);
     void schedule(const ncs::Call& call);
     void tick_tasks(float dt);
     void tick_combat(float dt);

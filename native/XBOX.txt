@@ -7,7 +7,9 @@ original game and earlier saves in their original location.
 1. Download the K1NativeLab-x64 build artifact and extract it on your phone.
    In Xbox Device Portal, add the K1NativeLab x64 MSIX and supply
    Microsoft.VCLibs.x64.14.00.appx as its dependency. The .cer identifies
-   the development signer. Leave any older game installation in place.
+   the development signer. Back up LocalState/Saves before updating.
+   Keep your previous installation until you have a copy of your data.
+   If the native app already recognizes a full installation, skip step 2.
 
 2. Open File explorer in Device Portal. Find the K1NativeLab package under
    LocalAppData and open its LocalState folder. Use ONE of these sources.
@@ -47,6 +49,18 @@ original game and earlier saves in their original location.
    through long lists. Options adjusts sound, vibration and camera speed.
    Movies replays unlocked cinematics. A or B skips the current movie.
 
+   Press RB in Options to open Display and performance. Use Up or Down to
+   select a setting and Left or Right to change it. B applies your choices.
+   The default is 1080p, a 60 FPS target and vertical sync. Try 1440p or
+   2160p for higher render resolution. For a higher frame rate, start at
+   1080p with the 120 FPS target and enable the frame counter. Try 4K
+   after checking movement and combat. Y resets both options pages.
+
+   The counter shows the application's frame rate. If Xbox supplies the
+   timing data, Hz shows the measured refresh rate. Neither a 120 FPS
+   target nor disabling sync forces a 120 Hz signal to your display.
+   An unsupported mode can revert to the 1080p default.
+
 5. Use the left stick to move and the right stick to look. Let the left
    stick return to center after entering a new area. Click the left
    stick for the map and the right stick for actions. Select a target with
@@ -70,9 +84,12 @@ original game and earlier saves in their original location.
    and giving, A moves the selected item and B closes the container.
    In conversations, up/down select a reply and A confirms.
 
-7. The five manual slots and autosave live in LocalState/Saves. Left/right
+7. Press X at the title screen to continue the latest readable save.
+   The five manual slots and autosave live in LocalState/Saves. Left/right
    selects the slot on the title and pause screens. Keep backups of this
-   folder before uninstalling or changing builds. Native saves use an
+   folder before uninstalling or changing builds. Check the character,
+   level and location before saving. For an occupied slot, press A again
+   within five seconds to confirm or B to cancel. Native saves use an
    evolving format. Retail PC saves and other ports use different formats.
    If a slot and its automatic backup both fail to open, you stay in the
    current menu. Pick a different slot or resume your paused game.

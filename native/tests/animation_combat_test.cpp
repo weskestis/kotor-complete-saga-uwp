@@ -3,6 +3,7 @@
 #include "appearance.hpp"
 #include "campaign.hpp"
 #include "combat_view.hpp"
+#include "cinematic.hpp"
 #include "materials.hpp"
 #include "walk.hpp"
 #include <algorithm>
@@ -79,6 +80,46 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     auto& p=scene.instances[0];
     auto& victim=scene.instances[1];
     auto& gun=scene.instances[2];
+    {
+        const auto& rig=*scene.rigs.front().motion;
+        MotionState cursor;
+        std::vector<Bone> bones(rig.count());
+        Instance idle;
+        idle.clip="listen";idle.clipTime=.4f;
+        rig.sample(idle,.4f,cursor,bones.data());
+        Bone before,after;
+        require(rig.anchor_transform("headturn",cursor,before),"Dialogue head pivot");
+        idle.headPitch=Cinematic::gaze(1.5f,-.75f);
+        rig.sample(idle,.4f,cursor,bones.data());
+        require(rig.anchor_transform("headturn",cursor,after),"Dialogue head transform");
+        const auto c=std::cos(idle.headPitch),s=std::sin(idle.headPitch);
+        for(int k=0;k<3;++k) {
+            require(std::abs(after.m[k][3]-before.m[k][3])<1.e-5f &&
+                    std::abs(after.m[2][k]-s*before.m[1][k]-c*before.m[2][k])<1.e-5f,
+                    "Vertical gaze pivots at the neck");
+        }
+        Cinematic shot;
+        DialogNode reply;
+        reply.text="Answer";reply.voice="unused_reply";
+        shot.prepare(*db,{});
+        shot.begin(reply,{},true);
+        shot.set_voice("",0,0);
+        idle={};
+        shot.perform("PLAYER",false,true,false,.2f,.2f,idle,&rig);
+        require(idle.clip=="listen" && !idle.speech.weight,"Silent reply ignores placeholder voice");
+        if(std::filesystem::exists(root/"modules"/"tat_m18aa_s.rim") &&
+           std::filesystem::exists(root/"lips")) {
+            const auto area=load_module(root,"tat_m18aa",db.get());
+            const auto dialog=load_dialog(area,*db,"tat18_tusken");
+            const auto& line=dialog.entries.front();
+            const auto sound=db->sound(line.text_ref);
+            require(sound!=line.voice && !sound.empty(),"TLK speech alias");
+            shot.begin(line,area);
+            shot.set_voice(sound,4.f,0);
+            require(shot.speak(.22f,idle) && idle.speech.first==4 && idle.speech.second==7,
+                    "Played TLK sound selects the corresponding LIP resource");
+        }
+    }
     auto bladeLength=[&]() {
         const auto& rig=scene.rigs.front();
         MotionState cursor;

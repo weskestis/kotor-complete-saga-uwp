@@ -14,6 +14,7 @@
 #include <atomic>
 #include "pack.hpp"
 #include "save.hpp"
+#include "save_slots.hpp"
 #include "RoomView.hpp"
 #include "runtime_log.hpp"
 #include <Windows.h>
@@ -404,6 +405,7 @@ struct Lab {
     }
     k1::FramePacer pacer;
     k1::FrameMeter meter;
+    k1::RefreshMeter refresh;
     bool apply_mode=false;
     static std::int64_t nanos(){
         return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -416,10 +418,10 @@ struct Lab {
         while(nanos()<goal)std::this_thread::yield();
     }
     void reduce_mode(){
-        while(profile.value(k1::Profile::Resolution))profile.adjust(k1::Profile::Resolution,-1);
+        k1::DisplayMode::safe_mode(profile);
         save_preferences();
-        tell("High resolution unavailable. Returning to 1080p.");
-        log.mark("Resolution fallback");
+        tell("Display mode unavailable. Returning to 1080p, 60 FPS with sync.");
+        log.mark("Display fallback");
         meter={};pacer={};apply_mode=true;
     }
     Clock::time_point tick=Clock::now();
@@ -432,7 +434,15 @@ struct Lab {
     k1::RoomCamera camera;
     bool movie_handoff=false;
     bool deferred_save=false;
-    fs::path save_file() const {return local/"Saves"/(slot?"Slot"+to_string(slot)+".k1save":string("Autosave.k1save"));}
+    k1::SaveSlots slots;
+    bool recent=false;
+    unsigned confirm_slot=0;
+    float confirm_left=0;
+    fs::path save_file() const {return k1::SaveSlots::path(local/"Saves",slot);}
+    void refresh_slots(){
+        slots.clear();recent=k1::SaveSlots::any(local/"Saves");confirm_slot=0;confirm_left=0;
+    }
+    const k1::SaveSlots::Slot& slot_info(){return slots.inspect(state->database,local/"Saves",slot);}
     bool has_save() const {
         std::error_code ec;
         return fs::is_regular_file(save_file(),ec)||fs::is_regular_file(k1::save_backup(save_file()),ec);
@@ -440,6 +450,7 @@ struct Lab {
     void save_progress(const fs::path& path,bool automatic){
         try{
             state->game->save(path);
+            refresh_slots();
             log.mark(automatic?"Autosave written":"Slot written");
             if(!automatic)tell("Game saved in slot "+to_string(slot));
         }catch(const std::exception& e){
@@ -471,6 +482,7 @@ struct Lab {
                 hero=std::make_unique<k1::Chargen>(*state->database,state->rules);
                 library=std::make_unique<k1::GuiIcons>(*state->database);
                 menu_resources();
+                refresh_slots();
             }
             page=Page::Title;row=0;
             log.mark(state->full()?"Game data ready":"Preview data only");
@@ -593,6 +605,13 @@ struct Lab {
             return;
         }
         playback.title(*state);
+        if(p.x){
+            refresh_slots();
+            auto latest=slots.newest(state->database,local/"Saves");
+            if(!latest){tell(recent?"No readable save or backup found.":"No save found.");return;}
+            slot=*latest;row=1;page=Page::Restore;
+            return;
+        }
         if(p.left||p.right)slot=static_cast<unsigned>(k1::Control::cycle(slot,6,p.right?1:-1));
         row=k1::Control::cycle(row,5,int(p.down)-int(p.up));
         if(!p.a&&!p.menu)return;
@@ -606,6 +625,7 @@ struct Lab {
         playback.cue(*state,"gui_button");
     }
     void to_title(){
+        refresh_slots();
         silence();interrupted=false;movie_handoff=false;playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
         credits.cancel();go_title=false;state->game.reset();row=0;tab=0;page=Page::Title;clip.clear();movie={};notice=0;
     }
@@ -684,8 +704,12 @@ struct Lab {
         tick=Clock::now();
     }
     void pause_menu(const Buttons& p){
-        if(p.b||p.menu){play->open(Panel::Play);return;}
+        if(p.b||p.menu){
+            if(confirm_left>0){confirm_left=0;return;}
+            play->open(Panel::Play);return;
+        }
         auto& selected=play->row;
+        if(p.up||p.down||p.left||p.right){confirm_left=0;confirm_slot=0;}
         selected=k1::Control::cycle(selected,8,int(p.down)-int(p.up));
         if(p.left||p.right)slot=static_cast<unsigned>(k1::Control::cycle(slot,6,p.right?1:-1));
         if(!p.a)return;
@@ -697,6 +721,11 @@ struct Lab {
             case 4:
                 if(!slot){tell("Select a manual save slot first");break;}
                 if(state->game->can_save()){
+                    if(has_save()&&(confirm_slot!=slot||confirm_left<=0)){
+                        confirm_slot=slot;confirm_left=5;
+                        return;
+                    }
+                    confirm_slot=0;confirm_left=0;
                     save_progress(save_file(),false);
                 }else tell("Wait for combat or the current scene to end.");
                 break;
@@ -834,6 +863,9 @@ struct Lab {
     }
     void step(){
         auto p=input();
+        if(page!=Page::Game||!play||play->panel!=Panel::Pause||interrupted||!connected||
+           p.lb||p.rb)confirm_left=0;
+        confirm_left=std::max(0.f,confirm_left-dt);
         if(connected&&!pad_seen){log.mark("Gamepad detected");pad_seen=true;}
         if(!voice_seen&&playback.speaking()){log.mark("Voice started");voice_seen=true;}
         if(!movie_seen&&playback.picture()){log.mark("Movie decoded");movie_seen=true;}
@@ -929,8 +961,9 @@ struct Lab {
             }
             g.centered(y+2,30,row==i?0xf7df8f:0x6fdbed,text,cx,432);
         }
+        if(recent)g.centered(955,25,mint,"X    Continue latest save",cx,800);
         if(row==1){
-            g.centered(826,30,paper,slot_name()+(has_save()?"     •     Save available":"     •     Empty"),cx,800);
+            g.centered(823,27,paper,slot_name()+"     •     "+slot_info().label,cx,1120);
             g.centered(884,24,dim,"Left / Right    Change slot         A    Load",cx,810);
         }else{
             g.picture(*state->database,artwork("LBL_BW","lbl_bwlogo"),cx-188,837,242,60);
@@ -1147,10 +1180,17 @@ struct Lab {
             g.label(1000,314,38,paper,pc->name);
             g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP");
             g.label(1000,462,27,dim,"Credits      "+to_string(game.get(game.player)->credits));
-            g.paragraph(1000,635,26,dim,"Left stick    Move / Press for map\nRight stick    Look / Press for actions\nLB / RB    Change target\nLeft / Right    Switch party member\nView    Hide interface",720,215);
+            if(n==4||n==5){
+                const auto& info=slot_info();
+                g.label(1000,567,24,mint,slot_name());
+                g.paragraph(1000,619,28,paper,info.label,713,127);
+                if(n==4&&confirm_slot==slot&&confirm_left>0)
+                    g.label(1000,774,26,gold,"A    Confirm overwrite         B    Cancel",721);
+                else if(n==4&&!slot)g.label(1000,774,26,dim,"Choose a manual slot to save.",721);
+            }else g.paragraph(1000,635,26,dim,"Left stick    Move / Press for map\nRight stick    Look / Press for actions\nLB / RB    Change target\nLeft / Right    Switch party member\nView    Hide interface",720,215);
         }else if(p==Panel::Dead){
             heading(g,"CAMPAIGN","Game over","A    Load game          Left / Right    Save slot          B    Main menu");
-            g.label(150,340,35,paper,slot_name()+(has_save()?"":"    Empty"));
+            g.label(150,340,32,paper,slot_name()+"      "+slot_info().label);
         }else if(p==Panel::Cards||p==Panel::Training||p==Panel::Workshop||p==Panel::Galaxy){
             bool training=p==Panel::Training,cards=p==Panel::Cards,galaxy=p==Panel::Galaxy;
             auto& labels=training?play->levels.options:galaxy?play->galaxy.options:cards?play->cards.options:play->workshop.options;
@@ -1411,11 +1451,13 @@ struct Lab {
                 const auto wanted=k1::DisplayMode::from(profile);
                 try{g.mode(wanted);}
                 catch(Platform::Exception^){
-                    if(wanted.width==W||FAILED(g.dev->GetDeviceRemovedReason()))throw;
+                    // A reset can occur during the allocation itself. Discard
+                    // the high mode before recreating the device in that case.
+                    if(wanted.conservative())throw;
                     reduce_mode();
                     return false;
                 }
-                apply_mode=false;meter={};pacer={};
+                apply_mode=false;meter={};pacer={};refresh={};
                 log.mark("Render height",wanted.height);
                 log.mark(wanted.interval?"Synced target":"Unsynced target",wanted.hz);
             }
@@ -1504,16 +1546,31 @@ struct Lab {
             g.label(139,88,27,gold,status,1640);
         }
         if(g.display.counter){
-            g.fill(1424,24,446,50,0x06131e,.88f);
-            g.label(1445,31,24,mint,to_string(g.display.height)+"p    /    "+
+            g.fill(1274,24,596,50,0x06131e,.88f);
+            g.label(1296,31,24,mint,to_string(g.display.height)+"p    /    "+
                 (meter.rate?to_string(meter.rate):string("..."))+" app FPS    /    "+
-                to_string(g.display.hz)+" target",414);
+                to_string(g.display.hz)+" target"+
+                (refresh.hz?"    /    "+to_string(refresh.hz)+" Hz":string()),560);
         }
         HRESULT hr=g.d2->EndDraw();
         if(hr==D2DERR_RECREATE_TARGET)return false;
         check(hr);
         hr=g.chain->Present(g.display.interval,0);
-        if(hr==S_OK)meter.sample(nanos());
+        if(hr==S_OK&&g.display.counter){
+            const auto before=meter.start;
+            meter.sample(nanos());
+            if(before!=meter.start){
+                DXGI_FRAME_STATISTICS stats{};
+                LARGE_INTEGER freq{};
+                if(SUCCEEDED(g.chain->GetFrameStatistics(&stats))&&QueryPerformanceFrequency(&freq))
+                    refresh.sample(stats.SyncQPCTime.QuadPart,stats.SyncRefreshCount,freq.QuadPart);
+                else refresh={};
+            }
+        }
+        if(FAILED(hr)&&!g.display.conservative()){
+            log.mark("Presentation rejected",hr);
+            reduce_mode();return false;
+        }
         if(hr==DXGI_ERROR_DEVICE_REMOVED||hr==DXGI_ERROR_DEVICE_RESET)return false;
         check(hr);return true;
     }
@@ -1553,12 +1610,13 @@ public:
             try{ready=lab.frame();}
             catch(Platform::Exception^ e){
                 const HRESULT hr=e->HResult;
-                if(hr!=D2DERR_RECREATE_TARGET&&hr!=DXGI_ERROR_DEVICE_REMOVED&&hr!=DXGI_ERROR_DEVICE_RESET&&
+                if(!lab.screen->display.conservative())lab.reduce_mode();
+                else if(hr!=D2DERR_RECREATE_TARGET&&hr!=DXGI_ERROR_DEVICE_REMOVED&&hr!=DXGI_ERROR_DEVICE_RESET&&
                    SUCCEEDED(lab.screen->dev->GetDeviceRemovedReason()))throw;
             }
             if(!ready) {
                 lab.log.mark("Recreating graphics device");
-                if(lab.screen->display.width>W&&!lab.apply_mode)lab.reduce_mode();
+                if(!lab.screen->display.conservative()&&!lab.apply_mode)lab.reduce_mode();
                 lab.screen->unbind();
                 lab.screen.reset();lab.screen=std::make_unique<Screen>(window);
                 lab.tick=Clock::now();lab.pacer={};lab.meter={};lab.apply_mode=true;

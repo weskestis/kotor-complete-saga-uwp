@@ -810,8 +810,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         if(!e||e->kind!=ObjectKind::Door)return answer(0);
         bool possible=num(1)==0?!e->locked&&!e->open:num(1)==1?e->locked:num(1)==2?!e->plot:num(1)==3||num(1)==4;
         if(n=="GetIsDoorActionPossible")return answer(possible);
-        if(num(1)==0)open_object(e->id);
-        if(num(1)==1)unlock(e->id);
+        const Id user=self->kind==ObjectKind::Creature?c.self:leader;
+        if(num(1)==0)open_for(e->id,user);
+        if(num(1)==1)unlock_by(e->id,user);
         if(num(1)==2&&possible)attack(c.self,e->id);
         if(num(1)==4)run(e->on_click,e->id,{c.self});
         return done;

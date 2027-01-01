@@ -8,6 +8,7 @@
 #include "../core/materials.hpp"
 #include "../core/movement.hpp"
 #include "../core/resources.hpp"
+#include "../core/voice_level.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -361,6 +362,43 @@ void animation() {
     rig.sample(pose,2,cursor,palette.data());
     v=palette[1].point(scene.vertices[0]);
     check(near(v.x,1) && near(v.y,3));
+    {
+        k1::DialogNode bridge;
+        bridge.camera_angle=4;bridge.camera_animation=10098;
+        k1::RoomCamera last,held;
+        check(movie.camera(movie.duration(),last));
+        movie.begin(bridge,{},true);
+        check(movie.camera(0,held) && near(held.x,last.x) && near(held.y,last.y) &&
+              near(held.z,last.z) && near(held.fov,last.fov));
+    }
+    {
+        k1::Instance face;
+        k1::DialogNode line;
+        line.voice="placeholder";
+        line.text="Testing";
+        movie.begin(line,{});
+        movie.set_voice("LiNe",.75f,0);
+        check(movie.speak(.25f,face) && face.speech.first==2 && face.speech.second==15 &&
+              face.speech.blend==.25f && face.speech.weight==1);
+        check(!movie.speak(.75f,face) && !face.speech.weight);
+        movie.begin(line,{});
+        movie.set_voice("missing_lip",1,.4f);
+        check(movie.speak(.36f,face) && face.speech.first==0 && face.speech.second==3 &&
+              face.speech.blend==.4f);
+        movie.set_voice("missing_lip",1,0);
+        check(movie.speak(.52f,face) && face.speech.blend==0);
+        movie.begin(line,{});
+        movie.set_voice("",1,.8f); // DLG sound effect, no voice
+        check(!movie.speak(.25f,face) && !face.speech.weight);
+        std::vector<std::int16_t> pcm(16000);
+        for(std::size_t i=4000;i<8000;i+=2) {
+            pcm[i]=2600;pcm[i+1]=-2600; // Don't average opposite channels to silence.
+        }
+        const auto level=k1::voice_level(pcm,8000,2,.36);
+        check(level>.49f && level<.51f && k1::voice_level(pcm,8000,2,.36)==level);
+        check(k1::voice_level(pcm,8000,2,.03)==0 && k1::voice_level(pcm,8000,2,.9)==0 &&
+              k1::voice_level(pcm,8000,0,.36)==0 && k1::voice_level(pcm,8000,2,-1)==0);
+    }
     node={}; node.camera_angle=6; node.camera_id=23;
     k1::Module area;
     area.cameras.push_back({23,{5,10,2},{0,0,0,1},90,1.5f,55});
@@ -374,6 +412,11 @@ void animation() {
     movie.begin(node,area);
     check(!movie.camera(.1f,camera));
     k1::Movement space;
+    check(movie.conversation(space,{},1.8f,0,{0,1.8f,0},1.65f,camera) && camera.y>1.8f);
+    node.camera_angle=4;node.camera_animation=10098;
+    movie.begin(node,area);
+    check(!movie.camera(.1f,camera) &&
+          movie.conversation(space,{},1.8f,0,{0,1.8f,0},1.65f,camera) && camera.y>1.8f);
     auto shot=[&](int angle) {
         node.camera_angle=angle;
         movie.begin(node,area);
@@ -386,6 +429,17 @@ void animation() {
     check(shot(2) && camera.y>1.8f && camera.x>.3f);
     check(shot(3) && camera.x>1.5f && near(camera.y,.9f));
     check(shot(5) && camera.x>1.5f && near(camera.y,.9f));
+    // Both side positions are too close to a wall for a two-shot.
+    // Keep the speaker framed between the two actors.
+    for(float x:{-.9f,.9f}) space.blockers.push_back({{x,.9f,0},0,.1f,1.5f,2});
+    check(shot(3) && std::abs(camera.x)<.3f && camera.y>.5f && camera.y<.9f);
+    space.blockers.clear();
+    space.blockers.push_back({{0,1.2f,0},0,1.5f,.13f,2});
+    check(shot(2) && camera.y>.5f && camera.y<.9f);
+    space.blockers.clear();
+    check(k1::Cinematic::gaze(2,0)==0 && k1::Cinematic::gaze(.05f,1)==0);
+    check(k1::Cinematic::gaze(2,.1f)>0 && k1::Cinematic::gaze(1,-.3f)<0 &&
+          k1::Cinematic::gaze(1,7)<.3f && k1::Cinematic::gaze(1,-7)>-.39f);
     node.animations={{"Battle Screen 2",1201}};
     movie.begin(node,area);
     pose.origin={1,2,3};
@@ -701,6 +755,11 @@ void test_geometry_pc(const std::filesystem::path& root) {
         if(db.has("m17mg_camera",2002)) {
             k1::Geometry dashboard;
             k1::append_model(dashboard,db,{"m17mg_camera","","",""},{});
+            k1::TextureSource icons(db,true);
+            const auto prompt=icons.find("abutton");
+            check(prompt.width>0 && dashboard.textures.at("abutton").pixels==prompt.pixels);
+            for(const auto& part:dashboard.sections)
+                check(part.base.empty() || dashboard.textures.count(part.base));
             const auto& dial=*dashboard.rigs.at(0).motion;
             check(dial.duration("milsecone3")==0 && dial.duration("secone4")==0);
             k1::Instance driving;

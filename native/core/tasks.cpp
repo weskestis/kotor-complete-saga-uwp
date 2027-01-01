@@ -19,10 +19,10 @@ bool can_use_tool(const Campaign& game,const Entity& actor,const Entity& target)
            actor.commandable && !actor.target && !actor.dying &&
            actor.anim_time<=0 && !actor.animation_loop && dist(actor.pose,target.pose)<=3.5f;
 }
-void change_open_state(Campaign& game,Entity& e,bool open){
+void change_open_state(Campaign& game,Entity& e,bool open,Id user){
     if(e.open==open)return;
-    e.last_user=game.leader;e.open=open;
-    game.run(open?e.on_open:e.on_closed,e.id,{game.leader});
+    e.last_user=user;e.open=open;
+    game.run(open?e.on_open:e.on_closed,e.id,{user});
 }
 void animate_trap(Entity& trap,int animation,double now){
     if(trap.kind!=ObjectKind::Trigger)return;
@@ -365,8 +365,8 @@ bool Campaign::task_step(Task& task,float dt,std::vector<Id>* timer_removals) {
         // A trigger, terminal or door script can grant passage while
         // keeping a gate locked. Only a creature attempts the lock.
         if(auto door=get(who(0));door&&door->kind==ObjectKind::Door&&actor->kind!=ObjectKind::Creature)
-            change_open_state(*this,*door,n=="ActionOpenDoor");
-        else open_object(who(0),n=="ActionOpenDoor");
+            change_open_state(*this,*door,n=="ActionOpenDoor",leader);
+        else open_for(who(0),actor->id,n=="ActionOpenDoor");
         return true;
     }
     if(n=="ActionInteractObject"){
@@ -400,10 +400,17 @@ bool Campaign::task_step(Task& task,float dt,std::vector<Id>* timer_removals) {
                 lock->locked=false;
                 run(lock->on_unlock,lock->id,{leader});
             }
-        }else unlock(who(0));
+        }else unlock_by(who(0),actor->id);
         return true;
     }
-    if(n=="ActionLockObject"){if(auto e=get(who(0)))e->locked=true;return true;}
+    if(n=="ActionLockObject"){
+        if(auto e=get(who(0));e&&!e->locked&&(e->kind==ObjectKind::Door||e->kind==ObjectKind::Placeable)){
+            e->last_user=actor->kind==ObjectKind::Creature?actor->id:leader;
+            e->locked=true;
+            run(e->on_lock,e->id,{e->last_user});
+        }
+        return true;
+    }
     if(n=="ActionAttack"){attack(actor->id,who(0));return true;}
     if(n=="ActionSurrenderToEnemies"){surrender(actor->id);return true;}
     if(n=="ActionEquipItem"||n=="ActionUnequipItem"){
@@ -436,7 +443,7 @@ bool Campaign::task_step(Task& task,float dt,std::vector<Id>* timer_removals) {
                 (!party_member(actor->id)||gear.stats(*this,*actor).can_stealth);
             return true;
         }
-        if(number(0)==6){unlock(target->id);return true;}
+        if(number(0)==6){unlock_by(target->id,actor->id);return true;}
         if(number(0)==1&&target->trap){
             if(number(2)==100||number(2)==102){target->trap_known=true;++model_revision;}
             else disarm(*target,*actor,number(2)==101);
@@ -498,21 +505,25 @@ void Campaign::tick_tasks(float dt) {
         }
     }
 }
-bool Campaign::unlock(Id id) {
-    auto e=get(id),pc=get(leader);
-    if(!e||!pc)return false;
+bool Campaign::unlock(Id id) {return unlock_by(id,leader);}
+bool Campaign::unlock_by(Id id,Id user) {
+    auto e=get(id),pc=get(user);
+    if(!e||!pc||pc->kind!=ObjectKind::Creature)return false;
     if(!e->locked)return true;
-    auto key=e->key_name.empty()?0:owned(leader,e->key_name);
-    if(!key&&leader!=main_pc()&&!e->key_name.empty())key=owned(main_pc(),e->key_name);
+    // owned() already shares the party inventory among party members.
+    // An unrelated scripted actor must supply its own key and skill.
+    auto key=e->key_name.empty()?0:owned(user,e->key_name);
+    e->last_user=user;
     const auto security=magic.examine(*this,*pc);
     if(!key&&!e->key_required&&security.usable[6]&&can_use_tool(*this,*pc,*e)){
         if(e->kind==ObjectKind::Door)play_animation(*pc,interaction_motion::door,1,0);
         if(e->kind==ObjectKind::Placeable)play_animation(*pc,interaction_motion::container,1,0);
     }
     if(!key&&(e->key_required||!security.usable[6]||security.skills[6]+20<e->open_dc)){
-        run(e->on_fail_to_open,id,{leader});
+        run(e->on_fail_to_open,id,{user});
+        if(e->removed)return false;
         if(!e->locked)return true;
-        if(busy()||!conversations.empty())return false;
+        if(user!=leader||busy()||!conversations.empty())return false;
         if(auto q=queues.find(id);q!=queues.end()&&std::any_of(q->second.begin(),q->second.end(),
            [id](const Task& t){return t.type=="ActionStartConversation"||
                 ((t.type=="ActionOpenDoor"||t.type=="ActionUnlockObject")&&!t.args.empty()&&t.args[0].object==id);}))
@@ -521,16 +532,18 @@ bool Campaign::unlock(Id id) {
     }
     if(key&&e->remove_key)remove(key);
     e->locked=false;
-    run(e->on_unlock,id,{leader});
-    return true;
+    run(e->on_unlock,id,{user});
+    return !e->removed&&!e->locked;
 }
-bool Campaign::open_object(Id id,bool open) {
+bool Campaign::open_object(Id id,bool open) {return open_for(id,leader,open);}
+bool Campaign::open_for(Id id,Id user,bool open) {
     auto e=get(id);
     if(!e||e->open==open)return e!=nullptr;
-    if(open&&e->locked&&!unlock(id))return false;
-    if(open&&e->trap)if(auto pc=get(leader))trigger_trap(*e,*pc);
-    change_open_state(*this,*e,open);
-    return true;
+    if(open&&e->locked&&!unlock_by(id,user))return false;
+    if(open&&e->trap)if(auto pc=get(user))trigger_trap(*e,*pc);
+    if(e->removed)return false;
+    change_open_state(*this,*e,open,user);
+    return !e->removed;
 }
 bool Campaign::interact(Id id) {
     auto e=get(id),pc=get(leader);

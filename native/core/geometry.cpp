@@ -853,6 +853,16 @@ void assemble(Geometry& scene,const Resources& db,const Models& models,bool repl
     }
     std::set<std::string> used;
     resolve(next,*cache.source,0,&scene,&used);
+    // Swoop dashboards are 3D models but their gear prompt lives in the
+    // GUI archive. Keep world textures and overrides first, and only open
+    // the secondary archive for unresolved cockpit art.
+    if(std::any_of(next.sections.begin(),next.sections.end(),[&](const Section& part){
+        return part.cockpit && !part.base.empty() && !scene.textures.count(part.base) &&
+               !next.textures.count(part.base);
+    })) {
+        TextureSource gui(db,true);
+        resolve(next,gui,0,&scene,&used);
+    }
     if(!replace) used.insert(cache.actorTextures.begin(),cache.actorTextures.end());
     for(const auto& key:cache.roomTextures) used.erase(key);
     Size bytes=0,count=0;

@@ -186,7 +186,11 @@ void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
 
 void Cinematic::begin(const DialogNode& node,const Module& area,bool reply) {
     const bool answer=reply && !node.text.empty();
-    const bool holdView=node.camera_angle==5 || (reply && !answer && !node.camera_angle);
+    auto name=cut(node.camera_animation);
+    // Some silent links in stunt dialogues request an animated camera
+    // without naming a shot. Hold the outgoing lens through the link.
+    const bool holdView=node.camera_angle==5 || (reply && !answer &&
+        (!node.camera_angle || (node.camera_angle==4 && name.empty())));
     if(holdView && shot_.model && camera(length_,view_)) placed_=true;
     length_=0;
     answering_=reply;
@@ -227,7 +231,6 @@ void Cinematic::begin(const DialogNode& node,const Module& area,bool reply) {
             if(reach!=pullBacks_.end()) pullBack_=reach->second;
         }
     }
-    auto name=cut(node.camera_animation);
     if(!name.empty() && track_) {
         const auto time=motion::duration(track_,name);
         if(time>=0) {
@@ -252,6 +255,9 @@ void Cinematic::begin(const DialogNode& node,const Module& area,bool reply) {
             break;
         }
     }
+    // A DLG may be shared between areas, only one of which contains its
+    // camera ID. Frame two live participants if the authored lens is absent.
+    if(!shot_.model && !placed_ && (angle_==4 || angle_==6)) angle_=2;
     for(const auto& pair:node.animations) {
         auto tag=participantKey(pair.first);
         const int id=pair.second;
@@ -394,7 +400,7 @@ bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float
         const auto ray=sub(eye,target),intended=sub(desired,target);
         const auto separationFromListener=std::hypot(eye.x-listener.x,eye.y-listener.y);
         if(separationFromListener<.28f || dot(ray,ray)<.16f) continue;
-        if(pair && (!movement.visible(eye,speaker) || !movement.visible(eye,listener))) continue;
+        if(!movement.visible(eye,speaker) || (pair && !movement.visible(eye,listener))) continue;
         const float quality=dot(ray,ray)/std::max(.01f,dot(intended,intended));
         if(quality>score) {score=quality;best=eye;}
         if(quality>.95f) break;
@@ -407,6 +413,7 @@ bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float
         target=add(speaker,add(mul(axis,.06f),{0,0,targetHeight_}));
         const float reach=std::min(separation-.21f,std::clamp(height*.42f,.52f,1.45f));
         if(reach<.46f)return false;
+        bool recovered=false;
         for(float side:{side_,-side_,0.f}) {
             Position desired=add(speaker,add(mul(axis,reach),mul(across,side*.32f*reach)));
             desired.z+=cameraHeight_+.035f*height;
@@ -414,9 +421,9 @@ bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float
             const auto ray=sub(eye,target);
             if(dot(ray,ray)<.16f || std::hypot(eye.x-listener.x,eye.y-listener.y)<.28f ||
                !movement.visible(eye,speaker)) continue;
-            best=eye;score=1;break;
+            best=eye;recovered=true;break;
         }
-        if(score!=1) return false;
+        if(!recovered) return false;
     }
     const auto aim=sub(target,best);
     out={best.x,best.y,best.z,std::atan2(aim.x,aim.y),std::atan2(aim.z,std::hypot(aim.x,aim.y)),0,55};
@@ -486,7 +493,7 @@ void Cinematic::perform(std::string participant,bool owner,bool speaking,bool li
         length_=std::max(length_,rig->duration(out.clip));
     // Many PC responses have a placeholder VO name with no actual line.
     // Don't mime a monologue for those or for a nonverbal sound cue.
-    const bool silent=playbackKnown_ && decoded_.empty() &&
+    const bool silent=speaking && playbackKnown_ && decoded_.empty() &&
         (voiceSeconds_>0 || !lips_ || !lips_->lines.count(voice_));
     if(responseAt_>=0 || (answering_ && voice_.empty()) || silent) {
         // Party replies are silent. Keep both faces alive while the

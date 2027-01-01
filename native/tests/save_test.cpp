@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "save.hpp"
+#include "save_slots.hpp"
 #include "campaign.hpp"
 #include "appearance.hpp"
 #include <chrono>
@@ -338,6 +339,30 @@ void test_save_pc(const fs::path& root) {
     player.credits=21;
     g.entities.at(locker).open=true;
     g.save(slot);
+    {
+        auto folder=dir.root/"picker";
+        SaveSlots picker;
+        require(!SaveSlots::any(folder)&&!picker.newest(db,folder),"Empty continue menu");
+        auto manual=SaveSlots::path(folder,3),automatic=SaveSlots::path(folder,0);
+        g.save(manual);
+        require(SaveSlots::any(folder)&&picker.newest(db,folder)==3&&picker.inspect(db,folder,3).usable&&
+                picker.inspect(db,folder,3).label.find("Save test")!=std::string::npos,
+                "Native slot details");
+        g.save(automatic);
+        fs::last_write_time(manual,fs::last_write_time(automatic)-std::chrono::seconds(5));
+        require(picker.newest(db,folder)==0,"Continue skipped newer autosave");
+        fs::rename(automatic,save_backup(automatic));
+        require(picker.newest(db,folder)==0&&picker.inspect(db,folder,0).usable&&
+                picker.inspect(db,folder,0).label.find("Backup")!=std::string::npos,"Backup preview");
+        fs::last_write_time(save_backup(automatic),fs::last_write_time(manual)-std::chrono::seconds(10));
+        std::ofstream(automatic)<<"partial";
+        require(picker.newest(db,folder)==3,"Interrupted autosave hid a newer manual save");
+        std::ofstream(manual,std::ios::trunc)<<"incomplete";
+        require(picker.newest(db,folder)==0,"Continue should use the only intact backup");
+        picker.clear();
+        require(picker.inspect(db,folder,3).present&&!picker.inspect(db,folder,3).usable&&
+                !picker.inspect(db,folder,4).present,"Unavailable save mistaken for empty");
+    }
     test_legacy_saves(db,slot);
     test_saved_handles(db,slot);
     auto restored=Campaign::restore(db,slot);

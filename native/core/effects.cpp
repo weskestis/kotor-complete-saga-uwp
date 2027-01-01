@@ -898,7 +898,7 @@ bool Effects::task(Campaign& game,const Task& task) {
             if(!loc && dest!=owner)game.attack(owner,dest);
         }
     } else if(!loc && t.type==2) {
-        if(t.id==6)game.unlock(dest);
+        if(t.id==6)game.unlock_by(dest,owner);
         else game.interact(dest);
     }
     return true;

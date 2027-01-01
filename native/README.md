@@ -2,6 +2,14 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
+## Series X build 0.5.1.0
+
+The title screen supports X to continue the most recent readable save. Existing saves retain their native format. A damaged primary file no longer makes its older backup outrank a newer manual slot. Occupied slots require a second press of A.
+
+Press RB in Options to open the display page. Select a 1080p, 1440p or 2160p render target, a 60 or 120 FPS target, vertical sync and an optional counter. The counter measures app frames and shows refresh timing separately when the swap chain supplies it. The console and display determine the output signal.
+
+This build also updates campaign truces, NPC door checks, reflected damage, dialogue eye contact, voice selection, camera fallback and audio recovery after suspension. The renderer batches compatible opaque sections, builds missing mip levels, respects cutout shadows and loads the swoop dashboard prompt from the GUI texture pack.
+
 **Development status**  
 The current target supports character creation, scripted area changes, containers, party management, turn-based combat, equipment, level advancement, conversations, cinematics, journal, maps, stores, workbenches, Pazaak, swoop racing and turret sequences. These systems are still under test. The long controller regression plays the Endar Spire, crosses the bridge, uses the security terminal, takes the escape pod, enters the apartment complex on Taris and verifies the post-raid save. It skips movie playback and advances voice lines on a timer. Media and renderer tests run separately.
 
@@ -52,6 +60,8 @@ On Linux use GCC with C++20, zlib and Python 3. Run `bash native/test.sh` for th
 python3 native/tools/pack_pc.py /path/to/game /tmp/K1PC.k1pack
 K1_REFERENCE=/path/to/reconstruction bash native/test.sh /path/to/game /tmp/K1PC.k1pack --story
 ```
+
+Append `--areas` after `--story` to exercise the entry scripts and camera of each installed PC module in a fresh world. Each fixture runs up to ten seconds of simulated controller input. It stops at a movie or area transition and checks save and restore where permitted. For the original English data, Korriban can report a missing rockfall script. The independent trap tests check the available sound and animation. This sweep does not reproduce a consecutive campaign.
 
 The optional story test uses controller input for the opening ship, a native save round trip and the first apartment raid. Separate level-20 encounter fixtures initialize the final area with gear, supplies and either prior story choice. These replay the fight and require all eight recovery phases, both ending routes, movie dispatch, credits and the return-to-title command. The test consumes movie events without rendering them. It does not test the intervening campaign or real hardware.
 

@@ -182,19 +182,38 @@ struct Playback::Impl {
     std::deque<media::Picture> waiting;
     using Clock=std::chrono::steady_clock;
     Clock::time_point last{};
-    double time=0, speech=0;
+    double time=0, speech=0, silent_speech=-1;
     std::string spoken_ref;
-    bool eof=false,paused=false;
+    bool eof=false,paused=false,silent_movie=false;
     std::uint64_t line=0;
-    Impl(){
+    Impl(){open_device();}
+    void open_device(){
         if(FAILED(XAudio2Create(engine.GetAddressOf(),0,XAUDIO2_DEFAULT_PROCESSOR))||
            FAILED(engine->CreateMasteringVoice(&master))) {
-            engine.Reset();warning="No Xbox audio device";
+            master=nullptr;engine.Reset();warning="No Xbox audio device";
         }
     }
+    void close_device(){
+        // Source voices must release their sends before the mastering voice.
+        movie_audio.clear();voice.clear();track.clear();ambient.clear();loops.clear();
+        for(auto& f:fx)f.clear();
+        if(master){master->DestroyVoice();master=nullptr;}
+        engine.Reset();
+    }
+    void resume(){
+        if(!engine){open_device();return;}
+        if(!FAILED(engine->StartEngine()))return;
+        // A failed mixer can leave buffers queued forever. Keep the decoder
+        // and presentation clocks, finishing the current film and line
+        // silently even if the device comes back on the next resume.
+        if(film){time=std::max(time,movie_audio.position());silent_movie=true;}
+        if(speech>0&&voice.position()>=0)
+            silent_speech=voice.active()?voice.position():speech;
+        close_device();
+        warning="Xbox audio unavailable after resume";
+    }
     ~Impl(){
-        stop();
-        if(master)master->DestroyVoice();
+        close_device();
     }
     void end_movie() {
         movie_audio.clear();film.reset();time=0;eof=false;image={};waiting.clear();
@@ -203,13 +222,14 @@ struct Playback::Impl {
     void stop() {
         end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
         cues.clear();
-        area.clear();line=0;speech=0;spoken_ref.clear();credits=carry_score=false;
+        area.clear();line=0;speech=0;silent_speech=-1;spoken_ref.clear();credits=carry_score=false;
         loops.clear();battle_override=false;dialogCue=false;background=environment=true;volume=1;
     }
     bool advance(const std::filesystem::path& name,float dt){
         if(!film){
             loops.clear();
-            film=std::make_unique<media::Movie>(name);voice.clear();speech=0;spoken_ref.clear();
+            film=std::make_unique<media::Movie>(name);silent_movie=!engine;
+            voice.clear();speech=0;silent_speech=-1;spoken_ref.clear();
             track.volume(0);ambient.volume(0);
             for(auto& f:fx)f.clear();
         }else{
@@ -233,7 +253,9 @@ struct Playback::Impl {
         unsigned decoded=0;
         while(!eof&&(waiting.empty()||waiting.back().at<time+.15)&&waiting.size()<12&&decoded++<60) {
             media::Picture frame;
-            eof=!film->next(frame,[&](Sound chunk){movie_audio.submit(engine.Get(),std::move(chunk),.9f*video_gain);});
+            eof=!film->next(frame,[&](Sound chunk){
+                if(!silent_movie)movie_audio.submit(engine.Get(),std::move(chunk),.9f*video_gain);
+            });
             if(!eof){
                 if(frame.at<=time)image=std::move(frame);
                 else waiting.push_back(std::move(frame));
@@ -299,10 +321,13 @@ struct Playback::Impl {
             }
         }
     }
-    void say(Session& session){
+    void say(Session& session,float dt){
         auto& d=session.game->talk;
-        if(line==d.revision)return;
-        line=d.revision;speech=0;spoken_ref.clear();voice.clear();
+        if(line==d.revision){
+            if(silent_speech>=0)silent_speech=std::min(speech,silent_speech+dt);
+            return;
+        }
+        line=d.revision;speech=0;silent_speech=-1;spoken_ref.clear();voice.clear();
         if(!d.cursor.active||!engine)return;
         const auto& e=d.line();
         auto tlk=e.text_ref==0xffffffffu?std::string{}:session.database->sound(e.text_ref);
@@ -371,16 +396,17 @@ void Playback::pause(bool pause){
     if(p->paused==pause)return;
     p->paused=pause;
     p->last=Impl::Clock::now();
-    if(p->engine){if(pause)p->engine->StopEngine();else p->engine->StartEngine();}
+    if(pause){if(p->engine)p->engine->StopEngine();}
+    else p->resume();
 }
-bool Playback::speaking()const{return p->voice.active();}
+bool Playback::speaking()const{return p->voice.active()||(p->silent_speech>=0&&p->silent_speech<p->speech);}
 double Playback::speech_length()const{return p->speech;}
 const std::string& Playback::speech_ref()const{return p->spoken_ref;}
 float Playback::speech_level()const{return p->spoken_ref.empty()?0.f:p->voice.level();}
 float Playback::speech_time(float fallback)const{
-    const auto position=p->voice.position();
+    const auto position=p->silent_speech>=0?p->silent_speech:p->voice.position();
     if(position<0 || p->speech<=0)return fallback;
-    if(!p->voice.active())return std::max(fallback,float(p->speech)+.5f);
+    if(!speaking())return std::max(fallback,float(p->speech)+.5f);
     return static_cast<float>(position);
 }
 const media::Picture* Playback::picture()const{return p->image.bgra.empty()?nullptr:&p->image;}
@@ -409,7 +435,7 @@ void Playback::tick(Session& s,float dt,bool skip){
         p->end_movie();list.pop_front();return;
     }
     try{p->music(s);}catch(const std::exception& e){p->warning=e.what();}
-    try{p->say(s);}catch(const std::exception& e){p->warning=e.what();}
+    try{p->say(s,dt);}catch(const std::exception& e){p->warning=e.what();}
     try{p->environmental(s);}catch(const std::exception& e){p->warning=e.what();}
     p->track.volume(p->music_gain*p->volume*(p->voice.active()?.19f:.35f));
     for(auto& sound:p->fx)sound.collect();
