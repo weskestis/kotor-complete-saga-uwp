@@ -47,7 +47,7 @@ void Control::refresh_list(){
         // an NPC. Resolve slot numbers again when drawing or accepting it.
         std::vector<Id> selected;
         auto include=[&](Id id){
-            if(id!=g.player&&g.get(id)&&selected.size()<2&&
+            if(id!=g.main_pc()&&g.get(id)&&selected.size()<2&&
                std::find(selected.begin(),selected.end(),id)==selected.end())selected.push_back(id);
         };
         for(auto slot:required_slots)
@@ -60,7 +60,7 @@ void Control::refresh_list(){
         }
         chosen=std::move(selected);last_roster.clear();
         for(auto [index,id]:g.story.available)if(g.get(id))last_roster[id]=index;
-        for(auto [index,id]:g.story.available)if(id!=g.player&&g.get(id)&&
+        for(auto [index,id]:g.story.available)if(id!=g.main_pc()&&g.get(id)&&
              (!g.story.selectable.count(index)||g.story.selectable.at(index)||
               std::find(forced.begin(),forced.end(),id)!=forced.end()))list.push_back(id);
     }
@@ -96,7 +96,7 @@ void Control::items(const Buttons& p){
         depositing=!depositing;row=0;refresh_list();return;
     }
     if(panel==Panel::Container&&p.y&&!depositing){
-        for(auto id:list)g.transfer(id,g.player);
+        for(auto id:list)g.transfer(id,g.main_pc());
         g.sound_queue.push_back("gui_invadd");open(Panel::Play);return;
     }
     if(list.empty())return;
@@ -117,7 +117,7 @@ void Control::items(const Buttons& p){
                     if(panel==Panel::Container)open(Panel::Play);
                     return;
                 }
-            }else g.transfer(id,g.player);
+            }else g.transfer(id,g.main_pc());
             g.sound_queue.push_back("gui_invadd");
         }else{
             auto player=g.get(g.leader);
@@ -221,7 +221,7 @@ bool Control::handle(const ncs::Call& c){
         required_slots.clear();last_roster.clear();chosen.clear();
         leave_script=c.args.at(0).s;
         for(int i=1;i<=2;++i)if(c.args.at(i).i>=0)required_slots.push_back(c.args.at(i).i);
-        for(auto id:g.story.party)if(id!=g.player)chosen.push_back(id);
+        for(auto id:g.story.party)if(id!=g.main_pc())chosen.push_back(id);
         open(Panel::Roster);
         return true;
     }
@@ -235,17 +235,18 @@ bool Control::handle(const ncs::Call& c){
 void Control::finish_party(){
     refresh_list();
     auto& g=*s.game;
-    for(auto id:g.story.party)if(id!=g.player&&std::find(chosen.begin(),chosen.end(),id)==chosen.end())
+    for(auto id:g.story.party)if(id!=g.main_pc()&&std::find(chosen.begin(),chosen.end(),id)==chosen.end())
         if(auto e=g.get(id)){stash(g,id);e->active=false;e->target=0;}
-    g.story.party={g.player};
-    for(auto id:chosen)if(auto e=g.get(id);e&&id!=g.player&&g.story.party.size()<3){
-        if(!e->active||distance(e->pose,g.entities.at(g.player).pose)>8)e->pose=g.entities.at(g.player).pose;
+    const auto primary=g.main_pc();
+    g.story.party.assign(1,primary);
+    for(auto id:chosen)if(auto e=g.get(id);e&&id!=g.main_pc()&&g.story.party.size()<3){
+        if(!e->active||distance(e->pose,g.entities.at(g.main_pc()).pose)>8)e->pose=g.entities.at(g.main_pc()).pose;
         e->active=true;e->staged_area.clear();e->faction=0;
         for(auto [slot,who]:g.story.available)if(who==id)e->slot=slot;
         g.story.party.push_back(id);
         if(!e->spawned){e->spawned=true;g.run(e->on_spawn,id);}
     }
-    if(!g.party_member(g.leader))g.leader=g.player;
+    if(!g.party_member(g.leader))g.leader=g.main_pc();
     ++g.model_revision;
     open(Panel::Play);
     editing_party=false;
@@ -355,7 +356,7 @@ void Control::party(const Buttons& p){
             return it==g.story.available.end()||!g.party_member(it->second);
         });
         bool optional=false;
-        for(auto [slot,id]:g.story.available)if(id!=g.player&&g.get(id)){
+        for(auto [slot,id]:g.story.available)if(id!=g.main_pc()&&g.get(id)){
             auto permission=g.story.selectable.find(slot);
             if(permission==g.story.selectable.end()||permission->second)optional=true;
             else if(g.party_member(id)&&std::find(required_slots.begin(),required_slots.end(),slot)==required_slots.end())
@@ -363,7 +364,7 @@ void Control::party(const Buttons& p){
         }
         if(!optional){message("No companions available");return;}
         chosen.clear();last_roster.clear();leave_script.clear();
-        for(auto id:g.story.party)if(id!=g.player)chosen.push_back(id);
+        for(auto id:g.story.party)if(id!=g.main_pc())chosen.push_back(id);
         editing_party=true;open(Panel::Roster);
         return;
     }
@@ -463,12 +464,6 @@ void Control::move(const Buttons& input,float dt){
     Position foot{p.x,p.y,p.z};
     if(s.movement.move(s.walk,foot,x,y)){
         g.move_to(foot.x,foot.y,foot.z,std::atan2(x,y));
-        step_time-=dt*std::min(1.f,length);
-        if(step_time<=0){
-            step_time=leader.stealth?.47f:.33f;
-            auto ref=s.combat.footstep(leader.appearance,s.walk.surface(foot),footstep++);
-            if(!ref.empty() && g.sound_queue.size()<32)g.sound_queue.push_back(std::move(ref));
-        }
     }
 }
 Id Control::suit_device() const {

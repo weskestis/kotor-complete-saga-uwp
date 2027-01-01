@@ -397,7 +397,7 @@ fs::path save_backup(const fs::path& slot) {
 
 bool Campaign::can_save() const {
     if(!began || depth || minigame_command || restricted || busy() || now<input_after || !conversations.empty())return false;
-    const auto* pc=get(player);
+    const auto* pc=get(main_pc());
     if(!pc || pc->dying || pc->hp<=0)return false;
     for(const auto& [id,e]:entities) {
         if(e.removed || !e.active || !e.target || e.dying)continue;

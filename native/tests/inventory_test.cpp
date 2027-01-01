@@ -61,6 +61,15 @@ void test_inventory_pc(const std::filesystem::path& root){
   g.get(clothes)->item.plot=true;
   g.transfer(clothes,box->id);
   require(g.get(clothes)->owner==player->id);
+  // Leviathan's prisoner setup calls GiveItem even on equipped plot items.
+  ncs::Call give;
+  give.self=box->id;
+  give.name="GiveItem";
+  give.args={ncs::Value::obj(clothes),ncs::Value::obj(box->id)};
+  g.dispatch(give);
+  require(g.get(clothes)->owner==box->id && !g.get(clothes)->equipped);
+  g.transfer(clothes,player->id);
+  require(g.get(clothes)->owner==player->id && g.get(clothes)->item.plot);
   g.transfer(sword,box->id);
   require(g.get(sword)->owner==box->id && !g.get(sword)->equipped);
   g.remove(box->id);

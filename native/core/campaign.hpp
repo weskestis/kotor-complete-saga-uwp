@@ -90,6 +90,9 @@ class Campaign {
     friend struct CampaignArchive;
 public:
     static constexpr Id player=1, area=2, module_id=3;
+    // A temporary protagonist keeps their own object handle. Ordinary
+    // party leader changes leave the protagonist at the front of the list.
+    Id main_pc() const {return story.party.empty()?player:story.party.front();}
     const std::shared_ptr<const Resources> db;
     Effects magic;
     InventoryRules gear{*db};
@@ -160,6 +163,7 @@ public:
     Id add_item(Id owner, const std::string& ref, int stack=0, std::uint32_t slot=0);
     Id owned(Id owner,const std::string& tag) const;
     void transfer(Id item,Id new_owner);
+    void transfer(Id item,Id new_owner,bool scripted);
     bool deposit(Id item,Id destination);
     void remove(Id id);
     void equip(Id owner,Id item,std::uint32_t slot);

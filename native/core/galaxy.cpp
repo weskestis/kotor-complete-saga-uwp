@@ -94,7 +94,7 @@ bool GalaxyMap::choose(Campaign& game,std::size_t index) {
     choices_.clear();
     // This is the script referenced by the PC executable. It checks plot
     // state, selects any intervening scenes and queues the transition.
-    game.run("k_sup_galaxymap",Campaign::player,{Campaign::player});
+    game.run("k_sup_galaxymap",game.main_pc(),{game.main_pc()});
     return true;
 }
 } // namespace k1

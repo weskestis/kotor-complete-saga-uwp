@@ -182,6 +182,6 @@ void Session::pose(float dt) {
             if(block.valid())movement.blockers.push_back(block);
         }
     }
-    combat.pose(*game,geometry,actors,specs);
+    combat.pose(*game,geometry,actors,specs,&walk);
 }
 }

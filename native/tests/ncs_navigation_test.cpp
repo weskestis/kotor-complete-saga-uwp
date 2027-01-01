@@ -308,4 +308,21 @@ void test_navigation_pc(const std::filesystem::path& root){
     dismiss.name="AddAvailableNPCByTemplate";
     dismiss.args.push_back(V::string("p_mission"));
     check(!race.dispatch(dismiss).i&&race.story.available.at(6)==ally_id,"Duplicate companion registration");
+    // A rescue script can temporarily hand the protagonist role to a
+    // stored, inactive companion. The ordinary leader switch cannot.
+    dismiss.name="SetPartyLeader";dismiss.args={V::integer(6)};
+    check(!race.dispatch(dismiss).i&&race.main_pc()==Campaign::player,"Leader switched off stage");
+    dismiss.name="SwitchPlayerCharacter";
+    check(race.dispatch(dismiss).i&&race.main_pc()==ally_id&&race.leader==ally_id&&
+          !race.get(Campaign::player)->active&&race.get(ally_id)->active,"Rescuer did not take control");
+    ncs::Call inspect;
+    inspect.name="GetFirstPC";inspect.self=Campaign::area;inspect.result=ncs::Kind::Object;
+    check(race.dispatch(inspect).object==ally_id,"Rescuer not visible to scripts");
+    const auto recovered=race.add_item(ally_id,"g_i_medeqpmnt01");
+    check(recovered&&race.get(recovered)->owner==ally_id,"Rescuer inventory");
+    race.get(recovered)->plot=true;
+    dismiss.args={V::integer(-1)};
+    check(race.dispatch(dismiss).i&&race.main_pc()==Campaign::player&&race.leader==Campaign::player&&
+          !race.get(ally_id)->active&&race.get(Campaign::player)->active&&
+          race.get(recovered)->owner==Campaign::player,"Release did not restore protagonist and inventory");
 }

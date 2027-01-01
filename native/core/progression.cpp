@@ -131,6 +131,9 @@ void Advancement::recruit(Campaign& game,Entity& actor) const {
 void Advancement::grant_xp(Campaign& game,int amount) const {
     if(amount<=0)return;
     std::set<Id> recipients(game.story.party.begin(),game.story.party.end());
+    // The player still earns shared XP during the Leviathan rescue, when
+    // a companion temporarily replaces them in the active party.
+    recipients.insert(Campaign::player);
     for(const auto& member:game.story.available)recipients.insert(member.second);
     for(Id id:recipients)if(auto e=game.get(id);e && e->kind==ObjectKind::Creature) {
         e->xp=static_cast<int>(std::min<std::int64_t>(2147483647,std::int64_t(e->xp)+amount));
@@ -303,7 +306,7 @@ bool Advancement::grant_jedi(Campaign& game,Entity& e,int cls) const {
 
 namespace k1 {
 bool LevelScreen::begin(Campaign& game,const ncs::Call& call) {
-    return call.name=="ShowLevelUpGUI" && begin(game,Campaign::player);
+    return call.name=="ShowLevelUpGUI" && begin(game,game.main_pc());
 }
 bool LevelScreen::begin(Campaign& game,std::uint32_t actor) {
     if(active())return false;

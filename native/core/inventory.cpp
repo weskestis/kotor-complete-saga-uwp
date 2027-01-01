@@ -408,9 +408,9 @@ void refresh_loadout(Campaign& game,Entity& owner,const std::vector<Id>& depende
     if(!main && second)second->equipped=right_hand;
     if(!game.party_member(owner.id))return;
     if(owner.stealth && !game.gear.stats(game,owner).can_stealth)owner.stealth=false;
-    if(owner.id!=Campaign::player)for(auto id:displaced)
+    if(owner.id!=game.main_pc())for(auto id:displaced)
         if(auto item=game.get(id);item && !item->equipped && item->owner==owner.id)
-            game.transfer(id,Campaign::player);
+            game.transfer(id,game.main_pc());
 }
 // Only combine matching retail templates. Changing the count must not
 // discard instance properties, upgrades, charges or scripted state.
@@ -443,11 +443,11 @@ Id stack_inventory(Campaign& game,Entity& e){
 }
 void stash(Campaign& game,Id companion) {
     auto e=game.get(companion);
-    if(!e || companion==Campaign::player || !game.party_member(companion))return;
+    if(!e || companion==game.main_pc() || !game.party_member(companion))return;
     // Iterate a snapshot because transfer mutates the source inventory.
     const auto items=e->inventory;
     for(auto id:items)if(auto item=game.get(id);item && item->owner==companion && !item->equipped)
-        game.transfer(id,Campaign::player);
+        game.transfer(id,game.main_pc());
 }
 
 Id Campaign::add_item(Id owner,const std::string& ref,int stack,std::uint32_t slot) {
@@ -503,12 +503,18 @@ Id Campaign::owned(Id owner,const std::string& tag) const {
 }
 
 void Campaign::transfer(Id item,Id new_owner) {
+    transfer(item,new_owner,false);
+}
+void Campaign::transfer(Id item,Id new_owner,bool scripted) {
     auto* e=get(item);
     auto* dest=get(new_owner);
     if(!e || e->kind!=ObjectKind::Item || !container(dest) || e->owner==new_owner)return;
     const Id old=e->owner;
     const bool was_party=party_member(old), now_party=party_member(new_owner);
-    if(was_party && !now_party && (e->plot || e->item.plot))return;
+    // The player's drop and sale restrictions do not apply to authored
+    // transfers. The Leviathan capture script empties the entire party
+    // inventory, including every plot item, into the prisoners' locker.
+    if(!scripted && was_party && !now_party && (e->plot || e->item.plot))return;
     auto previous=get(old);
     const bool worn=previous && e->equipped;
     auto needs=worn?dependents(*this,*previous):std::vector<Id>{};
@@ -628,12 +634,12 @@ void Campaign::remove(Id id) {
     if(worn)refresh_loadout(*this,*parent,needs);
     if(loot==id)loot=0;
     if(focus==id)focus=0;
-    if(leader==id)leader=player;
     auto& party=story.party;
     party.erase(std::remove(party.begin(),party.end(),id),party.end());
+    if(leader==id)leader=main_pc();
     auto remaining=std::move(e->inventory);
     for(auto child:remaining)if(auto* held=get(child)) {
-        if(held->plot || held->item.plot)transfer(child,player);
+        if(held->plot || held->item.plot)transfer(child,main_pc());
         else remove(child);
     }
     ++model_revision;
@@ -673,7 +679,7 @@ bool trade(Campaign& game,Id store_id,Id item_id,bool buying,int bonus) {
         if(!stock->infinite)--stock->item.stack;
     }
     buyer->credits+=buying?-quote:quote;
-    game.transfer(sold,buying?Campaign::player:store_id);
+    game.transfer(sold,buying?game.main_pc():store_id);
     return true;
 }
 

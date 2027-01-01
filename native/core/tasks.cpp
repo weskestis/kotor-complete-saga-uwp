@@ -321,8 +321,8 @@ bool Campaign::task_step(Task& task,float dt) {
         if(best)equip(actor->id,best,mask);
         return true;
     }
-    if(n=="ActionPickUpItem"||n=="ActionTakeItem"){transfer(who(0),actor->id);return true;}
-    if(n=="ActionGiveItem"){transfer(who(0),who(1));return true;}
+    if(n=="ActionPickUpItem"||n=="ActionTakeItem"){transfer(who(0),actor->id,true);return true;}
+    if(n=="ActionGiveItem"){transfer(who(0),who(1),true);return true;}
     if(n=="ActionSpeakString"){signal_speech(actor->id,a.at(0).s,number(1));return true;}
     if(n=="ActionSpeakStringByStrRef"||n=="ActionBarkString"){speak({},number(0));return true;}
     if(n=="ActionUseSkill"){
@@ -398,7 +398,7 @@ bool Campaign::unlock(Id id) {
     if(!e||!pc)return false;
     if(!e->locked)return true;
     auto key=e->key_name.empty()?0:owned(leader,e->key_name);
-    if(!key&&leader!=player&&!e->key_name.empty())key=owned(player,e->key_name);
+    if(!key&&leader!=main_pc()&&!e->key_name.empty())key=owned(main_pc(),e->key_name);
     const auto security=magic.examine(*this,*pc);
     if(!key&&(e->key_required||!security.usable[6]||security.skills[6]+20<e->open_dc)){
         run(e->on_fail_to_open,id,{leader});

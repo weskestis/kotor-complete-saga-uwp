@@ -88,7 +88,6 @@ public:
     float yaw=0,pitch=-.17f;
 private:
     Session& s;
-    float step_time=0; unsigned footstep=0;
     std::vector<Id> targets;
     std::vector<int> required_slots;
     std::map<Id,int> last_roster;

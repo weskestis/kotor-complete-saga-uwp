@@ -302,6 +302,12 @@ void Playback::pause(bool pause){
 }
 bool Playback::speaking()const{return p->voice.active();}
 double Playback::speech_length()const{return p->speech;}
+float Playback::speech_time(float fallback)const{
+    const auto position=p->voice.position();
+    if(position<0 || p->speech<=0)return fallback;
+    if(!p->voice.active())return std::max(fallback,float(p->speech)+.5f);
+    return static_cast<float>(position);
+}
 const media::Picture* Playback::picture()const{return p->image.bgra.empty()?nullptr:&p->image;}
 const std::string& Playback::warning()const{return p->warning;}
 void Playback::cue(Session& s,const std::string& ref){

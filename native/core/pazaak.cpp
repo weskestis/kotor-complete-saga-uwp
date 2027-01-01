@@ -154,7 +154,7 @@ bool PazaakMatch::turn(bool stand) {
 
 bool Pazaak::begin(Campaign& game,const ncs::Call& call) {
     if(active() || call.name!="PlayPazaak" || call.args.size()<3)return false;
-    auto pc=game.get(Campaign::player);
+    auto pc=game.get(game.main_pc());
     if(!pc)return false;
     const auto table=game.db->table("pazaakdecks");
     const int row=call.args[0].i;
@@ -168,7 +168,7 @@ bool Pazaak::begin(Campaign& game,const ncs::Call& call) {
     player_name_=pc->name.empty()?db_->text(32339):pc->name;
     opponent_name_=other && !other->name.empty()?other->name:db_->text(32340);
     opponent_=read_deck(table,row);
-    maximum=tutorial?0:std::max(0,std::min(pc->credits,call.args[2].i));
+    maximum=tutorial?0:std::max(0,std::min(game.entities.at(Campaign::player).credits,call.args[2].i));
     wager=maximum>0?1:0;
     match={};
     tip_=0;
@@ -219,8 +219,8 @@ void Pazaak::finish(Campaign& game,bool won,bool stakes) {
     options.clear();
     moves_.clear();
     auto script=std::move(script_);
-    const auto actor=game.get(owner_)?owner_:game.get(other_)?other_:Campaign::player;
-    if(!script.empty())game.run(script,actor,{Campaign::player});
+    const auto actor=game.get(owner_)?owner_:game.get(other_)?other_:game.main_pc();
+    if(!script.empty())game.run(script,actor,{game.main_pc()});
 }
 void Pazaak::cancel(Campaign& game) {
     if(phase==Phase::Closed)return;

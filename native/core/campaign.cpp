@@ -85,7 +85,7 @@ bool Campaign::party_member(Id id) const {
     return std::find(story.party.begin(),story.party.end(),id)!=story.party.end();
 }
 std::string Campaign::expand(const std::string& s) const {
-    auto& pc=entities.at(player);
+    auto& pc=entities.at(main_pc());
     std::string out;
     for(std::size_t i=0;i<s.size();) {
         if(s[i]=='<'){
@@ -154,13 +154,13 @@ void Campaign::begin() {
     const bool first=story.visited.insert(code).second;
     next_heartbeat=now+6;
     const auto initial=next_id;
-    run(module.on_load,module_id,{player});
-    if(first)run(module.on_start,module_id,{player});
+    run(module.on_load,module_id,{main_pc()});
+    if(first)run(module.on_start,module_id,{main_pc()});
     for(Id id=4;id<initial;++id) if(auto e=get(id);e&&!e->spawned) {
         e->spawned=true;
         run(e->on_spawn,id);
     }
-    run(module.on_client_enter,module_id,{player});
+    run(module.on_client_enter,module_id,{main_pc()});
     run(module.on_enter,area,{leader});
     automap.explore(*this);
     tick_tasks(0);
@@ -169,7 +169,7 @@ void Campaign::begin() {
 void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     if(name.empty())throw std::invalid_argument("Missing destination module");
     run(module.on_exit,area,{leader});
-    run(module.on_client_leave,module_id,{player});
+    run(module.on_client_leave,module_id,{main_pc()});
     auto destination=key(std::move(name));
     std::set<Id> keep(story.party.begin(),story.party.end());
     keep.insert(player);
@@ -251,7 +251,7 @@ DialogCallbacks Campaign::callbacks() {
         [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);},
         [this](const std::string& tag){
             const auto name=key(tag);
-            if(name=="player")return get(player)!=nullptr;
+            if(name=="player")return get(main_pc())!=nullptr;
             if(name=="owner")return get(talk.owner)!=nullptr;
             return get(find(tag))!=nullptr;
         }
@@ -262,13 +262,13 @@ void Campaign::present() {
     if(!talk.cursor.active) {
         talk.paused=false;
         if(auto prior=get(restore_leader);prior&&prior->active&&!prior->dying&&
-           party_member(prior->id)&&leader==player)leader=prior->id;
+           party_member(prior->id)&&leader==main_pc())leader=prior->id;
         restore_leader=0;
         if(auto e=get(talk.owner))run(e->on_end_dialogue,e->id,{leader});
         return;
     }
     const auto& entry=talk.data.entries.at(talk.cursor.entry);
-    const auto who=entry.speaker.empty()?talk.owner:find(entry.speaker);
+    const auto who=entry.speaker.empty()?talk.owner:key(entry.speaker)=="player"?main_pc():find(entry.speaker);
     talk.speaker=who;
     auto e=get(who);
     talk.by=e?expand(e->name):entry.speaker;
@@ -292,9 +292,9 @@ void Campaign::process_talk() {
     if(!actor)return;
     try {
         auto dialog=load_dialog(module,*db,pending.second);
-        if(!actor->party_interact&&leader!=player&&get(player)&&!get(player)->dying){
+        if(!actor->party_interact&&leader!=main_pc()&&get(main_pc())&&!get(main_pc())->dying){
             restore_leader=leader;
-            leader=player;
+            leader=main_pc();
         }
         talk.data=std::move(dialog);talk.owner=actor->id;talk.paused=false;
         talk.cursor={};

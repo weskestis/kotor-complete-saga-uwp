@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "animation.hpp"
+#include "appearance.hpp"
 #include "campaign.hpp"
 #include "combat_view.hpp"
 #include "materials.hpp"
+#include "walk.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -73,9 +75,14 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     combat.strike(actors[0],actors[1],1,false,false,1);
     frame(1.1);
     require(p.weaponClip=="powerup" && p.clip=="c2a1" && !p.loop && bladeLength()<.3f,"Melee attack and activation");
+    require(victim.clip=="c2d1" && victim.clipTime==p.clipTime && victim.weaponClip=="powerup",
+            "Defender starts the paired reaction at the same time");
+    frame(1.32);
+    require(!p.bursts.empty() && heard("cb_ls_clash1")==1,"Defender's first authored contact");
     combat.prepare(*db,scene,specs,actors);
     frame(2.28);
-    require(heard("cb_ls_powerup")==1 && heard("cb_ls_swingshrt1")==1 && heard("cb_ls_hitsoft1")==1,
+    require(heard("cb_ls_powerup")==2 && heard("cb_ls_swingshrt1")==1 && heard("cb_ls_hitsoft1")==1 &&
+            heard("cb_ls_clash1")==2,
             "Saber cues survive equipment refresh");
     require(p.weaponClip=="powered" && p.bursts.size()>=2 && victim.clip=="c2d1" &&
             bladeLength()>.95f,"Timed melee hit");
@@ -98,7 +105,7 @@ void test_combat_view_pc(const std::filesystem::path& root) {
         require(std::isfinite(v.position.x+v.position.y+v.position.z),"Invalid projectile vertex");
     combat.visual(actors[1],1019,0,8);
     frame(8.14);
-    require(heard("cb_ls_powerdown")==1 && heard("cb_sh_blast1")==1 && heard("cb_ht_blastleth1")==1 &&
+    require(heard("cb_ls_powerdown")==2 && heard("cb_sh_blast1")==1 && heard("cb_ht_blastleth1")==1 &&
             heard("v_imp_heal")==1,"Ranged and spell sounds trigger once");
     require(!victim.bursts.empty() && victim.bursts.front().texture=="fx_white","Healing effect");
     frame(12);
@@ -201,6 +208,46 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     game.magic.clear(actors[0]);
     frame(24);
     require(p.clip!="spasm" && p.field.texture.empty(),"Dispel removes the effect pose");
+    {
+        const auto& markers=castingRig.events("runss");
+        require(!markers.empty() && markers[0].name=="snd_footstep" && markers[0].at>0,
+                "Inherited PC animation events");
+        const auto floor=load_walk(*db);
+        auto& owner=game.entities.at(actors[0]);
+        owner.pose.x=15.4248f;owner.pose.y=20.1215f;owner.pose.z=-1.275f;
+        owner.appearance=138;
+        game.sound_queue.clear();
+        p.origin={owner.pose.x,owner.pose.y,owner.pose.z};
+        auto step=[&](float dx) {
+            p.clip="run";p.origin.x+=dx;
+            combat.pose(game,scene,actors,specs,&floor);
+        };
+        step(0);step(.4f);
+        require(!heard("fs_metal_soft1"),"No footsteps before contact");
+        step(.8f);step(0);
+        require(heard("fs_metal_soft1")==1,"One footstep as the marker passes");
+    }
+    {
+        Appearance look(*db);
+        const auto revision=game.model_revision;
+        auto disguise=call("EffectDisguise",{V::integer(279)});
+        call("ApplyEffectToObject",{V::integer(1),disguise,V::obj(actors[0]),V::real(.7f)});
+        auto suit=look.model(game,game.entities.at(actors[0]));
+        require(suit.body=="spacesuit01" && suit.head.empty() && game.model_revision>revision,
+                "Leviathan space suit overrides the equipped body");
+        game.magic.tick(game,1);
+        require(game.magic.disguise(actors[0])==-1 && game.model_revision>revision+1,
+                "Expired disguises trigger a model refresh");
+        Campaign dive(db,load_module(root,"manm28aa",db.get()),hero,origin,"Diver",138);
+        dive.code="manm28aa";
+        dive.run("k_pman_airlock11",Campaign::player);
+        require(dive.magic.disguise(dive.player)==181,"Manaan airlock applies the dive suit");
+        dive.enter_module(load_module(root,"manm28ab",db.get()),"manm28ab","from28aw");
+        const auto& swimmer=dive.entities.at(dive.player);
+        const auto wetsuit=look.model(dive,swimmer);
+        require(swimmer.active && !swimmer.removed && wetsuit.body=="watersuit" && wetsuit.head.empty(),
+                "Manaan suit remains visible across the airlock transition");
+    }
     // The long turquoise blade uses only the specialized blade node type.
     Geometry blades;
     append_model(blades,*db,{"pmbam","","pmhc01","","w_lghtsbr_008"},{});

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -40,6 +41,10 @@ public:
     // Keys are case-insensitive DLG tags, including PLAYER.
     bool actor(std::string participant,float elapsed,Instance& out,const Motion* rig=nullptr) const;
     bool speak(float elapsed,Instance& speaker) const;
+    std::uint32_t listener(std::uint32_t speaker,std::uint32_t explicitListener,
+                           std::uint32_t leader,std::uint32_t owner);
+    void perform(std::string participant,bool owner,bool speaking,bool listening,
+                 float elapsed,float speechTime,Instance& out,const Motion* rig) const;
 
 private:
     using Stunt=std::shared_ptr<const motion::Library>;
@@ -52,6 +57,7 @@ private:
     std::map<std::string,Stunt> models_;
     std::map<std::string,Cue> actors_;
     std::map<int,Cue> actions_;
+    std::map<int,float> pullBacks_;
     struct Lips;
     std::shared_ptr<const Lips> lips_;
     std::string voice_;
@@ -62,6 +68,8 @@ private:
     unsigned sequence_=0;
     int angle_=2;
     float side_=1;
-    bool computer_=false;
+    float cameraHeight_=0,targetHeight_=0,pullBack_=0;
+    std::uint32_t previousSpeaker_=0,previousListener_=0;
+    bool computer_=false,pairChanged_=false;
 };
 } // namespace k1

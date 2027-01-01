@@ -4,6 +4,7 @@
 #include "campaign.hpp"
 #include "materials.hpp"
 #include "resources.hpp"
+#include "walk.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -69,6 +70,7 @@ struct Gait {
     Position last{};
     float cycle=0;
     bool active=false;
+    unsigned steps=0;
 };
 struct Bank {
     std::map<std::string,Weapon> weapons;
@@ -283,16 +285,16 @@ struct Bank {
         return out;
     }
 
-    void locomotion(const Entity& actor,const Motion& motion,Instance& pose,int wield,Gait& gait) const {
+    bool locomotion(const Entity& actor,int appearance,const Motion& motion,Instance& pose,int wield,Gait& gait) const {
         const auto distance=std::hypot(pose.origin.x-gait.last.x,pose.origin.y-gait.last.y);
         gait.last=pose.origin;
-        if(pose.clip!="walk" && pose.clip!="run") {gait.active=false;return;}
+        if(pose.clip!="walk" && pose.clip!="run") {gait.active=false;return false;}
         const bool running=pose.clip=="run" && !actor.stealth;
-        auto profile=actor.appearance>=0 && Size(actor.appearance)<strides.size() ?
-            strides[Size(actor.appearance)] : Stride{};
+        auto profile=Size(appearance)<strides.size() ? strides[Size(appearance)] : Stride{};
         const auto stride=running?profile.run:profile.walk;
-        if(!gait.active || distance>stride) gait.cycle=0;
-        else gait.cycle=std::fmod(gait.cycle+distance/stride,1.f);
+        const float before=gait.active && distance<=stride ? gait.cycle : 0;
+        const float after=gait.active && distance<=stride ? before+distance/stride : 0;
+        gait.cycle=std::fmod(after,1.f);
         gait.active=true;
         std::string variant=running?"run":"walk";
         if(actor.stealth) variant="stealth";
@@ -304,6 +306,16 @@ struct Bank {
         if(motion.duration(variant)>0) pose.clip=std::move(variant);
         const auto seconds=motion.duration(pose.clip);
         if(seconds>0) pose.clipTime=gait.cycle*seconds;
+        if(after==before) return false;
+        auto crossed=[&](float phase) {
+            return (phase>before && phase<=after) || phase+1.f<=after;
+        };
+        bool marked=false;
+        if(seconds>0) for(const auto& e:motion.events(pose.clip)) if(e.name=="snd_footstep") {
+            if(crossed(e.at/seconds)) return true;
+            marked=true;
+        }
+        return !marked && (crossed(.25f) || crossed(.75f));
     }
 };
 struct Strike {
@@ -317,6 +329,8 @@ struct Strike {
     float release=0,impact=0,length=0;
     Position muzzle{},aim{},returnAim{};
     bool launched=false,swung=false,impacted=false,reflected=false,returned=false;
+    bool paired=false,marked=false;
+    float previous=-1;
 };
 struct Visual {
     Id target;
@@ -634,9 +648,22 @@ void CombatView::strike(std::uint32_t a,std::uint32_t b,int result,bool ranged,b
     // A dual-wield or extra-attack round can deliver multiple combat
     // results at one simulation instant. Stagger the visible impacts.
     float delay=0;
-    for(const auto& queued:state_->hits)
+    float duel=0;
+    for(const auto& queued:state_->hits) {
         if(queued.source==a && queued.began>=now-.0001) delay+=ranged?.18f:.28f;
-    state_->hits.push_back({a,b,result,ranged,off,now+std::min(delay,1.25f),state_->counters[a]++,now});
+        if(!queued.ranged && !ranged && queued.source==b && queued.target==a)
+            duel=std::max(duel,float(queued.began-now)+1.47f);
+    }
+    // Two combatants can roll attacks in the same tick. Leave the first
+    // attacker and defender together until their paired animations finish.
+    const auto began=now+std::min(std::max(duel,delay),1.52f);
+    state_->hits.push_back({a,b,result,ranged,off,began,state_->counters[a]++,now});
+    if(!ranged || result==9) for(auto id:{a,b}) {
+        auto actor=std::find(state_->actors.begin(),state_->actors.end(),id);
+        if(actor==state_->actors.end()) continue;
+        const auto i=std::size_t(actor-state_->actors.begin());
+        if(i<state_->power.size()) state_->power[i].hold=std::max(state_->power[i].hold,began+1.68);
+    }
 }
 void CombatView::visual(std::uint32_t actor,int effect,float seconds,double now,std::uint32_t source) {
     if(!state_ || !state_->bank->spells.count(effect)) return;
@@ -673,7 +700,7 @@ std::string CombatView::footstep(int appearance,int surface,unsigned step) const
 }
 
 void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actors,
-                      const std::vector<ModelSpec>& specs) {
+                      const std::vector<ModelSpec>& specs,const WalkMesh* floor) {
     using namespace battle;
     if(!state_ || actors.empty() || actors.size()!=specs.size() ||
        actors.size()!=area.instances.size() || actors.size()!=state_->equipment.size()) return;
@@ -704,7 +731,13 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
         auto found=game.entities.find(actors[i]);
         if(found==game.entities.end() || found->second.kind!=ObjectKind::Creature) continue;
         const auto& entity=found->second;
-        bank.locomotion(entity,*area.rigs[i].motion,p,equip.stance,s.gait[i]);
+        const auto disguise=game.magic.disguise(entity.id);
+        const int appearance=disguise>=0?disguise:entity.appearance;
+        if(bank.locomotion(entity,appearance,*area.rigs[i].motion,p,equip.stance,s.gait[i]) && floor &&
+           listener && std::hypot(listener->pose.x-p.origin.x,listener->pose.y-p.origin.y)<7.f) {
+            const auto material=floor->surface(p.origin);
+            cue(footstep(appearance,material,s.gait[i].steps++),p.origin);
+        }
         if(entity.stealth && !entity.dying) {
             skinEffect(p,2000,2001,float(std::fmod(now,120.)),true);
             if(p.clip=="pause1" && area.rigs[i].motion->duration("pausestl")>0) {
@@ -767,6 +800,15 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
                 if(!hit.ranged) hit.release=a.hit;
                 hit.reaction=(landed(hit.result)?a.damage:hit.result==9?a.parry:a.dodge)[Size(other)];
             }
+            if(!hit.ranged) {
+                for(const auto& event:attack.events(hit.attack)) {
+                    if(event.name=="hit") hit.release=event.at;
+                    if(event.name.compare(0,5,"swing")==0) hit.marked=true;
+                }
+                if(const auto& motion=area.rigs[dst].motion)
+                    for(const auto& event:motion->events(hit.reaction))
+                        if(event.name=="contact") {hit.paired=true;break;}
+            }
             hit.impact=hit.release;
             if(auto death=s.deaths.find(hit.target);death!=s.deaths.end())
                 death->second=hit.began+hit.release+(hit.ranged?.15:0.);
@@ -778,7 +820,34 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
         const auto& equip=s.equipment[src];
         const auto& weapon=hit.off?equip.off:equip.main;
         const auto shot=bank.shots.find(weapon.ammo>0?weapon.ammo:1);
-        if(!hit.swung && t>=hit.release-(hit.ranged?0.f:.2f)) {
+        const auto previous=hit.previous;
+        hit.previous=t;
+        if(hit.marked) {
+            unsigned index=hit.sequence;
+            for(const auto& event:attack.events(hit.attack)) {
+                if(event.name.compare(0,5,"swing")!=0)continue;
+                if(event.at>previous && event.at<=t)
+                    cue(bank.sound(weapon.material,event.name,index%3),actor.origin);
+                ++index;
+            }
+        }
+        if(hit.paired && area.rigs[dst].motion) {
+            const auto& defend=*area.rigs[dst].motion;
+            if(t<defend.duration(hit.reaction) && (victim.clip!="die" || t<hit.release)) {
+                victim.clip=hit.reaction;victim.clipTime=t;victim.loop=false;
+                const auto delta=sub(actor.origin,victim.origin);
+                if(!victim.stunt && std::hypot(delta.x,delta.y)>.1f)
+                    victim.yaw=std::atan2(delta.x,delta.y);
+            }
+            for(const auto& event:defend.events(hit.reaction)) {
+                if(event.name!="contact" || event.at>t) continue;
+                if(landed(hit.result) && std::abs(event.at-hit.release)<.075f)continue;
+                const auto contact=add(mix(actor.origin,victim.origin,.5f),{0,0,1.15f});
+                if(event.at>previous)cue(bank.sound(weapon.material,"clash",hit.sequence%2),contact);
+                sparks(actor.bursts,contact,t-event.at,hit.sequence,{1,.8f,.42f});
+            }
+        }
+        if(!hit.marked && !hit.swung && t>=hit.release-(hit.ranged?0.f:.2f)) {
             hit.swung=true;
             if(hit.ranged) {
                 if(shot!=bank.shots.end()) cue(shot->second.shot,actor.origin);
@@ -806,7 +875,7 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
                 if(landed(hit.result) && shot!=bank.shots.end()) cue(shot->second.impact,hit.aim);
             } else if(landed(hit.result)) {
                 cue(bank.sound(weapon.material,bank.armor(game,hit.target),hit.sequence%2),hit.aim);
-            } else if(hit.reaction.size()>2 && hit.reaction[2]=='p') {
+            } else if(!hit.paired && hit.reaction.size()>2 && hit.reaction[2]=='p') {
                 cue(bank.sound(weapon.material,"clash",hit.sequence%2),hit.aim);
             }
         }
@@ -826,7 +895,7 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
                 }
             }
         }
-        if(victim.clip=="die" || !area.rigs[dst].motion || age>.65f) continue;
+        if(hit.paired || victim.clip=="die" || !area.rigs[dst].motion || age>.65f) continue;
         auto& defend=*area.rigs[dst].motion;
         if(hit.reaction.empty() || defend.duration(hit.reaction)<0)
             hit.reaction=landed(hit.result)?"g1d1":"g1g1";

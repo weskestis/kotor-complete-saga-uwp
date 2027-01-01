@@ -269,7 +269,7 @@ bool ReturnToBase::begin(Campaign& game) {
     if(!allowed(game) || !game.module.has("k_sup_guiopen",2010,game.db.get()) ||
        !game.module.has("k_sup_gohawk",2010,game.db.get()))return false;
     game.can_return=false;
-    game.run("k_sup_guiopen",Campaign::player,{Campaign::player});
+    game.run("k_sup_guiopen",game.main_pc(),{game.main_pc()});
     if(game.return_string>0)title=game.db->text(game.return_string);
     if(!game.can_return || game.return_query<=0)return false;
     text=game.expand(game.db->text(game.return_query));
@@ -288,7 +288,7 @@ bool ReturnToBase::choose(Campaign& game,std::size_t index) {
     if(!allowed(game) || !game.can_return || game.code!=area_)return false;
     // This script owns the saved waypoint, party healing, ambush checks and
     // destination. A direct jump would skip its plot and transit validation.
-    game.run("k_sup_gohawk",Campaign::player,{Campaign::player});
+    game.run("k_sup_gohawk",game.main_pc(),{game.main_pc()});
     return true;
 }
 

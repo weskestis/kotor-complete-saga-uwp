@@ -10,6 +10,7 @@
 #include "materials.hpp"
 #include "resources.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -168,11 +169,22 @@ void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
         for(int id=0;id<1000 && std::size_t(id)<table.rows();++id) add(id);
         for(int id=10000;id<10166;++id) add(id);
     }
+    if(db.has("dialoganimations",2017)) {
+        const auto table=db.table("dialoganimations");
+        if(table.has("cu_pb_range")) for(std::size_t i=0;i<table.rows() && i<1000;++i) {
+            const auto& value=table.get(i,"cu_pb_range");
+            float reach=0;
+            const auto parsed=std::from_chars(value.data(),value.data()+value.size(),reach);
+            if(parsed.ec==std::errc{} && reach>0 && reach<5.f)
+                next.pullBacks_.emplace(10000+static_cast<int>(i),reach);
+        }
+    }
     *this=std::move(next);
 }
 
 void Cinematic::begin(const DialogNode& node,const Module& area) {
     length_=0;
+    pairChanged_=true;
     voice_=lowered(node.sound);
     if(voice_.empty() || !lips_ || !lips_->lines.count(voice_)) voice_=lowered(node.voice);
     actors_.clear();
@@ -187,6 +199,14 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
         const auto actor=participantKey(node.speaker.empty()?"owner":node.speaker);
         const auto listener=participantKey(node.listener.empty()?"player":node.listener);
         side_=actor<listener ? 1.f : -1.f;
+        cameraHeight_=std::clamp(node.cam_height,-3.f,3.f);
+        targetHeight_=std::clamp(node.target_height,-3.f,3.f);
+        pullBack_=0;
+        for(const auto& gesture:node.animations) {
+            if(participantKey(gesture.first)!=actor) continue;
+            auto reach=pullBacks_.find(gesture.second);
+            if(reach!=pullBacks_.end()) pullBack_=reach->second;
+        }
     }
     auto name=cut(node.camera_animation);
     if(!name.empty() && track_) {
@@ -252,8 +272,10 @@ bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float
     const Position facing{std::sin(speakerYaw),std::cos(speakerYaw),0};
     const bool pair=angle_==3 && separation<5.f;
     const bool shoulder=angle_==2 && separation>.7f && separation<3.6f;
-    const Position target=pair ? sub(mix(speaker,listener,.5f),{0,0,.2f*height}) :
+    const float pull=pair || shoulder ? 0.f : pullBack_;
+    Position target=pair ? sub(mix(speaker,listener,.5f),{0,0,.2f*height}) :
         add(speaker,add(mul(axis,shoulder?.2f:.08f),{0,0,shoulder?-.08f:0.f}));
+    target.z+=targetHeight_-.17f*pull;
     Position best{};
     float score=-1;
     for(float side:{side_,-side_}) {
@@ -265,11 +287,12 @@ bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float
             desired=add(listener,add(mul(axis,.28f),mul(across,side*std::clamp(.34f*other,.39f,.84f))));
             desired.z=.66f*listener.z+.34f*speaker.z+.035f*other;
         } else {
-            const float reach=std::clamp(.4f*height,.46f,1.6f);
+            const float reach=std::clamp(.4f*height,.46f,1.6f)+pull;
             const auto lateral=Position{facing.y,-facing.x,0};
             desired=add(speaker,add(mul(facing,.86f*reach),mul(lateral,.5f*side*reach)));
             desired.z+=.035f*height;
         }
+        desired.z+=cameraHeight_;
         const auto eye=movement.camera(target,desired,.12f);
         const auto ray=sub(eye,target),intended=sub(desired,target);
         const auto separationFromListener=std::hypot(eye.x-listener.x,eye.y-listener.y);
@@ -302,6 +325,38 @@ bool Cinematic::actor(std::string participant,float elapsed,Instance& out,const 
         out.lift=0;
     }
     return true;
+}
+std::uint32_t Cinematic::listener(std::uint32_t speaker,std::uint32_t explicitListener,
+                                  std::uint32_t leader,std::uint32_t owner) {
+    if(!pairChanged_) return previousListener_;
+    pairChanged_=false;
+    auto result=explicitListener;
+    if(!result && previousSpeaker_ && previousSpeaker_!=speaker) result=previousSpeaker_;
+    if(!result && previousSpeaker_==speaker) result=previousListener_;
+    if(!result || result==speaker) result=leader;
+    if(result==speaker) result=owner;
+    if(result==speaker) result=0;
+    previousSpeaker_=speaker;previousListener_=result;
+    return result;
+}
+
+void Cinematic::perform(std::string participant,bool owner,bool speaking,bool listening,
+                        float elapsed,float speechTime,Instance& out,const Motion* rig) const {
+    bool directed=actor(std::move(participant),elapsed,out,rig);
+    if(owner) directed=actor("owner",elapsed,out,rig)||directed;
+    const bool voiced=speaking && speak(speechTime,out);
+    if(!rig || directed || out.stunt || computer_ || (!speaking && !listening)) return;
+    if(out.clip!="pause1" && out.clip!="tlknorm" && out.clip!="listen" && !out.clip.empty()) return;
+    bool finished=false;
+    if(speaking && !voiced && lips_) {
+        const auto line=lips_->lines.find(voice_);
+        finished=line!=lips_->lines.end() && speechTime>=line->second.length;
+    }
+    const char* gesture=speaking && !finished ? "tlknorm" : "listen";
+    if(rig->duration(gesture)<0)return;
+    out.clip=gesture;
+    out.clipTime=std::max(0.f,elapsed);
+    out.loop=true;
 }
 bool Cinematic::speak(float elapsed,Instance& speaker) const {
     speaker.speech={};

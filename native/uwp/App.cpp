@@ -657,8 +657,8 @@ struct Lab {
             const bool directed=movie.camera(float(play->elapsed),camera);
             auto speaker=g.get(g.talk.speaker);
             auto& node=g.talk.data.entries.at(g.talk.cursor.entry);
-            auto listener=g.get(node.listener.empty()?g.leader:g.find(node.listener));
-            if(listener==speaker)listener=g.get(g.talk.owner);
+            auto listener=g.get(movie.listener(g.talk.speaker,node.listener.empty()?0:g.find(node.listener),
+                                               g.leader,g.talk.owner));
             if(!directed&&!g.talk.data.animated_cut&&speaker&&listener&&speaker!=listener&&
                speaker->kind==k1::ObjectKind::Creature&&listener->kind==k1::ObjectKind::Creature){
                 const auto& a=speaker->pose;const auto& b=listener->pose;
@@ -668,14 +668,15 @@ struct Lab {
                     k1::model_height(state->geometry,state->actors,speaker->id),yaw,{b.x,b.y,b.z},
                     k1::model_height(state->geometry,state->actors,listener->id),camera);
             }
+            const auto spoken=playback.speech_time(float(play->elapsed));
             for(std::size_t i=0;i<state->actors.size();++i){
                 auto e=g.get(state->actors[i]);
                 if(!e)continue;
                 auto& pose=state->geometry.instances[i];
                 const auto rig=i<state->geometry.rigs.size()?state->geometry.rigs[i].motion.get():nullptr;
-                movie.actor(e->id==k1::Campaign::player?"PLAYER":e->tag,float(play->elapsed),pose,rig);
-                if(e->id==g.talk.owner)movie.actor("OWNER",float(play->elapsed),pose,rig);
-                if(e->id==g.talk.speaker)movie.speak(float(play->elapsed),pose);
+                movie.perform(e->id==g.main_pc()?"PLAYER":e->tag,e->id==g.talk.owner,
+                              e==speaker,e==listener,float(play->elapsed),spoken,
+                              pose,rig);
                 auto other=e==speaker?listener:e==listener?speaker:nullptr;
                 if(!other||other==e||pose.stunt||g.talk.data.animated_cut||e->dying||
                    e->kind!=k1::ObjectKind::Creature||g.talk.paused)continue;

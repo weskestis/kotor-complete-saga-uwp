@@ -66,7 +66,7 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
     run(target->on_damaged,victim,{by});
     if(!dead||target->hp>0||target->removed)return;
     if(party_member(by)&&!party_member(victim)&&target->kind==ObjectKind::Creature)
-        if(auto pc=get(player))growth.grant_xp(*this,growth.kill_xp(*pc,*target));
+        if(auto pc=get(main_pc()))growth.grant_xp(*this,growth.kill_xp(*pc,*target));
     queues[victim].clear();
     target->animation=-2;target->anim_time=2;target->animation_start=now;target->animation_loop=false;
     if(party_member(victim)){
@@ -75,9 +75,9 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
         peaceful=0;
         if(victim==leader)for(auto id:story.party)
             if(auto ally=get(id);ally&&ally->active&&!ally->dying){leader=id;break;}
-        if(victim==player&&!module.on_player_death.empty()&&
+        if(victim==main_pc()&&!module.on_player_death.empty()&&
            (module.on_player_death!="nw_o0_death"||module.has(module.on_player_death,2010,db.get())))
-            run(module.on_player_death,module_id,{player});
+            run(module.on_player_death,module_id,{main_pc()});
     }else {
         run(target->on_death,victim,{by});
         if(lock&&!target->removed&&target->locked){

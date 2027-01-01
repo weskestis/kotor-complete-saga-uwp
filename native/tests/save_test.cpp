@@ -211,6 +211,43 @@ void test_save_pc(const fs::path& root) {
     require(restored->magic.serialize()==g.magic.serialize() &&
             restored->magic.stats(jolee).temporary_hp==7 && restored->magic.stats(jolee).abilities[Wis]==3,
             "Restored temporary effect mismatch");
+    // The Leviathan rescue invokes SwitchPlayerCharacter, which differs
+    // from selecting a companion as leader of the usual party.
+    {
+        auto rescue=Campaign::restore(db,slot);
+        const auto rescue_slot=dir.root/"rescue.k1save";
+        auto switch_pc=[](Campaign& game,int slot) {
+            ncs::Call call;
+            call.self=Campaign::module_id;
+            call.name="SwitchPlayerCharacter";
+            call.id=static_cast<std::uint16_t>(game.actions.find(call.name));
+            call.result=game.actions.at(call.id).result;
+            call.args={V::integer(slot)};
+            call.supplied=call.args.size();
+            return game.dispatch(call).i!=0;
+        };
+        rescue->story.party={Campaign::player};
+        rescue->leader=Campaign::player;
+        rescue->get(jolee)->active=false;
+        rescue->get(hk)->active=false;
+        require(switch_pc(*rescue,4) && rescue->main_pc()==jolee &&
+                rescue->leader==jolee && !rescue->party_member(Campaign::player),
+                "Cannot take control of the rescuer");
+        const auto xp=rescue->get(Campaign::player)->xp;
+        rescue->growth.grant_xp(*rescue,50);
+        auto reward=rescue->add_item(rescue->main_pc(),"g_w_shortswrd01");
+        require(reward && rescue->get(reward)->owner==jolee,"Missing rescuer's loot");
+        rescue->save(rescue_slot);
+        rescue=Campaign::restore(db,rescue_slot);
+        require(rescue->main_pc()==jolee && rescue->leader==jolee &&
+                rescue->get(reward)->owner==jolee && rescue->get(blade)->owner==jolee &&
+                rescue->get(Campaign::player)->xp==xp+50 && !rescue->get(Campaign::player)->active,
+                "Rescuer, inventory or XP changed while loading");
+        require(switch_pc(*rescue,-1) && rescue->main_pc()==Campaign::player &&
+                rescue->leader==Campaign::player && rescue->get(Campaign::player)->active &&
+                rescue->get(reward)->owner==Campaign::player && rescue->get(blade)->owner==jolee &&
+                rescue->story.available.at(4)==jolee,"Failed to restore the imprisoned player");
+    }
     restored->magic.tick(*restored,2.9f);
     require(restored->magic.stats(jolee).temporary_hp==7,"Temporary effect expired early");
     restored->magic.tick(*restored,.2f);

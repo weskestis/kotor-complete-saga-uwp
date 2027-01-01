@@ -397,7 +397,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetUserActionsPending")return answer(!queues[c.self].empty());
     if(n=="GetCommandable")return answer(who(0)&&who(0)->commandable);
     if(n=="SetCommandable"){if(auto e=who(1))e->commandable=num(0)!=0;return done;}
-    if(n=="GetFirstPC")return V::obj(player);
+    if(n=="GetFirstPC")return V::obj(main_pc());
     if(n=="GetNextPC")return V::obj(0);
     if(n=="GetPCSpeaker")return V::obj(leader);
     if(n=="GetPartyMemberCount")return answer(static_cast<int>(story.party.size()));
@@ -410,7 +410,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         for(auto member:story.party)if(member!=leader&&!--index)return V::obj(member);
         return V::obj(0);
     }
-    if(n=="GetIsPC")return answer(obj(0)==player||obj(0)==leader);
+    if(n=="GetIsPC")return answer(obj(0)==main_pc()||obj(0)==leader);
     if(n=="IsObjectPartyMember")return answer(party_member(obj(0)));
     if(n=="IsNPCPartyMember")return answer(party_member(story.available[num(0)]));
     if(n=="IsAvailableCreature")return answer(get(story.available[num(0)])!=nullptr);
@@ -449,13 +449,13 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="AddToParty"||n=="RemoveFromParty"){
         auto e=who(0);
-        if(!e||e->kind!=ObjectKind::Creature||e->id==player)return done;
+        if(!e||e->kind!=ObjectKind::Creature||e->id==main_pc())return done;
         auto& ids=story.party;
         if(n=="RemoveFromParty"){
             stash(*this,e->id);
             e->staged_area.clear();
             ids.erase(std::remove(ids.begin(),ids.end(),e->id),ids.end());
-            if(leader==e->id)leader=player;
+            if(leader==e->id)leader=main_pc();
         }else if(!party_member(e->id)&&party_member(obj(1))&&ids.size()<3){
             growth.recruit(*this,*e);
             e->staged_area.clear();
@@ -482,9 +482,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="RemovePartyMember"||n=="RemoveAvailableNPC"){
         auto it=story.available.find(num(0));
-        if(it==story.available.end()||it->second==player)return answer(0);
+        if(it==story.available.end()||it->second==main_pc())return answer(0);
         if(n=="RemovePartyMember"&&!party_member(it->second))return answer(0);
-        Id id=it->second;if(leader==id)leader=player;
+        Id id=it->second;if(leader==id)leader=main_pc();
         if(auto e=get(id))e->staged_area.clear();
         stash(*this,id);
         auto& ids=story.party;ids.erase(std::remove(ids.begin(),ids.end(),id),ids.end());
@@ -502,8 +502,45 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         }
         return answer(1);
     }
-    if(n=="SwitchPlayerCharacter"||n=="SetPartyLeader"){
-        const auto id=num(0)==-1?player:story.available[num(0)];
+    if(n=="SwitchPlayerCharacter"){
+        // A rescue scene can make a stored companion the protagonist,
+        // including their equipment, scripts and persistent object ID.
+        const auto slot=num(0);
+        const auto it=story.available.find(slot);
+        auto next=get(slot==-1?player:it==story.available.end()?0:it->second);
+        if(!next||next->kind!=ObjectKind::Creature||next->dying)return answer(0);
+        if(next->id==main_pc()){leader=next->id;return answer(1);}
+        auto current=get(main_pc());
+        if(!current)return answer(0);
+        const auto position=current->pose;
+        const auto previous=story.party;
+        for(auto id:previous)if(id!=next->id)if(auto e=get(id)){
+            // A returning rescuer keeps equipped gear. New loose items
+            // rejoin the shared inventory, including quest items.
+            if(id!=player){
+                const auto items=e->inventory;
+                for(auto item:items)if(auto held=get(item);held&&!held->equipped)
+                    transfer(item,player,true);
+            }
+            e->active=false;
+            e->staged_area.clear();
+            e->target=0;
+            queues.erase(id);
+        }
+        if(slot!=-1){
+            growth.recruit(*this,*next);
+            next->slot=slot;
+        }
+        next->pose=position;
+        next->staged_area.clear();
+        next->active=true;next->faction=0;next->target=0;
+        story.party={next->id};
+        leader=next->id;restore_leader=focus=loot=0;
+        inside.clear();++model_revision;
+        return answer(1);
+    }
+    if(n=="SetPartyLeader"){
+        const auto id=num(0)==-1?main_pc():story.available[num(0)];
         if(!party_member(id))return answer(0);
         leader=id;return answer(1);
     }
@@ -572,7 +609,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="SetStealthXPDecrement"){stealth_decrement=std::max(0,num(0));return done;}
     if(n=="AwardStealthXP"){
         if(auto e=who(0);e&&stealth_enabled){
-            if(e->id==player)growth.grant_xp(*this,stealth_xp);
+            if(e->id==main_pc())growth.grant_xp(*this,stealth_xp);
             else e->xp=credit(e->xp,stealth_xp);
             stealth_xp=0;
         }
@@ -586,7 +623,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return done;
     }
     if(n=="SetXP"||n=="GiveXPToCreature"){
-        if(n=="GiveXPToCreature"&&obj(0)==player&&num(1)>0)growth.grant_xp(*this,num(1));
+        if(n=="GiveXPToCreature"&&obj(0)==main_pc()&&num(1)>0)growth.grant_xp(*this,num(1));
         else if(auto e=who(0))e->xp=static_cast<int>(std::clamp<long long>((n=="SetXP"?0LL:e->xp)+static_cast<long long>(num(1)),0,2147483647));
         return done;
     }
@@ -665,7 +702,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetHasInventory")return answer(who(0)&&(who(0)->has_inventory||who(0)->kind==ObjectKind::Creature));
     if(n=="GetInventoryDisturbItem")return V::obj(context.item);
     if(n=="GetInventoryDisturbType")return answer(context.number);
-    if(n=="GiveItem"){transfer(obj(0),obj(1));return done;}
+    if(n=="GiveItem"){transfer(obj(0),obj(1),true);return done;}
     if(n=="CreateItemOnFloor"){
         if(!module.has(str(0),2025,db.get())||!locations.count(obj(1)))return V::obj(0);
         auto item=module.item(str(0),db.get());
@@ -764,7 +801,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             target->reputation[source->faction]=score;
             if(score>10)for(auto& [id,e]:entities){
                 if(!e.target)continue;
-                const bool shared=target->id==player;
+                const bool shared=target->id==main_pc();
                 if(e.faction==source->faction&&(e.target==target->id||(shared&&party_member(e.target))))
                     e.target=0;
                 else if(shared&&party_member(id)){
@@ -795,7 +832,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetLastDamager")return V::obj(self->last_damager);
     if(n=="GetTotalDamageDealt")return answer(self->last_damage);
     if(n=="GetDamageDealtByType")return answer((self->last_damage_type&num(0))?self->last_damage:0);
-    if(n=="GetLastPlayerDied")return V::obj(get(player)&&get(player)->dying?player:0);
+    if(n=="GetLastPlayerDied")return V::obj(get(main_pc())&&get(main_pc())->dying?main_pc():0);
     if(n=="GetLastAttackAction")return answer(who(0)?who(0)->last_attack_action:0);
     if(n=="GetLastAttackResult")return answer(who(0)?who(0)->last_attack_result:0);
     if(n=="GetAttackTarget")return V::obj(who(0)?who(0)->target:0);
@@ -888,7 +925,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
                 for(auto k:{0,4,6})if(k+1<static_cast<int>(a.size())) {
                     int t=num(k),v=num(k+1);
                     if(t==0 && e.race!=v)matched=false;
-                    if(t==1 && ((v!=0)!=(id==player||id==leader)))matched=false;
+                    if(t==1 && ((v!=0)!=(id==main_pc()||id==leader)))matched=false;
                     if(t==2 && std::none_of(e.classes.begin(),e.classes.end(),[&](const auto& cls){return cls.id==v;}))matched=false;
                     if(t==3 && relation(reputation(from?from:self,&e))!=v)matched=false;
                     if(t==4 && e.dying==(v!=0))matched=false;

@@ -196,7 +196,7 @@ bool UpgradeScreen::assemble(Campaign& g) {
     auto owner=g.get(item.owner);
     if(item.equipped && owner && !g.gear.allowed(g,*owner,item))g.equip(owner->id,item.id,0);
     ++g.model_revision;
-    for(auto& ref:give)g.add_item(Campaign::player,ref,1);
+    for(auto& ref:give)g.add_item(g.main_pc(),ref,1);
     return true;
 }
 bool UpgradeScreen::choose(Campaign& g,std::size_t index) {

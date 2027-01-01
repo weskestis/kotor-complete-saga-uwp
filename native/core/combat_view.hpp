@@ -4,6 +4,7 @@
 #include <map>
 namespace k1 {
 class Campaign;
+class WalkMesh;
 class CombatView {
 public:
     void prepare(const Resources& db,Geometry& area,const std::vector<ModelSpec>& specs,
@@ -15,7 +16,7 @@ public:
     void lightsaber(std::uint32_t actor,bool overrideActive,bool powered=true,bool transition=false);
     std::string footstep(int appearance,int surface,unsigned step) const;
     void pose(Campaign& game,Geometry& area,const std::vector<std::uint32_t>& actors,
-              const std::vector<ModelSpec>& specs);
+              const std::vector<ModelSpec>& specs,const WalkMesh* floor=nullptr);
 private:
     struct BladeOverride {
         bool enabled=false,powered=false,transition=false,pending=false;
