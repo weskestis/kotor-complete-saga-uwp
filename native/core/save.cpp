@@ -118,11 +118,13 @@ template<class T> constexpr bool unsupported=false;
 // All variable length sequences carry a fixed 32-bit element count. Validate
 // both wire size and in-memory expansion before allocating. Never serialize
 // compiler-specific object images, pointers or file paths from the host.
+enum class Layout { Standard, BeforeAnimation, BeforeTutorials };
 template<bool reading> class Codec {
     using Buffer=std::conditional_t<reading,const Bytes,Bytes>;
     Buffer& data;
     std::size_t pos=header, budget=224*MiB;
     const ncs::Actions* actions=nullptr;
+    const Layout layout;
     void check_room(std::size_t n) const {
         if constexpr(reading)check(n<=data.size()-pos,"Truncated native save");
         else check(n<=max_file-data.size(),"Save exceeds native slot capacity");
@@ -290,8 +292,9 @@ template<bool reading> class Codec {
             (*this)(v.id,v.owner,v.target,v.last_user,v.last_enemy,v.killed_by,v.name,v.encounter,
                     v.destroyable,v.raiseable,v.selectable_dead,v.drop,v.infinite,v.removed,v.open,
                     v.commandable,v.dying,v.spawned,v.xp,v.skill_points,v.slot,v.credits,v.ai,v.animation,v.cooldown,
-                    v.anim_time,v.animation_start,v.animation_rate,v.animation_loop,
-                    v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
+                    v.anim_time);
+            if(layout==Layout::Standard)(*this)(v.animation_start,v.animation_rate,v.animation_loop);
+            (*this)(v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
                     v.last_damage,v.last_damage_type,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
             // Earlier saves lack both the scene location and surrender state.
             if(word(data,8)>=2) {
@@ -307,7 +310,13 @@ template<bool reading> class Codec {
         } else static_assert(unsupported<T>,"Missing native save field codec");
     }
 public:
-    explicit Codec(Buffer& b):data(b){}
+    explicit Codec(Buffer& b,Layout format=Layout::Standard):data(b),layout(format){}
+    bool has_tutorials() const {return layout!=Layout::BeforeTutorials;}
+    bool has_interface_fields() const {
+        // The earlier tutorial build ended exactly at the fog map.
+        // Any partial trailer must go through the usual bounds checks.
+        return layout==Layout::Standard||(layout==Layout::BeforeAnimation&&pos!=data.size());
+    }
     void scripts(const ncs::Actions& a){actions=&a;}
     template<class... V> void operator()(V&... v){(field(v),...);}
     void finish() const {
@@ -325,12 +334,15 @@ struct CampaignArchive {
         f.scripts(g.actions);
         f(g.entities,g.story,g.leader,g.now,g.rng,g.solo,g.party_ai,g.queued_movies,g.input_after,
           g.fades,g.return_string,g.return_query,g.can_return,g.listening,g.patterns,
-          g.last_pazaak,g.pazaak_deck,g.tutorials,g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
+          g.last_pazaak,g.pazaak_deck);
+        if(f.has_tutorials())f(g.tutorials);
+        f(g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
           g.stealth_enabled,g.planet_available,g.planet_selectable,
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,
           g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic,
-          g.sound_variance,g.automap.fog_,g.peaceful,g.button_mash_check);
+          g.sound_variance,g.automap.fog_);
+        if(f.has_interface_fields())f(g.peaceful,g.button_mash_check);
     }
     static void validate(const Campaign& g) {
         check(g.now>=0 && g.next_id>Campaign::module_id && g.next_handle &&
@@ -392,7 +404,19 @@ struct CampaignArchive {
         return data;
     }
     static std::unique_ptr<Campaign> decode(std::shared_ptr<const Resources> db,const Bytes& data) {
-        Codec<true> in(data);
+        // Several development builds used v1. Earlier ones omit three
+        // animation fields per entity and may predate tutorials and the two
+        // trailing interface fields. Each attempt enforces normal validation.
+        if(word(data,8)==1){
+            try{return decode_layout(db,data,Layout::Standard);}catch(const std::runtime_error&){}
+            try{return decode_layout(db,data,Layout::BeforeAnimation);}catch(const std::runtime_error&){}
+            return decode_layout(db,data,Layout::BeforeTutorials);
+        }
+        return decode_layout(db,data,Layout::Standard);
+    }
+    static std::unique_ptr<Campaign> decode_layout(std::shared_ptr<const Resources> db,const Bytes& data,
+                                                   Layout format) {
+        Codec<true> in(data,format);
         std::string code;
         in(code);
         check(db && !code.empty() && code.size()<=16,"Invalid save installation");

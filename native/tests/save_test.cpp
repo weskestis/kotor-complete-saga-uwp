@@ -32,11 +32,19 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
     auto original=Campaign::restore(db,slot);
     const std::string scene="fixture_stage";
     const std::string marker="fixture_dialog_reward";
+    const double start=98765.125;
+    const float rate=1.875f;
     for(auto& [id,e]:original->entities){
         e.staged_area=scene;
         e.surrendered=(id%2)!=0;
+        e.animation_start=start;
+        e.animation_rate=rate;
+        e.animation_loop=true;
     }
     original->story.dialog_rewards={marker};
+    original->tutorials={0x12345,0x23456,0x34567};
+    original->peaceful=3.125f;
+    original->button_mash_check=21;
     auto path=slot.parent_path()/"version3.k1save";
     original->save(path);
     std::ifstream input(path,std::ios::binary);
@@ -44,16 +52,23 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
     auto put=[&](std::size_t at,std::uint32_t value){
         for(unsigned j=0;j<4;++j)bytes.at(at+j)=static_cast<char>(value>>(8*j));
     };
-    auto load=[&](unsigned version){
+    enum class Fixture { Current, NoAnimation, NoTrailer, NoTutorials };
+    auto load=[&](unsigned version,Fixture layout=Fixture::Current){
+        bool early=layout!=Fixture::Current;
         std::uint32_t crc=~0u;
         for(std::size_t i=20;i<bytes.size();++i){
             crc^=static_cast<unsigned char>(bytes[i]);
             for(int j=0;j<8;++j)crc=(crc>>1)^((crc&1u)?0xedb88320u:0u);
         }
         put(8,version);put(12,static_cast<std::uint32_t>(bytes.size()-20));put(16,~crc);
-        auto dest=slot.parent_path()/("version"+std::to_string(version)+".k1save");
+        auto dest=slot.parent_path()/("version"+std::to_string(version)+"-"+std::to_string(int(layout))+".k1save");
         std::ofstream(dest,std::ios::binary).write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
         auto loaded=Campaign::restore(db,dest);
+        const bool trailer=layout==Fixture::Current||layout==Fixture::NoAnimation;
+        require((layout==Fixture::NoTutorials?loaded->tutorials.empty():loaded->tutorials==original->tutorials)
+                &&loaded->peaceful==(trailer?original->peaceful:0)
+                &&loaded->button_mash_check==(trailer?original->button_mash_check:0)
+                &&loaded->selected_planet==original->selected_planet,"Legacy interface state lost");
         require(loaded->story.dialog_rewards.empty() && loaded->story.quests==original->story.quests &&
                 loaded->story.party==original->story.party && loaded->story.visited==original->story.visited &&
                 loaded->entities.size()==original->entities.size() && loaded->pending()==original->pending() &&
@@ -62,6 +77,8 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
             const auto& found=loaded->entities.at(id);
             require((version==1?found.staged_area.empty():found.staged_area==scene) &&
                     found.surrendered==(version==2 && e.surrendered) &&
+                    found.animation_start==(early?0:start) && found.animation_rate==(early?1.f:rate) &&
+                    (found.animation_loop==(!early)) && found.equipped==e.equipped &&
                     found.inventory==e.inventory && found.xp==e.xp && found.credits==e.credits &&
                     found.flags==e.flags,"Legacy entity state lost");
         }
@@ -78,6 +95,26 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
         bytes.erase(at-4,scene.size()+5); // string length, value, surrender flag
     }
     load(1);
+    // The first v1 builds stored equipment immediately after anim_time.
+    // Recreate that layout without using the production serializer.
+    std::string animation(reinterpret_cast<const char*>(&start),sizeof(start));
+    animation.append(reinterpret_cast<const char*>(&rate),sizeof(rate));
+    animation.push_back(1);
+    for(std::size_t i=0;i<original->entities.size();++i){
+        at=bytes.find(animation);
+        require(at!=bytes.npos,"Missing test animation marker");
+        bytes.erase(at,animation.size());
+    }
+    load(1,Fixture::NoAnimation);
+    bytes.resize(bytes.size()-8);
+    load(1,Fixture::NoTrailer);
+    std::string tutorials;
+    for(int x:{3,0x12345,0x23456,0x34567})
+        for(unsigned k=0;k<4;++k)tutorials.push_back(static_cast<char>(x>>(8*k)));
+    at=bytes.find(tutorials);
+    require(at!=bytes.npos && bytes.find(tutorials,at+1)==bytes.npos,"Missing unique tutorials marker");
+    bytes.erase(at,tutorials.size());
+    load(1,Fixture::NoTutorials);
 }
 
 // A queued location and a delayed action own different engine values.
