@@ -1,4 +1,4 @@
-K1 Native   |   Xbox Developer Mode   |   x64   |   0.5.1.1
+K1 Native   |   Xbox Developer Mode   |   x64   |   0.5.1.2
 
 This is an in-development port for the English PC game. It requires your own
 game data. The installer and dependency contain no game files. Keep your
@@ -37,7 +37,8 @@ original game and earlier saves in their original location.
 3. Launch K1 Native or press A to check again. If interrupted, leave the
    same archive in place and relaunch. Existing files are checked before
    the import resumes. After a complete import, the app reads KOTOR1_PC.
-   If a manual copy of KOTOR1_PC is incomplete, the importer leaves it in
+   The importer checks both module files for all 117 PC 1.03 areas.
+   If a manual copy of KOTOR1_PC lacks a pair, the importer leaves it in
    place and installs to KOTOR1_PC_Recovery. Leave enough free space for
    the separate 3.7 GB installation. A partial K1PC.k1pack opens the old
    room preview only.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Adapted for native data-only import from pc/k1_import.hpp at 59525d396315.
 #include "install.hpp"
+#include "install_modules.hpp"
 #include <fstream>
 #include <stdexcept>
 #include <sstream>
@@ -419,12 +420,19 @@ public:
     static void validate(const std::map<std::string,U64>& paths) {
         for (const char* s : {"dialog.tlk","chitin.key",
              "data/models.bif","data/scripts.bif","data/2da.bif","data/templates.bif","data/layouts.bif",
-             "modules/end_m01aa.rim","modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim",
              "texturepacks/swpc_tex_gui.erf","texturepacks/swpc_tex_tpa.erf","data/sounds.bif",
              "streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik","movies/01a.bik"}) {
             auto entry = paths.find(s);
             require(entry != paths.end() && entry->second != 0,
                     std::string("Incomplete KOTOR1 pack, missing or empty ") + s);
+        }
+        for(const char* code:campaign_modules){
+            const auto prefix=std::string("modules/")+code;
+            for(const auto& name:{prefix+".rim",prefix+"_s.rim"}){
+                const auto found=paths.find(name);
+                require(found!=paths.end() && found->second>0,
+                        "Incomplete KOTOR1 pack, missing or empty "+name);
+            }
         }
         // Reject file/directory collisions before creating any paths.
         for (const auto& entry : paths) {
@@ -637,10 +645,33 @@ bool ready(const fs::path& root) {
         if(!present(folder,name))return false;
     }
     const auto modules=child(root,"modules");
-    const bool paired=isFolder(modules) && (existsHere(child(modules,"end_m01aa.rim")) ||
-                                            existsHere(child(modules,"end_m01aa_s.rim")));
-    const auto& folder=paired ? modules : root;
-    return present(folder,"end_m01aa.rim") && present(folder,"end_m01aa_s.rim");
+    // Scan the directory once. Match load_module's per-pair fallback:
+    // a partial nested pair must not be silently mixed with flat files.
+    using Files=std::map<std::string,bool>;
+    auto scan=[](const fs::path& folder){
+        Files result;
+        for(const auto& entry:fs::directory_iterator(folder)){
+            const auto key=entry.path().filename().generic_u8string();
+            auto name=lower(std::string(key.begin(),key.end()));
+            if(!name.ends_with(".rim"))continue;
+            const bool valid=plain(entry.path()) && entry.file_size()>0;
+            auto [pos,unique]=result.emplace(std::move(name),valid);
+            if(!unique)pos->second=false;
+        }
+        return result;
+    };
+    const Files grouped=isFolder(modules)?scan(modules):Files{};
+    Files flat;
+    bool scanned=false;
+    for(const char* code:campaign_modules){
+        const auto area=std::string(code)+".rim",objects=std::string(code)+"_s.rim";
+        const bool nestedPair=grouped.count(area) || grouped.count(objects);
+        if(!nestedPair && !scanned){flat=scan(root);scanned=true;}
+        const auto& files=nestedPair?grouped:flat;
+        auto a=files.find(area),b=files.find(objects);
+        if(a==files.end() || !a->second || b==files.end() || !b->second)return false;
+    }
+    return true;
 }
 } // namespace bundle
 

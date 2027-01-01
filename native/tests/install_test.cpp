@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Synthetic ZIP and split 7z fixtures exercise streaming import on Windows and Linux.
 #include "install.hpp"
+#include "install_modules.hpp"
 #include <cstdint>
 #include <fstream>
 #include <iterator>
@@ -22,11 +23,18 @@ void save(const fs::path& path,const std::string& data){
     f.close();
     require(bool(f),"Writing import fixture");
 }
-const std::vector<std::string> resources={"dialog.tlk","chitin.key","data/models.bif","data/scripts.bif",
-        "data/2da.bif","data/templates.bif","data/layouts.bif","modules/end_m01aa.rim","modules/end_m01aa_s.rim",
-        "modules/sta_m45ad_s.rim","TexturePacks/swpc_tex_gui.erf","TexturePacks/swpc_tex_tpa.erf",
+const auto resources=[]{
+    std::vector<std::string> files={"dialog.tlk","chitin.key","data/models.bif","data/scripts.bif",
+        "data/2da.bif","data/templates.bif","data/layouts.bif",
+        "TexturePacks/swpc_tex_gui.erf","TexturePacks/swpc_tex_tpa.erf",
         "data/sounds.bif","streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik",
         "movies/01a.bik"};
+    for(const char* code:k1::bundle::campaign_modules){
+        files.push_back(std::string("modules/")+code+".rim");
+        files.push_back(std::string("modules/")+code+"_s.rim");
+    }
+    return files;
+}();
 struct Zip {
     std::string zip,directory;
     unsigned count=0;
@@ -52,12 +60,13 @@ struct Zip {
         return zip;
     }
 };
-void archive(const fs::path& path,const std::string& extra,bool corrupt=false){
+void archive(const fs::path& path,const std::string& extra,bool corrupt=false,const std::string& omit={}){
     auto files=resources;
     files.insert(files.end(),{"swkotor.exe","saves/test.rim","miles/sound.dll",extra});
     Zip out;
     bool store=false;
     for(const auto& item:files){
+        if(item==omit)continue;
         out.add("game/"+item,"A",store,corrupt&&item==extra);
         store=!store;
     }
@@ -82,6 +91,9 @@ void partial_copy(const fs::path& temp){
         throw std::runtime_error("Invalid or incomplete recovery accepted");
     };
     require(k1::install_game(state).empty(),"A lone KEY is not an installation");
+    archive(zip,"movies/extra.bik",false,"modules/korr_m38ab_s.rim");
+    fails();
+    require(!fs::exists(backup),"Missing area accepted before extraction");
     archive(zip,"data/../bad.bif");
     fails();
     require(!fs::exists(backup) && !fs::exists(primary/".k1-importing"),"Invalid ZIP changed partial copy");
@@ -105,6 +117,15 @@ void partial_copy(const fs::path& temp){
     fs::copy(backup/"modules",primary/"modules",fs::copy_options::recursive);
     save(zip,"unusable");
     require(k1::install_game(state)==primary,"Manual copy did not take priority");
+    const auto area=primary/"modules"/"tar_m10ab.rim";
+    const auto objects=primary/"modules"/"tar_m10ab_s.rim";
+    fs::rename(area,primary/"tar_m10ab.rim");
+    require(k1::install_game(state)==backup,"Mixed RIM pair masked recovery");
+    fs::rename(objects,primary/"tar_m10ab_s.rim");
+    require(k1::install_game(state)==primary,"Flat pair fallback failed");
+    fs::resize_file(primary/"tar_m10ab.rim",0);
+    require(k1::install_game(state)==backup,"Empty midgame RIM masked recovery");
+    save(primary/"tar_m10ab.rim","A");
     fs::resize_file(primary/"data"/"models.bif",0);
     require(k1::install_game(state)==backup,"Empty BIF masked installed game");
     fs::remove(backup/"modules"/"end_m01aa.rim");
@@ -125,12 +146,12 @@ void partial_copy(const fs::path& temp){
             read(slot)=="save","Interrupted import replaced conflicting resources");
 }
 
-// One Copy stream and one file. Use the two-byte 7z size encoding for
+// One Copy stream and one file. Use the three-byte 7z size encoding for
 // this small MSIX. The importer only links the inflate and checksum routines.
 std::string envelope(const std::string& msix){
-    require(msix.size()>=128&&msix.size()<16384,"7z fixture size");
+    require(msix.size()>=16384&&msix.size()<(1u<<21),"7z fixture size");
     std::string size;
-    word(size,0x80|(msix.size()>>8),1);word(size,msix.size(),1);
+    word(size,0xc0|(msix.size()>>16),1);word(size,msix.size(),2);
     std::string header("\x01\x04\x06\0\x01\x09",6); // MainStreamsInfo, PackInfo
     header+=size;
     header.append("\0\x07\x0b\x01\0\x01\x01\0\x0c",9); // Folder, Copy, unpack size
@@ -149,9 +170,10 @@ std::string envelope(const std::string& msix){
 std::string bytes(const std::string& name){
     if(name!="dialog.tlk")return name+'\0';
     std::string data;
-    for(unsigned i=0;i<1650;++i)data.push_back(static_cast<char>((31*i)&255));
+    for(unsigned i=0;i<16100;++i)data.push_back(static_cast<char>((31*i)&255));
     return data;
 }
+constexpr std::size_t seam=12288;
 enum class Damage { none,index,payload };
 std::string delivery(Damage damage=Damage::none){
     auto files=resources;
@@ -170,7 +192,7 @@ std::string delivery(Damage damage=Damage::none){
     if(damage==Damage::index)index.back()^=1;
     if(damage==Damage::payload)stream.at(1500)^=1;
 
-    // With 1024-byte parts, split a local ZIP header, a DEFLATE block,
+    // With 12 KiB parts, split a local ZIP header, a DEFLATE block,
     // the second K1PACK header and a central directory entry respectively.
     Zip msix;
     auto pad=[&](const std::string& name,std::size_t end){
@@ -178,11 +200,11 @@ std::string delivery(Damage damage=Damage::none){
         require(start<end,"MSIX fixture padding");
         msix.add(name,std::string(end-start,'x'));
     };
-    pad("ignored.exe",1024-10);
+    pad("ignored.exe",seam-10);
     const std::string first="data/KOTOR1_01.k1pack",second="data/KOTOR1_02.k1pack";
     const auto payload=32+msix.zip.size()+30+first.size()+28+index.size();
-    const auto split=3*1024-6-30-second.size()-payload;
-    require(payload<2048 && payload>1800 && split>2048-payload && split<1500,"Pack seam locations");
+    const auto split=3*seam-6-30-second.size()-payload;
+    require(payload<2*seam && payload>2*seam-2048 && split>2*seam-payload && split<16100,"Pack seam locations");
     auto pack=[&](unsigned number,const std::string& part){
         std::string volume="K1PACK01";
         word(volume,number);word(volume,2);
@@ -192,14 +214,14 @@ std::string delivery(Damage damage=Damage::none){
     };
     msix.add(first,pack(1,stream.substr(0,split)));
     msix.add(second,pack(2,stream.substr(split)));
-    pad("ignored.dll",4*1024-17);
+    pad("ignored.dll",4*seam-17);
     return envelope(msix.finish());
 }
 void split_import(const fs::path& temp){
     const auto state=temp/"Legacy",dest=state/"KOTOR1_PC";
     fs::create_directory(state);
     const auto part=[&](unsigned i){return state/("KOTOR1-0.2.1.0.7z.00"+std::to_string(i));};
-    auto write=[&](const std::string& data,std::size_t width=1024){
+    auto write=[&](const std::string& data,std::size_t width=seam){
         require(data.size()>4*width&&data.size()<=5*width,"Five fixture parts");
         for(unsigned i=1;i<=5;++i)save(part(i),data.substr((i-1)*width,width));
     };
@@ -213,7 +235,7 @@ void split_import(const fs::path& temp){
     };
     const auto good=delivery();
     write(good);fs::remove(part(3));reject("Missing KOTOR1-0.2.1.0.7z.003");
-    write(good);fs::resize_file(part(2),1023);reject("Expected the original five");
+    write(good);fs::resize_file(part(2),seam-1);reject("Expected the original five");
     auto corrupt=good;
     corrupt.at(8)^=1;write(corrupt);reject("Expected the original five"); // Start header CRC
     corrupt=good;
@@ -239,7 +261,7 @@ void split_import(const fs::path& temp){
     };
     write(good);verify(); // Recover the interrupted import.
     fs::remove_all(dest);
-    write(good,900);verify(); // A different boundary crosses the index.
+    write(good,11000);verify(); // A different boundary crosses the index.
 }
 }
 void test_install(const std::filesystem::path& temp){

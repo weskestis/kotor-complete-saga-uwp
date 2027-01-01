@@ -2,7 +2,9 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.5.1.1
+## Series X build 0.5.1.2
+
+Import checks both RIM files for all 117 English PC 1.03 modules. An opening-only folder or a missing later pair no longer hides a usable game archive or a complete recovery installation. Nonempty files in a manual installation are checked for presence, while the archive importer verifies file checksums during extraction.
 
 The title screen supports X to continue the most recent readable save. Existing saves retain their native format. A damaged primary file no longer makes its older backup outrank a newer manual slot. Occupied slots require a second press of A.
 
