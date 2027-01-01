@@ -78,6 +78,19 @@ void test_navigation_pc(const std::filesystem::path& root){
         return game.dispatch(command);
     };
     auto subject=V::obj(companion),observer=V::obj(pc.id);
+    {
+        auto route=std::move(game.navigate);
+        auto start_pc=pc.pose,start_npc=npc.pose;
+        game.solo=true;
+        pc.pose={190,177,5.31f};
+        npc.pose={193,189,5.32f};
+        call("ActionMoveAwayFromObject",{subject,V::integer(1),V::real(20)});
+        for(int i=0;i<48;++i)game.tick(.05f);
+        const auto gap=call("GetDistanceBetween",{observer,subject}).f;
+        check(gap>=19.99f&&gap<=20.f,"Flee range outside AI distance check");
+        pc.pose=start_pc;npc.pose=start_npc;game.solo=false;
+        game.navigate=std::move(route);
+    }
     call("SetButtonMashCheck",{V::integer(1)});
     check(call("GetButtonMashCheck",{}).i==1,"Tutorial button state");
     call("SetButtonMashCheck",{V::integer(0)});

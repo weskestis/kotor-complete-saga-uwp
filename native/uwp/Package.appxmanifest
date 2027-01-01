@@ -3,7 +3,7 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
          IgnorableNamespaces="uap mp">
-  <Identity Name="K1NativeLab" Publisher="CN=K1NativeLabDev" Version="0.4.9.0" />
+  <Identity Name="K1NativeLab" Publisher="CN=K1NativeLabDev" Version="0.4.10.0" />
   <mp:PhoneIdentity PhoneProductId="29b8d5c9-697f-45ed-9a80-c4020403361e" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
     <DisplayName>K1 Native</DisplayName>

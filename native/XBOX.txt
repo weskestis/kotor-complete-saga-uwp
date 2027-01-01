@@ -42,7 +42,8 @@ original game and earlier saves in their original location.
 5. Use the left stick to move and the right stick to look. Click the left
    stick for the map and the right stick for actions. Select a target with
    LB/RB. A interacts or attacks. X attempts security on locks or attacks
-   a destructible device. B cancels an attack.
+   a destructible device. If a lock can be bashed after a failed security
+   attempt, press X again at the prompt. B cancels an attack.
    Left/right switch leader. Up opens the party and X starts level up.
    LB/RB cycle character details in Party. Use the right stick to scroll.
    On the ocean floor, press X to pulse the sonic emitter if you have it.

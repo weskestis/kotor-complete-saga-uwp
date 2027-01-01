@@ -56,6 +56,7 @@ public:
         const char* posture=nullptr;
     };
     void active_visuals(std::vector<ActiveVisual>& out) const;
+    int disguise(Id target) const;
     // Returns damage remaining after immunities, resistance pools and temporary HP.
     int absorb(Id victim,int amount,int damage_type=7,int damage_power=0);
     void on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& weapon);

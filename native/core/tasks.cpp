@@ -256,6 +256,13 @@ bool Campaign::task_step(Task& task,float dt) {
         auto dest=loc?locations[target]:get(target)->pose;
         auto range=follow?(a.size()>1?std::max(1.f,a[1].f):1.5f):a.size()>2&&!loc?a[2].f:away?a.at(2).f:.08f;
         auto& p=actor->pose;float length=dist(p,dest);
+        // Flee scripts test the resulting 3D GetDistanceBetween against
+        // the requested range. Project onto the current walking plane and
+        // stop just inside the boundary to tolerate float rounding.
+        if(away){
+            const float dz=p.z-dest.z;
+            range=std::max(0.f,std::sqrt(std::max(0.f,range*range-dz*dz))-.005f);
+        }
         if((away?length>=range:length<=range)||length<.001f)return true;
         if(!task.started){
             task.started=true;
@@ -392,7 +399,8 @@ bool Campaign::unlock(Id id) {
     if(!e->locked)return true;
     auto key=e->key_name.empty()?0:owned(leader,e->key_name);
     if(!key&&leader!=player&&!e->key_name.empty())key=owned(player,e->key_name);
-    if(!key&&(e->key_required||pc->skills[6]<=0||pc->skills[6]+20<e->open_dc)){
+    const auto security=magic.examine(*this,*pc);
+    if(!key&&(e->key_required||!security.usable[6]||security.skills[6]+20<e->open_dc)){
         run(e->on_fail_to_open,id,{leader});
         if(!e->locked)return true;
         if(busy()||!conversations.empty())return false;

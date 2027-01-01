@@ -93,6 +93,44 @@ struct Particles {
     std::vector<Batch> draws;
     std::vector<std::pair<float,std::size_t>> queue;
 
+    void foliage(const Grass& grass,Position eye,Position right,Position forward,float time) {
+        vertices.clear();draws.clear();queue.clear();
+        constexpr float range=24.f;
+        const float fov=std::sqrt(dot(right,right));
+        right=unit({right.x,right.y,0});
+        // Cells are 8 x 8 metres. Visit nearer cells first so even an
+        // unusually dense field has a bounded, stable draw cost.
+        for(std::size_t i=0;i<grass.patches.size();++i) {
+            const auto& patch=grass.patches[i];
+            const float x=patch.x-eye.x,y=patch.y-eye.y,d2=x*x+y*y;
+            if(d2<(range+6)*(range+6)) queue.emplace_back(d2,i);
+        }
+        std::sort(queue.begin(),queue.end());
+        for(const auto& item:queue) {
+            const auto& patch=grass.patches[item.second];
+            for(const auto& site:patch.sites) {
+                auto delta=sub(site.base,eye);
+                const float depth=dot(delta,forward),d2=dot(delta,delta);
+                if(d2>=range*range || depth<-.5f || std::abs(dot(delta,right))>fov*depth+grass.size) continue;
+                const float fade=std::min(1.f,(range-std::sqrt(d2))*.25f);
+                const float height=grass.size*fade;
+                const auto half=mul(right,.5f*grass.size);
+                auto bottom=site.base;
+                bottom.z-=.045f*grass.size;
+                const float wave=std::sin(site.base.x*1.3f+site.base.y*.65f+time*2.6f);
+                const auto top=add(bottom,{wave*height*.064f*grass.wind,0,height});
+                const float u=.5f*float(site.quadrant&1u)+.003f;
+                const float v=.5f*float(site.quadrant>>1)+.003f;
+                const Vertex bl{sub(bottom,half),{{0,0,1},u,v,0,0}};
+                const Vertex br{add(bottom,half),{{0,0,1},u+.494f,v,0,0}};
+                const Vertex tr{add(top,half),{{0,0,1},u+.494f,v+.494f,0,0}};
+                const Vertex tl{sub(top,half),{{0,0,1},u,v+.494f,0,0}};
+                vertices.insert(vertices.end(),{bl,br,tr,bl,tr,tl});
+                if(vertices.size()>=limit)return;
+            }
+        }
+    }
+
     void draw(const std::vector<Emitter>& effects,const std::vector<Instance>& poses,
               Position eye,Position right,Position up,Position forward,float time,float farClip=750.f) {
         vertices.clear();draws.clear();queue.clear();

@@ -166,6 +166,8 @@ public:
     bool interact(Id id);
     bool open_object(Id id,bool open=true);
     bool unlock(Id id);
+    bool bashable(Id id) const;
+    bool bash(Id id);
     void move_to(float x,float y,float z,float yaw);
     Id nearest_usable(float radius=3.2f) const;
     // Gameplay preference, applied by the host even after a slot restore.

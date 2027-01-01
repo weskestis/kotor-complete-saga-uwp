@@ -26,6 +26,7 @@ Position color(int packed) {
 void apply_environment(Geometry& scene,const Resources& db,const Module& module) {
     auto& env=scene.environment;
     env={};
+    scene.grass.reset();
     std::size_t profile=0;
     if(module.has(module.area,2012)) {
         auto bytes=module.read(module.area,2012);
@@ -33,6 +34,24 @@ void apply_environment(Geometry& scene,const Resources& db,const Module& module)
         profile=static_cast<std::size_t>(std::max(0,g.integer(0,"CameraStyle")));
         env.ambient=color(g.integer(0,"DynAmbientColor"));
         env.shadowOpacity=std::clamp(g.integer(0,"ShadowOpacity"),0,255)/255.f;
+        const auto grass=g.ref(0,"Grass_TexName",false);
+        const auto density=std::clamp(g.number(0,"Grass_Density"),0.f,12.f);
+        if(!grass.empty() && density>0 && !module.rooms.empty()) {
+            auto plants=std::make_shared<Grass>();
+            plants->texture=grass;
+            plants->size=std::clamp(g.number(0,"Grass_QuadSize",1),.1f,4.f);
+            plants->wind=float(std::clamp(g.integer(0,"WindPower"),0,3));
+            plants->scatter(db,module.rooms,density,{
+                g.number(0,"Grass_Prob_LL",.25f),g.number(0,"Grass_Prob_LR",.25f),
+                g.number(0,"Grass_Prob_UL",.25f),g.number(0,"Grass_Prob_UR",.25f)});
+            if(!plants->patches.empty()) {
+                if(!scene.textures.count(grass)) {
+                    TextureSource source(db);
+                    if(source.has(grass)) scene.textures.emplace(grass,source.find(grass));
+                }
+                if(scene.textures.count(grass)) scene.grass=std::move(plants);
+            }
+        }
         const bool night=g.integer(0,"IsNight")!=0;
         if(g.integer(0,night?"MoonFogOn":"SunFogOn")) {
             env.fog=color(g.integer(0,night?"MoonFogColor":"SunFogColor"));

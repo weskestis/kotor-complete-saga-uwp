@@ -29,7 +29,7 @@ std::size_t Control::cycle(std::size_t i,std::size_t n,int delta){
 void Control::message(std::string what){toast=std::move(what);timeout=3;}
 void Control::open(Panel page) {
     if(panel==Panel::Container && page!=panel)s.game->loot=0;
-    panel=page;row=0;depositing=false;sheet={};
+    panel=page;row=0;depositing=false;sheet={};failed_lock=0;
     s.game->sub_screen=page==Panel::Inventory?2:page==Panel::Party?3:page==Panel::Abilities?4:
                         page==Panel::Map?5:page==Panel::Journal?6:page==Panel::Pause?7:0;
     if(page==Panel::Map)transit.begin(*s.game);
@@ -500,6 +500,7 @@ void Control::world(const Buttons& p,float dt) {
     move(p,dt);
     if(g.busy())return;
     select(int(p.rb)-int(p.lb));
+    if(failed_lock!=target||p.left||p.right||p.b||!timeout)failed_lock=0;
     if(p.b){g.entities.at(g.leader).target=0;orders.erase(g.leader);}
     if(p.x)if(auto id=suit_device()){
         if(use_item(g,g.leader,id,g.leader))message("Sonic emitter activated");
@@ -514,8 +515,17 @@ void Control::world(const Buttons& p,float dt) {
         orders.erase(g.leader);g.attack(g.leader,e->id);return;
     }
     if(distance(pc.pose,e->pose)>3.5f){message("Move closer");return;}
-    if(p.x&&e->locked)g.unlock(target);
-    else g.interact(target);
+    if(p.x&&e->locked){
+        if(failed_lock==target&&g.bash(target)){
+            failed_lock=0;orders.erase(g.leader);message("Bashing lock     B    Stop");return;
+        }
+        // Leave control with the script if a failed attempt started an
+        // interaction. A second, deliberate press can bash an ordinary lock.
+        if(!g.unlock(target)&&g.notification=="Locked"&&!g.busy()&&g.bashable(target)){
+            failed_lock=target;
+            g.notification="Security failed     X    Bash lock";
+        }
+    }else g.interact(target);
     if(g.loot)open(Panel::Container);
 }
 void Control::show_actions(){

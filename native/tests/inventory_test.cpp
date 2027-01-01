@@ -79,6 +79,50 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ if(std::filesystem::exists(root/"modules"/"korr_m37aa.rim")) {
+  Campaign g(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto tomb=load_module(root,"korr_m37aa",db.get());
+  auto lock=tomb.spawn(ObjectKind::Door,"k37_doorlocked",db.get());
+  require(lock.locked && lock.open_dc==28 && lock.hardness==5);
+  auto& pc=g.entities.at(g.player);
+  auto door=g.add(lock);
+  auto& target=g.entities.at(door);
+  g.begin();
+  pc.skills[6]=0;
+  pc.abilities[Str]=16;
+  auto blade=g.add_item(pc.id,"g_w_shortswrd01");
+  g.equip(pc.id,blade,16);
+  require(!g.unlock(door) && g.bashable(door));
+  for(auto flag:{&target.plot,&target.min_one_hp,&target.key_required,&target.is_static}){
+   *flag=true;
+   require(!g.bashable(door)&&!g.bash(door));
+   g.damage(door,500,pc.id);
+   require(target.hp==lock.hp && target.locked);
+   *flag=false;
+  }
+  target.key_name="required_key";
+  require(!g.bashable(door));
+  target.key_name.clear();
+  target.open_dc=100;
+  require(!g.bashable(door));
+  target.open_dc=lock.open_dc;
+  target.hardness=50;
+  require(!g.bash(door));
+  target.hardness=lock.hardness;
+  int experience=pc.xp;
+  require(g.bash(door));
+  for(int i=0;i<3000 && target.locked;++i)g.tick(.2f);
+  require(!target.locked&&target.open&&!pc.target&&!g.bashable(door)&&experience==pc.xp);
+  lock.kind=ObjectKind::Placeable;
+  lock.has_inventory=true;
+  auto container=g.add(lock);
+  auto contents=g.add_item(container,"g_i_medeqpmnt01");
+  require(g.bash(container));
+  g.damage(container,lock.hp+lock.hardness,pc.id);
+  require(g.interact(container)&&g.loot==container&&g.get(contents)->owner==container);
+  g.transfer(contents,pc.id);
+  require(g.get(contents)->owner==pc.id);
+ }
  if(std::filesystem::exists(root/"modules"/"tat_m18aa.rim")) {
   Campaign game(db,load_module(root,"tat_m18aa",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
   auto& pc=game.entities.at(Campaign::player);
@@ -298,6 +342,37 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(shark->dying && !distant->dying && g.get(device));
   pc.pose=distant->pose;
   require(use_item(g,pc.id,device) && distant->dying && g.get(device));
+ }
+ {
+  // A direct click on the map misses the separate approach trigger used
+  // by both return airlocks. Exercise its scene and the real door script.
+  Campaign g(db,load_module(root,"manm28ad",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));
+  g.code="manm28ad";
+  g.story.numbers["k_star_map"]=10;
+  g.story.numbers["man_planet_plot"]=3;
+  g.begin();
+  auto gate=g.get(g.find("demo_trig_sm"));
+  require(gate&&!gate->polygon.empty());
+  float x=0,y=0,z=0;
+  for(auto& v:gate->polygon){x+=v.x;y+=v.y;z+=v.z;}
+  auto count=static_cast<float>(gate->polygon.size());
+  g.move_to(x/count,y/count,z/count,0);
+  for(int i=0;i<1200&&!g.story.flags["k_star_map_manaan"];++i){
+      if(g.talk.cursor.active&&!g.talk.paused)g.reply(0);
+      g.tick(.05f);
+  }
+  require(g.story.flags["man_starmap_found"]&&g.story.flags["k_star_map_manaan"]&&
+          g.story.numbers["k_star_map"]==20);
+  for(int i=0;i<80;++i){
+      if(g.talk.cursor.active&&!g.talk.paused)g.reply(0);
+      g.tick(.05f);
+  }
+  Id shortcut=0;
+  for(auto& [id,e]:g.entities)if(e.linked_module=="manm28aa")shortcut=id;
+  require(shortcut&&g.get(shortcut)->locked&&!g.bashable(shortcut));
+  g.interact(shortcut);
+  for(int i=0;i<40&&g.transition.module.empty();++i)g.tick(.05f);
+  require(g.transition.module=="manm28aa"&&g.story.flags["man_shortcut"]);
  }
  for(auto& f:std::filesystem::directory_iterator(root/"modules")) {
   auto name=f.path().stem().string(), ext=f.path().extension().string();

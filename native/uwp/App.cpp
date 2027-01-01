@@ -1185,7 +1185,7 @@ struct Lab {
                 g.fill(660,82,600,108,bg,.9f);
                 g.fill(660,82,5,108,accent);
                 g.label(685,93,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,547);
-                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":e->locked?"X    Security         A    Open":"A    Interact        LB / RB    Target");
+                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):"A    Interact        LB / RB    Target");
                 if(foe||object)g.meter(660,190,600,e->hp,e->max_hp,accent);
             }
             if(pc->stealth)g.label(128,764,26,mint,"STEALTH");

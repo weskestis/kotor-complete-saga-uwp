@@ -249,13 +249,14 @@ struct Effects::State {
         }
         return false;
     }
-    void remove(Id target,Id handle) {
+    void remove(Id target,Id handle,Campaign* game=nullptr) {
         auto pos=applied.find(handle);
         if(pos==applied.end() || pos->second.target!=target) return;
         Id group=pos->second.group;
         auto& ids=actors.at(target);
         ids.erase(std::remove_if(ids.begin(),ids.end(),[&](Id id) {
             if(applied.at(id).group!=group)return false;
+            if(game && applied.at(id).part.type==62)++game->model_revision;
             applied.erase(id);
             return true;
         }),ids.end());
@@ -281,6 +282,14 @@ CharacterStats Effects::examine(const Campaign& game,const Entity& actor) const 
     return out;
 }
 std::size_t Effects::count(Id target) const {return state_->list(target).size();}
+int Effects::disguise(Id target) const {
+    const auto& ids=state_->list(target);
+    for(auto it=ids.rbegin();it!=ids.rend();++it) {
+        const auto& part=state_->applied.at(*it).part;
+        if(part.type==62 && !part.args.empty())return part.number();
+    }
+    return -1;
+}
 bool Effects::has_spell(Id target,int spell) const {
     for(auto id:state_->list(target)){
         int active=state_->applied.at(id).part.spell;
@@ -410,6 +419,7 @@ int Effects::absorb(Id victim,int amount,int damage_type,int damage_power) {
 
 void Effects::State::attach(Campaign& game,Instance entry) {
     const auto& p=entry.part;
+    if(p.type==62)++game.model_revision;
     if(p.type==9 || p.name=="EffectTemporaryForcePoints")entry.pool=std::max(0,p.number());
     if(p.type==1 || p.type==7) {
         entry.mask=p.type==1?p.number():7;
@@ -477,7 +487,7 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
             for(auto id:current_ids) {
                 const auto* effect=first(id);
                 if(!effect || effect->subtype!=8)continue;
-                remove(target,id);
+                remove(target,id,&game);
                 if(n=="EffectDispelMagicBest")break;
             }
         } else if(n=="EffectForcePushTargeted" && !p.args.empty()) {
@@ -543,7 +553,7 @@ void Effects::tick(Campaign& game,float seconds) {
             }
         }
     }
-    for(auto pair:expired)s.remove(pair.first,pair.second);
+    for(auto pair:expired)s.remove(pair.first,pair.second,&game);
     // User scripts can add or remove effects recursively during a damage event.
     for(auto h:hits)if(auto actor=game.get(h.target)) {
         int remaining=game.gear.stats(game,*actor).resist(h.amount,8);
@@ -638,7 +648,7 @@ bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id lo
         e.pool-=count;still-=count;
         if(!e.pool)used.push_back(h);
     }
-    for(auto h:used)s.remove(caster,h);
+    for(auto h:used)s.remove(caster,h,&game);
     actor->force=std::max(0,actor->force-still);
     if(!location) {
         auto t=game.get(target);
@@ -820,8 +830,8 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         auto area=game.get(obj());
         return object(area?area->owner:0);
     }
-    if(n=="RemoveEffect"){s.remove(obj(),obj(1));return true;}
-    if(n=="ClearAllEffects"){clear(c.self);return true;}
+    if(n=="RemoveEffect"){s.remove(obj(),obj(1),&game);return true;}
+    if(n=="ClearAllEffects"){if(disguise(c.self)>=0)++game.model_revision;clear(c.self);return true;}
     if(n=="GetIsEffectValid")return integer(s.first(obj())!=nullptr);
     if(n=="GetEffectType" || n=="GetEffectCreator" || n=="GetEffectSubType" ||
        n=="GetEffectDurationType" || n=="GetEffectSpellId") {

@@ -6,6 +6,7 @@
 #include <sstream>
 #include <locale>
 #include <set>
+#include <unordered_map>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -47,7 +48,7 @@ bool walkable(std::uint32_t material) {
            (material>=9 && material<=14) || material==18 || material==30;
 }
 
-std::vector<WalkTriangle> decodeWalkmesh(const std::vector<std::uint8_t>& wok) {
+std::vector<WalkTriangle> decodeWalkmesh(const std::vector<std::uint8_t>& wok,bool foliage=false) {
     // BWM V1.0 PC area files. Cross-checked with reone's BwmReader and
     // PyKotor's BWMBinaryReader. Rebuild adjacency from the floor itself.
     constexpr std::size_t header=136;
@@ -95,9 +96,9 @@ std::vector<WalkTriangle> decodeWalkmesh(const std::vector<std::uint8_t>& wok) {
         const auto a=word(off),b=word(off+4),c=word(off+8);
         if(a>=nv || b>=nv || c>=nv)throw std::runtime_error("Invalid WOK face index");
         const auto material=word(materials+4*i);
-        if(!walkable(material))continue;
+        if(foliage ? material!=3 && material!=19 : !walkable(material))continue;
         const WalkTriangle face{points[a],points[b],points[c],static_cast<int>(material)};
-        if(floorSlope(face))result.push_back(face);
+        if(foliage || floorSlope(face))result.push_back(face);
     }
     return result;
 }
@@ -286,6 +287,51 @@ struct WalkMesh::Mesh {
 
 std::size_t WalkMesh::count() const noexcept {
     return mesh_ ? mesh_->faces.size() : 0;
+}
+
+void Grass::scatter(const Resources& db,const std::vector<std::string>& rooms,
+                    float density,std::array<float,4> probabilities) {
+    patches.clear();
+    if(density<=0 || rooms.size()>512)return;
+    // The probabilities belong to the four quadrants in the ARE grass
+    // atlas. Keep a repeatable layout across map changes and save reloads.
+    float sum=0;
+    for(auto& p:probabilities){sum+=std::clamp(p,0.f,1.f);p=sum;}
+    if(sum<=0)return;
+    std::uint32_t seed=0xb9e37791u;
+    auto random=[&](){
+        seed=seed*1664525u+1013904223u;
+        return float(seed>>8)/16777216.f;
+    };
+    std::unordered_map<std::uint64_t,std::size_t> patchesByCell;
+    std::size_t remaining=524288;
+    for(const auto& name:rooms) {
+        if(name.empty() || !db.has(name,2016))continue;
+        for(const auto& face:decodeWalkmesh(db.read(name,2016),true)) {
+            const auto amount=.5*std::abs(area(face))*density;
+            const auto count=static_cast<std::size_t>(std::min(amount+random(),double(remaining)));
+            const auto ab=delta(face.b,face.a),ac=delta(face.c,face.a);
+            for(std::size_t i=0;i<count;++i) {
+                auto u=random(),v=random();
+                if(u+v>1){u=1-u;v=1-v;}
+                const Position point{face.a.x+ab.x*u+ac.x*v,face.a.y+ab.y*u+ac.y*v,face.a.z+ab.z*u+ac.z*v};
+                const auto x=static_cast<int>(std::floor(point.x/8.f));
+                const auto y=static_cast<int>(std::floor(point.y/8.f));
+                const auto key=std::uint64_t(std::uint32_t(x))<<32 | std::uint32_t(y);
+                auto cell=patchesByCell.try_emplace(key,patches.size());
+                if(cell.second) {
+                    if(patches.size()>=8192)return;
+                    patches.push_back({float(x*8+4),float(y*8+4)});
+                }
+                const float choice=random()*sum;
+                unsigned quadrant=0;
+                while(quadrant<3 && choice>=probabilities[quadrant])++quadrant;
+                patches[cell.first->second].sites.push_back({point,quadrant});
+            }
+            remaining-=count;
+            if(!remaining)return;
+        }
+    }
 }
 
 bool WalkMesh::snap(Position& feet) const {

@@ -230,6 +230,7 @@ struct RoomView::Impl {
     std::vector<PointLight> areaLights,restLights;
     std::vector<materials::Illumination> actorLights;
     std::vector<Emitter> emitters,restEmitters;
+    std::shared_ptr<const Grass> grass;
     materials::Particles particles;
     materials::WeaponEffects weapons;
     ComPtr<ID3D11Buffer> sprites;
@@ -470,12 +471,7 @@ struct RoomView::Impl {
         height = h;
     }
 
-    void effects(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects,float elapsed) {
-        if(!sprites) return;
-        auto xyz=[](const XMFLOAT4& a) {return Position{a.x,a.y,a.z};};
-        particles.draw(emitters,objects,xyz(view.eye),xyz(view.right),xyz(view.up),xyz(view.forward),elapsed,view.forward.w);
-        weapons.trails(particles);
-        if(particles.vertices.empty()) return;
+    void spriteStream(ID3D11DeviceContext* ctx) {
         const UINT used=static_cast<UINT>(particles.vertices.size()*sizeof(materials::Vertex));
         D3D11_MAPPED_SUBRESOURCE mapped{};
         check(ctx->Map(sprites.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped),"Particle buffer unavailable");
@@ -485,6 +481,35 @@ struct RoomView::Impl {
         ctx->IASetInputLayout(spriteLayout.Get());
         ctx->IASetVertexBuffers(0,1,sprites.GetAddressOf(),&stride,&start);
         ctx->RSSetState(twoSided.Get());
+    }
+
+    void foliage(ID3D11DeviceContext* ctx,const Frame& view,float elapsed) {
+        if(!grass || !sprites) return;
+        const auto image=textures.find(grass->texture);
+        if(image==textures.end()) return;
+        particles.foliage(*grass,{view.eye.x,view.eye.y,view.eye.z},{view.right.x,view.right.y,view.right.z},
+                          {view.forward.x,view.forward.y,view.forward.z},elapsed);
+        if(particles.vertices.empty()) return;
+        spriteStream(ctx);
+        Material card;
+        card.tint.w=3; // Alpha-tested leaves write depth before translucent objects.
+        card.features.x=1;
+        card.surfaceMode.z=1;
+        ctx->UpdateSubresource(material.Get(),0,nullptr,&card,0,0);
+        ctx->PSSetShaderResources(0,1,image->second.GetAddressOf());
+        ctx->Draw(static_cast<UINT>(particles.vertices.size()),0);
+        const UINT stride=sizeof(Position),start=0;
+        ctx->IASetInputLayout(layout.Get());
+        ctx->IASetVertexBuffers(0,1,positions.GetAddressOf(),&stride,&start);
+    }
+
+    void effects(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects,float elapsed) {
+        if(!sprites) return;
+        auto xyz=[](const XMFLOAT4& a) {return Position{a.x,a.y,a.z};};
+        particles.draw(emitters,objects,xyz(view.eye),xyz(view.right),xyz(view.up),xyz(view.forward),elapsed,view.forward.w);
+        weapons.trails(particles);
+        if(particles.vertices.empty()) return;
+        spriteStream(ctx);
         Material sprite;
         sprite.tint.w=1;
         sprite.features.x=1;
@@ -625,6 +650,7 @@ struct RoomView::Impl {
                 transparent.emplace_back(-viewDepth,i);
             else submit(draw);
         }
+        foliage(ctx,view,static_cast<float>(elapsed));
         std::sort(transparent.begin(),transparent.end());
         ctx->OMSetDepthStencilState(transparentDepth.Get(),0);
         for(const auto& item:transparent) {
@@ -665,7 +691,8 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
         next->depth=previous->depth; next->surface=previous->surface;
         next->surfaceInput=previous->surfaceInput;
     }
-    const bool particles=!mesh.emitters.empty() || mesh.textures.count("fx_spark") || next->weapons.count();
+    next->grass=mesh.grass;
+    const bool particles=!mesh.emitters.empty() || mesh.textures.count("fx_spark") || next->weapons.count() || mesh.grass;
     if(previous && (!particles || previous->sprites)) {
         next->frame=previous->frame;next->material=previous->material;
         next->meshVS=previous->meshVS;next->meshPS=previous->meshPS;

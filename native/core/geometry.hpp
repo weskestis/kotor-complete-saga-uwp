@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "texture.hpp"
+#include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -165,6 +166,16 @@ struct Visibility {
     }
 };
 
+struct Grass {
+    struct Site { Position base; unsigned quadrant=0; };
+    struct Patch { float x=0,y=0; std::vector<Site> sites{}; };
+    std::vector<Patch> patches;
+    std::string texture;
+    float size=1,wind=0;
+    void scatter(const Resources&,const std::vector<std::string>& rooms,
+                 float density,std::array<float,4> probabilities);
+};
+
 // Room positions are already in world coordinates. Actor sections use
 // local coordinates with a separately updateable instance transform.
 struct Geometry {
@@ -190,6 +201,7 @@ struct Geometry {
     AreaEnvironment environment{};
     std::shared_ptr<SceneCache> cache{};
     std::shared_ptr<const Visibility> visibility{};
+    std::shared_ptr<const Grass> grass{};
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");

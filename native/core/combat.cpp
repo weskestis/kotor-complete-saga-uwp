@@ -19,12 +19,44 @@ int Campaign::base_attack(const Entity& actor) const {
             total+=rules.classes[cls.id].bonuses(static_cast<unsigned>(cls.level)).attack;
     return total;
 }
+bool Campaign::bashable(Id id) const {
+    const auto e=get(id);
+    if(!e||!e->locked||e->open||e->dying||!e->active||e->is_static||
+       e->hp<=0||e->plot||e->min_one_hp||e->key_required||!e->key_name.empty())return false;
+    // The PC modules also use DC 100 to seal script-controlled airlocks
+    // and area gates that have no explicit key or Plot flag.
+    return e->open_dc<100 && (e->kind==ObjectKind::Door||
+           (e->kind==ObjectKind::Placeable&&(e->has_inventory||!e->on_death.empty())));
+}
+bool Campaign::bash(Id id) {
+    if(!bashable(id)||busy()||now<input_after)return false;
+    auto actor=get(leader),lock=get(id);
+    if(!actor||!actor->active||actor->dying||!actor->commandable)return false;
+    auto gear_stats=gear.stats(*this,*actor,lock);
+    auto effects=magic.stats(leader);
+    if(effects.disabled)return false;
+    int strength=ability_mod(static_cast<Byte>(std::clamp(
+        actor->abilities[Str]+gear_stats.abilities[Str]+effects.abilities[Str],0,255)));
+    auto can_damage=[&](const WeaponStats& w,bool offhand) {
+        if(w.no_damage)return false;
+        int bonus=w.ranged?std::min(0,strength):offhand&&strength>0?strength/2:strength;
+        // Objects have no critical weak spots. Use the same dice and
+        // hardness as an ordinary strike and avoid an endless failed attack.
+        return std::max(1,w.max_damage+bonus+effects.damage)>lock->hardness;
+    };
+    if(!can_damage(gear_stats.main,false)&&!(gear_stats.dual&&can_damage(gear_stats.off,true)))
+        return false;
+    attack(leader,id);
+    return actor->target==id;
+}
 void Campaign::damage(Id victim,int amount,Id by,int type) {
     auto target=get(victim);
     if(!target||target->dying||amount<=0)return;
     target->last_enemy=by;
     // Plot actors can enter combat before the scene removes their protection.
     if(target->plot)return;
+    const bool lock=target->locked&&(target->kind==ObjectKind::Door||target->kind==ObjectKind::Placeable);
+    if(lock&&!bashable(victim))return;
     const int before=target->hp;
     const auto floor=target->min_one_hp?1:0;
     target->hp=std::max(floor,target->hp-std::max(0,amount-target->hardness));
@@ -33,7 +65,7 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
     if(dead){target->dying=true;target->killed_by=by;target->target=0;}
     run(target->on_damaged,victim,{by});
     if(!dead||target->hp>0||target->removed)return;
-    if(party_member(by)&&!party_member(victim))
+    if(party_member(by)&&!party_member(victim)&&target->kind==ObjectKind::Creature)
         if(auto pc=get(player))growth.grant_xp(*this,growth.kill_xp(*pc,*target));
     queues[victim].clear();
     target->animation=-2;target->anim_time=2;target->animation_start=now;target->animation_loop=false;
@@ -46,7 +78,15 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
         if(victim==player&&!module.on_player_death.empty()&&
            (module.on_player_death!="nw_o0_death"||module.has(module.on_player_death,2010,db.get())))
             run(module.on_player_death,module_id,{player});
-    }else run(target->on_death,victim,{by});
+    }else {
+        run(target->on_death,victim,{by});
+        if(lock&&!target->removed&&target->locked){
+            target->locked=false;
+            run(target->on_unlock,victim,{by});
+            if(!target->removed&&!target->locked)
+                open_object(victim);
+        }
+    }
     for(auto& [id,e]:entities)if(e.target==victim)e.target=0;
 }
 void Campaign::attack(Id source,Id target) {
@@ -224,7 +264,7 @@ void Campaign::tick_combat(float dt) {
             else if(!weapon.ranged)amount+=offhand?str/2:str;
             const auto natural=21-gear.base(weapon.base_item).critical;
             const int threat=std::max(2,weapon.critical-natural*buff.critical_tier);
-            if(!defense.immune(31)&&d20>=threat&&roll(20)+bonus>=ac){
+            if(t->kind==ObjectKind::Creature&&!defense.immune(31)&&d20>=threat&&roll(20)+bonus>=ac){
                 amount*=weapon.multiplier;e.last_attack_result=2;
                 for(auto [num,sides]:weapon.critical_dice)for(int i=0;i<num;++i)amount+=roll(sides);
             }

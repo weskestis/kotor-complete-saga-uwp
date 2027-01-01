@@ -643,6 +643,27 @@ void test_geometry_pc(const std::filesystem::path& root) {
             if(std::string(clip)=="dead") check(height>.15f && height<.45f);
             else check(height>1.5f && height<2.0f);
         }
+        if(fs::exists(root/"modules"/"danm14aa_s.rim") && db.has("m14aa",3000)) {
+            auto area=k1::load_module(root,"danm14aa",&db);
+            k1::Geometry grass;
+            k1::apply_environment(grass,db,area);
+            check(grass.grass && grass.grass->texture=="lda_grass2" && grass.grass->wind==1 &&
+                  grass.textures.count("lda_grass2"));
+            std::array<unsigned,4> atlas{};
+            for(const auto& patch:grass.grass->patches)
+                for(const auto& point:patch.sites) ++atlas.at(point.quadrant);
+            check(atlas[0]>1800 && atlas[0]<3000 && atlas[1]>50000 && atlas[2]>8000 && atlas[3]>50000);
+            const auto spot=grass.grass->patches.front().sites.front().base;
+            k1::materials::Particles stream;
+            const k1::Position eye{spot.x,spot.y-3,spot.z+1.5f};
+            stream.foliage(*grass.grass,eye,{1,0,0},{0,1,0},.1f);
+            check(!stream.vertices.empty() && stream.vertices.size()<=stream.limit);
+            const auto rootX=stream.vertices[0].position.x,tipX=stream.vertices[2].position.x;
+            stream.foliage(*grass.grass,eye,{1,0,0},{0,1,0},.8f);
+            check(stream.vertices[0].position.x==rootX && stream.vertices[2].position.x!=tipX);
+            stream.foliage(*grass.grass,{-50000,50000,0},{1,0,0},{0,1,0},1);
+            check(stream.vertices.empty());
+        }
         if(fs::exists(root/"modules"/"end_m01aa_s.rim") && db.has("m01aa_c01_cam",2002)) {
             const auto area=k1::load_module(root,"end_m01aa",&db);
             k1::apply_environment(actor,db,area);

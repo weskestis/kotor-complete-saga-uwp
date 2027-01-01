@@ -133,6 +133,7 @@ struct Track {
 struct Clip {
     float seconds=0,transitionTime=0;
     bool materials=false;
+    std::vector<Motion::Event> events;
     std::unordered_map<U,Track> tracks;
 };
 struct Joint {
@@ -237,6 +238,16 @@ void clips(Reader r, Library& lib,bool room=false) {
         Clip clip;
         clip.seconds=std::max(0.f,r.f(h+80));
         clip.transitionTime=std::clamp(r.f(h+84),0.f,.25f);
+        const Size events=r.d(h+120),eventCount=r.d(h+124);
+        need(eventCount<=1024 && eventCount<=keysLeft,"Too many animation events");
+        keysLeft-=eventCount;
+        if(eventCount)r.range(events,eventCount,36);
+        for(Size event=0;event<eventCount;++event) {
+            const Size offset=events+36*event;
+            clip.events.push_back({std::clamp(r.f(offset),0.f,clip.seconds),r.name(offset+4)});
+        }
+        std::stable_sort(clip.events.begin(),clip.events.end(),
+            [](const Motion::Event& a,const Motion::Event& b){return a.at<b.at;});
         tree(r,r.d(h+40),[&](Size at,Size parent) {
             need(nodesLeft>0,"Excessive animation tree");
             --nodesLeft;
@@ -417,6 +428,10 @@ struct Program final:Motion {
     float duration(std::string_view clip) const override {
         const auto c=resolve(parts.front().lib.get(),clip);
         return c.clip ? c.clip->seconds : -1.f;
+    }
+    const std::vector<Event>& events(std::string_view clip) const override {
+        const auto c=resolve(parts.front().lib.get(),clip);
+        return c.clip ? c.clip->events : Motion::events(clip);
     }
     void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const override {
         const auto& name=pose.clip;

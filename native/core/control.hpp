@@ -37,7 +37,7 @@ public:
         std::size_t page=0;
         std::string title,body;
     } sheet;
-    Id target=0,shop=0;
+    Id target=0,shop=0,failed_lock=0;
     LevelScreen levels;
     struct Move{
         int id,cost;

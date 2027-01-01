@@ -109,6 +109,10 @@ ModelSpec Appearance::model(const Campaign& game,const Entity& e) const {
                 if(p.upgrade<0 || (p.upgrade<32 && (item.upgrades&(1u<<p.upgrade))))id=p.subtype;
             }
         }
+        // Airlock scripts apply a disguise independently of equipment.
+        // Keep the underlying loadout intact for the return transition.
+        const int disguise=game.magic.disguise(e.id);
+        if(row(actors_,disguise)) id=disguise;
         if(!row(actors_,id))return {};
         if(field(actors_,id,"modeltype")=="b") {
             spec.body=field(actors_,id,"model"+variation);
@@ -139,6 +143,9 @@ ModelSpec Appearance::model(const Campaign& game,const Entity& e) const {
             }
         } else {
             spec.body=field(actors_,id,"race");
+            if(spec.body=="watersuit" || spec.body=="spacesuit01") {
+                spec.rightHand.clear();spec.leftHand.clear();
+            }
             const auto texture=field(actors_,id,"racetex");
             if(textures_.has(texture))spec.skin=texture;
         }

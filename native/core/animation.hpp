@@ -38,10 +38,15 @@ struct MotionState {
 // occurrence of the same model. Each actor owns a separate MotionState cursor.
 class Motion {
 public:
+    struct Event {float at=0;std::string name;};
     virtual ~Motion()=default;
     virtual std::size_t count() const noexcept=0;
     virtual const std::vector<Influence>& influences() const noexcept=0;
     virtual float duration(std::string_view clip) const=0;
+    virtual const std::vector<Event>& events(std::string_view) const {
+        static const std::vector<Event> none;
+        return none;
+    }
     virtual bool animated(std::size_t) const noexcept { return true; }
     virtual bool anchor(std::string_view,const MotionState&,Position&) const {return false;}
     virtual void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const=0;
