@@ -400,9 +400,11 @@ bool Campaign::can_save() const {
     const auto* pc=get(main_pc());
     if(!pc || pc->dying || pc->hp<=0)return false;
     for(const auto& [id,e]:entities) {
-        if(e.removed || !e.active || !e.target || e.dying)continue;
+        // Some area scripts give invisible conversation placeables a
+        // target. Only creatures can initiate a combat round.
+        if(e.kind!=ObjectKind::Creature || e.removed || !e.active || !e.target || e.dying)continue;
         auto* enemy=get(e.target);
-        if(enemy && !enemy->dying && (party_member(id)||party_member(e.target)))return false;
+        if(enemy && enemy->active && !enemy->dying && (party_member(id)||party_member(e.target)))return false;
     }
     return true;
 }

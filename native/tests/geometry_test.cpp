@@ -699,6 +699,19 @@ void test_geometry_pc(const std::filesystem::path& root) {
               std::abs(rig.motion->duration("run")-.73333f)<.001f);
         k1::MotionState state;
         std::vector<k1::Bone> rows(rig.motion->count());
+        if(db.has("animations",2017)){
+            const auto weapon=actor.sections.back().joint.node;
+            k1::MotionState sample;
+            k1::Instance item;
+            for(const auto* clip:{"inject","unlockdr","unlockcntr","disablemine","setmine"}){
+                item.clip=clip;
+                rig.motion->sample(item,.3f,sample,rows.data());
+                check(!sample.modifiers.empty() && sample.modifiers.at(weapon).opacity==0);
+            }
+            item.clip="pause1";
+            rig.motion->sample(item,.4f,sample,rows.data());
+            check(sample.modifiers.empty() || sample.modifiers.at(weapon).opacity!=0);
+        }
         auto check_bounds=[&]() {
             for(const auto& part:actor.sections) {
                 if(part.object!=1) continue;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "campaign.hpp"
+#include "animation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -12,6 +13,11 @@ float dist(const Pose& a,const Pose& b){
 void face(Pose& a,const Pose& b){
     float length=dist(a,b);
     if(length>.001f){a.dir_x=(b.x-a.x)/length;a.dir_y=(b.y-a.y)/length;}
+}
+bool can_use_tool(const Campaign& game,const Entity& actor,const Entity& target){
+    return game.party_member(actor.id) && !game.busy() && !game.restricted &&
+           actor.commandable && !actor.target && !actor.dying &&
+           actor.anim_time<=0 && !actor.animation_loop && dist(actor.pose,target.pose)<=3.5f;
 }
 void change_open_state(Campaign& game,Entity& e,bool open){
     if(e.open==open)return;
@@ -438,6 +444,10 @@ bool Campaign::unlock(Id id) {
     auto key=e->key_name.empty()?0:owned(leader,e->key_name);
     if(!key&&leader!=main_pc()&&!e->key_name.empty())key=owned(main_pc(),e->key_name);
     const auto security=magic.examine(*this,*pc);
+    if(!key&&!e->key_required&&security.usable[6]&&can_use_tool(*this,*pc,*e)){
+        if(e->kind==ObjectKind::Door)play_animation(*pc,interaction_motion::door,1,0);
+        if(e->kind==ObjectKind::Placeable)play_animation(*pc,interaction_motion::container,1,0);
+    }
     if(!key&&(e->key_required||!security.usable[6]||security.skills[6]+20<e->open_dc)){
         run(e->on_fail_to_open,id,{leader});
         if(!e->locked)return true;
@@ -627,6 +637,7 @@ bool Campaign::disarm(Entity& trap,Entity& subject,bool recover){
     auto effects=magic.stats(subject.id);
     int skill=subject.skills[1]+equip.skills[1]+effects.skills[1];
     if(skill<=0){notification="Demolitions training required";return false;}
+    if(can_use_tool(*this,subject,trap))play_animation(subject,interaction_motion::mine,1,0);
     int bonus=ability_mod(static_cast<Byte>(std::clamp(subject.abilities[Int]+equip.abilities[Int]+effects.abilities[Int],0,255)));
     int roll=subject.target?std::uniform_int_distribution<int>(1,20)(rng):20;
     int check=roll+bonus+skill;

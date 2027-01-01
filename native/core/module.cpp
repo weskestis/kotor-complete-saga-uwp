@@ -446,6 +446,24 @@ ObjectSpawn Module::spawn(ObjectKind kind,std::string ref,const Resources* globa
     throw std::runtime_error("Invalid spawn type");
 }
 
+std::optional<ObjectSpawn> Module::script_spawn(ObjectKind kind,const std::string& ref,
+                                                 const Resources* global) const {
+    // Stock scripts such as k_sup_gohawk reference an actual UTW whose
+    // tag differs from its resource name. Resolve such templates first.
+    for (const auto& spec:object_types)
+        if (spec.kind==kind && has(ref,spec.type,global)) return spawn(kind,ref,global);
+    // nwscript.nss also allows a bare waypoint tag as the template.
+    if (kind==ObjectKind::Waypoint) {
+        ObjectSpawn marker;
+        marker.kind=kind;
+        marker.tag=ref;
+        return marker;
+    }
+    // Absent templates produce OBJECT_INVALID. Invalid data in an existing
+    // resource still reaches the normal parser and its diagnostics.
+    return std::nullopt;
+}
+
 ItemTemplate Module::item(std::string ref,const Resources* global) const {
     ref=lower(ref);
     auto bytes=read(ref,2025,global);

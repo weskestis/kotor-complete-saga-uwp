@@ -154,7 +154,15 @@ struct Replay {
         forward(32);wait(390);
         interact("end_door05",260);interact("end_door10_cut2",550);
         approach(find("end_door06",1));wait(520);
+        // A reinforcement can still be in combat on the far side of the room.
+        // The last death script unlocks this door before the Jedi scene.
+        auto gate=find("end_door16");
+        approach(gate);
+        for(int i=0;i<60&&g.get(gate)->locked;++i)wait(10);
+        check(!g.get(gate)->locked,"bridge corridor still locked");
         interact("end_door16",650);interact("end_door08",540);
+        // Trask speaks after the final bridge soldier falls.
+        for(int i=0;i<80&&(g.busy()||g.get(g.player)->xp<1000);++i)wait(10);
         press(&Buttons::up);press(&Buttons::x);
         check(pad.panel==Panel::Training,"level up unavailable on bridge");
         press(&Buttons::up);press(&Buttons::up);accept();
@@ -311,8 +319,86 @@ static void test_pod_target(const std::filesystem::path& root){
           "Pod failed to release its captive after a controller throw");
     g.observer={};
 }
+static void test_fade_update(k1::Control&,k1::Campaign&);
+static void test_door_bark(const std::filesystem::path& root){
+    using namespace k1;
+    auto s=load_session(root);
+    Chargen c(*s.database,s.rules);
+    s.hero=c.hero;s.choice=c.choice;
+    s.game=std::make_unique<Campaign>(s.database,load_module(root,"sta_m45ac",s.database.get()),
+                                      c.hero,s.rules.choices.at(c.choice),"Tester",c.appearance());
+    auto& g=*s.game;
+    g.code="sta_m45ac";
+    auto& pc=*g.get(g.player);
+    c.apply(pc);
+    g.growth.grant_xp(g,190000);
+    while(pc.level()<8&&g.growth.level_up(g,pc)){}
+    g.growth.grant_jedi(g,pc,3);
+    while(pc.level()<18&&g.growth.level_up(g,pc)){}
+    auto weapon=g.add_item(g.player,"g_w_lghtsbr01");
+    g.equip(g.player,weapon,16);
+    g.begin();
+    auto id=g.find("k45_door_malak");
+    auto door=g.get(id);
+    // This door is locked by the encounter script when the generators start.
+    if(door)door->locked=true;
+    if(!door||!g.bashable(id))throw std::runtime_error("Command center lock");
+    for(auto& [other,e]:g.entities)
+        if(other!=g.player&&(e.kind==ObjectKind::Trigger||e.kind==ObjectKind::Creature))
+            e.active=false;
+    pc.pose=door->pose;
+    pc.pose.x-=1.7f;
+    pc.pose.dir_x=1;pc.pose.dir_y=0;
+    s.refresh(true);
+    Control pad(s);
+    pad.yaw=1.57079633f;
+    pad.step({},.05f);
+    if(pad.target!=id)throw std::runtime_error("Door target");
+    Buttons x;x.x=true;
+    pad.step(x,.05f);
+    for(int i=0;i<10&&!g.talk.cursor.active;++i)pad.step({},.05f);
+    if(!door->locked||!g.talk.cursor.active)throw std::runtime_error("No lock message");
+    for(int i=0;i<100;++i)pad.step({},.05f);
+    Buttons a;a.a=true;
+    for(int i=0;i<80&&g.talk.cursor.active;++i)pad.step(a,.05f);
+    for(int i=0;i<5;++i)pad.step({},.05f);
+    pad.step(x,.05f);
+    if(pc.target!=id)throw std::runtime_error("Second X failed to bash");
+    for(int i=0;i<1200&&door->locked;++i)pad.step({},.05f);
+    if(door->locked||!door->open||pc.target||!g.faults.empty())throw std::runtime_error("Bash failed");
+    test_fade_update(pad,g);
+}
+static void test_fade_update(k1::Control& pad,k1::Campaign& g){
+    // The second rescue dialogue can play early when skipping voice lines.
+    // The previous dialogue scheduled a blackout five seconds in the future.
+    auto cue=[&](const char* name,float delay){
+        using V=k1::ncs::Value;
+        k1::ncs::Call c;
+        c.name=name;c.self=g.leader;
+        c.id=static_cast<std::uint16_t>(g.actions.find(name));
+        c.result=g.actions.at(c.id).result;
+        c.args={V::real(delay),V::real(1),V::real(0),V::real(0),V::real(0)};
+        c.supplied=c.args.size();
+        g.dispatch(c);
+    };
+    auto frames=[&](int n){while(n-->0)pad.step({},.05f);};
+    cue("SetGlobalFadeOut",5);
+    frames(21);
+    cue("SetGlobalFadeIn",1);
+    frames(30);
+    if(pad.fade<.4f||pad.fade>.6f)throw std::runtime_error("Fade interpolation");
+    frames(160);
+    if(pad.fade!=0)throw std::runtime_error("Stale fade after early dialogue");
+    cue("SetGlobalFadeOut",0);
+    cue("SetGlobalFadeIn",2);
+    frames(30);
+    if(pad.fade!=1)throw std::runtime_error("Fade lost before scheduled return");
+    frames(32);
+    if(pad.fade!=0)throw std::runtime_error("Fade did not return");
+}
 void test_endings_pc(const std::filesystem::path& root){
     test_group_entry(root);
+    test_door_bark(root);
     test_pod_target(root);
     using namespace k1;
     for(int choice:{1,2}){

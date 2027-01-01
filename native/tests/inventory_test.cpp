@@ -88,6 +88,65 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ {
+  // A Taris duelist can drop to 1 HP at blaster range. His damage
+  // script clears his actions just before calling SurrenderToEnemies.
+  Campaign g(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto& pc=g.entities.at(g.player);
+  ObjectSpawn spawn;
+  spawn.kind=ObjectKind::Creature;
+  spawn.faction=1;
+  spawn.pose=pc.pose;
+  spawn.pose.x+=19.f;
+  auto& duelist=g.entities.at(g.add(spawn));
+  spawn.pose.y+=30.f;
+  auto& other=g.entities.at(g.add(spawn));
+  other.target=pc.id;
+  g.attack(pc.id,duelist.id);
+  ncs::Call c;
+  c.self=duelist.id;
+  c.name="ClearAllActions";g.dispatch(c);
+  require(!duelist.target && duelist.last_enemy==pc.id && pc.target==duelist.id);
+  c.name="SurrenderToEnemies";g.dispatch(c);
+  require(!pc.target && g.reputation(&duelist,&pc)==50 && g.reputation(&pc,&duelist)==50);
+  require(other.target==pc.id && g.reputation(&pc,&other)==0 && pc.reputation.empty());
+ }
+ if(std::filesystem::exists(root/"modules"/"manm26ae.rim")) {
+  using V=ncs::Value;
+  Campaign g(db,load_module(root,"manm26ae",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  g.code="manm26ae";
+  auto invoke=[&](const char* command,std::vector<V> args){
+   ncs::Call c;
+   c.name=command;
+   c.self=g.player;
+   c.id=static_cast<std::uint16_t>(g.actions.find(command));
+   c.result=g.actions.at(c.id).result;
+   c.args=std::move(args);
+   c.supplied=c.args.size();
+   return g.dispatch(c);
+  };
+  auto location=invoke("Location",{V::vector(3,4,5),V::real(90.f)});
+  auto create=[&](ObjectKind kind,const std::string& name){
+   return invoke("CreateObject",{V::integer(static_cast<int>(kind)),V::string(name),location,V::integer(0)}).object;
+  };
+  auto waypoint=create(ObjectKind::Waypoint,"Runtime_Waypoint_Tag");
+  require(waypoint && g.get(waypoint)->tag=="Runtime_Waypoint_Tag" && g.get(waypoint)->pose.z==5 &&
+          invoke("GetWaypointByTag",{V::string("runtime_waypoint_tag")}).object==waypoint);
+  auto item=create(ObjectKind::Item,"G_W_BLSTRPSTL001");
+  require(item && !g.get(item)->owner && g.get(item)->item.resref=="g_w_blstrpstl001");
+  auto witness=create(ObjectKind::Creature,"man26_ignus");
+  require(witness && g.get(witness)->pose.x==3 && g.get(witness)->spawned);
+  auto size=g.entities.size();
+  require(!create(ObjectKind::Creature,"no_such_utc") && g.entities.size()==size);
+  // The unmodified PC archives omit two cutscene UTCs referenced by the
+  // recording in Sunry's trial. A failed request must not abort its script.
+  if(g.module.has("k_pman_cutscene2",2010,db.get())){
+   g.run("k_pman_cutscene2",g.find("man26_bigcomp"));
+   require(g.faults.empty());
+   if(!g.module.has("man26_cutelassa",2027,db.get()))
+    require(g.missing.count("Object template man26_cutelassa"));
+  }
+ }
  if(std::filesystem::exists(root/"modules"/"korr_m37aa.rim")) {
   Campaign g(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
   auto tomb=load_module(root,"korr_m37aa",db.get());
@@ -391,10 +450,28 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(!g.get(carth)&&g.transition.module=="ebo_m41aa"&&g.faults.empty());
  }
  {
+  // On a fresh arrival the patrolling guards should engage the player.
+  // Scripted walking commands do not count as user combat orders.
+  Campaign patrol(db,load_module(root,"unk_m44ab",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));
+  patrol.code="unk_m44ab";
+  bool attacked=false;
+  patrol.attack_event=[&](k1::Id from,k1::Id to,int,bool,bool){
+      auto e=patrol.get(from);
+      if(e&&e->tag=="unk44GuardDroid"&&to==patrol.player)attacked=true;
+  };
+  patrol.begin();
+  for(int i=0;i<120&&!attacked;++i)patrol.tick(.05f);
+  require(attacked&&patrol.faults.empty());
+ }
+ {
   // A pressure plate opens the catacomb door without clearing its lock.
   // Manual interaction before solving must leave that same door closed.
   Campaign g(db,load_module(root,"unk_m44ab",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));
   g.code="unk_m44ab";
+  // Test the puzzle in a cleared chamber. Guard AI otherwise pulls
+  // the character off a tile between the scripted input samples.
+  for(auto& [id,e]:g.entities)if(id!=g.player&&e.kind==ObjectKind::Creature&&
+     e.tag=="unk44GuardDroid")e.active=false;
   g.begin();
   auto door=g.get(g.find("unk44_massdoor"));
   require(door&&door->locked&&!door->open);
@@ -413,7 +490,7 @@ void test_inventory_pc(const std::filesystem::path& root){
       g.move_to(x/n,y/n,z/n,0);
       for(int step=0;step<10;++step)g.tick(.05f);
   }
-  require(g.story.flags["unk_tiles"]&&door->open&&!g.talk.cursor.active);
+  require(!g.get(g.player)->dying&&g.story.flags["unk_tiles"]&&door->open&&!g.talk.cursor.active);
   g.interact(door->id);
   require(door->open);
  }

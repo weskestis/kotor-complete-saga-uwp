@@ -39,6 +39,36 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     };
     require(scene.textures.count("w_lsabreblue01") && scene.textures.count("w_lsabrered01") &&
             scene.textures.count("fx_laser_01"),"Weapon and projectile textures");
+    {
+        Campaign trial(db,{},hero,origin,"Tester",0);
+        auto& user=trial.entities.at(trial.leader);
+        user.skills[6]=user.skills[1]=8;
+        auto rig=scene.rigs.front().motion.get();
+        trial.animation_duration=[&](Id,int id,float speed,float requested){
+            return script_duration(rig,id,speed,requested);
+        };
+        const auto action=[&](ObjectKind kind,const char* clip){
+            ObjectSpawn lock;
+            lock.kind=kind;lock.pose=user.pose;
+            lock.locked=kind!=ObjectKind::Trigger;
+            lock.trap=lock.trap_disarmable=!lock.locked;
+            auto id=trial.add(lock);
+            auto& item=trial.entities.at(id);
+            item.trap_known=lock.trap;
+            user.anim_time=0;
+            require(lock.trap?trial.interact(id):trial.unlock(id),"Execute skill interaction");
+            Instance pose;
+            require(!item.locked&&!item.trap&&user.anim_time==rig->duration(clip)&&
+                    script_animation(rig,user.animation,user.animation_rate,.1f,pose)&&
+                    pose.clip==clip&&!pose.loop,"Skill takes effect immediately with original hand animation");
+            item.locked=true;user.animation=104;user.anim_time=.7f;
+            require(trial.unlock(id)&&user.animation==104&&user.anim_time==.7f,
+                    "A security check cannot interrupt a running script animation");
+        };
+        action(ObjectKind::Door,"unlockdr");
+        action(ObjectKind::Placeable,"unlockcntr");
+        action(ObjectKind::Trigger,"disablemine");
+    }
     const auto reset=scene.instances;
     auto frame=[&](double time) {
         game.now=time;
@@ -211,6 +241,9 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     Position hilt;
     require(castingRig.anchor("rightweapon",flight,hilt) && std::abs(hilt.y-5.f)<.01f,
             "Thrown hilt detaches from the right hand and reaches the target");
+    for(const auto& section:scene.sections)if(!section.object && section.base=="w_lsabreblue01")
+        require(flight.modifiers.empty() || flight.modifiers.at(section.joint.node).opacity!=0,
+                "The travelling saber remains visible throughout its flight");
     frame(22.7);
     require(p.clip=="catchsab" && p.thrown.progress<0 && heard("v_useforce")==1,
             "Saber throw ends with a catch");

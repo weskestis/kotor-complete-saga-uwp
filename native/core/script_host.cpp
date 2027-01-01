@@ -170,10 +170,17 @@ void Campaign::signal_speech(Id speaker,const std::string& words,int volume){
 void Campaign::surrender(Id id,bool retain_buffs) {
     auto who=get(id);
     if(!who||id==player||who->kind!=ObjectKind::Creature)return;
+    // Scripted duels can end at blaster range. ClearAllActions may have
+    // reset our target just before surrender, but last_enemy survives.
+    const Id current=who->target,previous=who->last_enemy;
     for(auto& [actor,e]:entities) {
-        if(e.removed||!e.active||e.kind!=ObjectKind::Creature||gap(who->pose,e.pose)>10)continue;
+        if(e.removed||!e.active||e.kind!=ObjectKind::Creature)continue;
+        const bool nearby=gap(who->pose,e.pose)<=10;
+        if(!nearby&&e.target!=id&&actor!=current&&actor!=previous)continue;
         if(relation(reputation(&e,who))==1||relation(reputation(who,&e))==1)
             who->reputation[e.faction]=50;
+        // Only the normal ten-metre radius interrupts unrelated orders.
+        if(!nearby&&e.target!=id)continue;
         e.target=0;
         queues[actor].clear();
     }
@@ -333,7 +340,11 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="SetGlobalFadeIn"||n=="SetGlobalFadeOut"){
         Fade f{now+arg(0).f,arg(1).f,arg(2).f,arg(3).f,arg(4).f,n=="SetGlobalFadeOut"};
-        if(fades.size()<64)fades.insert(std::upper_bound(fades.begin(),fades.end(),f.at,[](double at,const Fade& b){return at<b.at;}),f);
+        // A skipped line can advance the scene ahead of a scheduled blackout.
+        // Replace the timeline from the newly requested start, leaving any
+        // preceding fade visible until the update takes effect.
+        while(!fades.empty()&&fades.back().at>=f.at)fades.pop_back();
+        if(fades.size()<64)fades.push_back(f);
         return done;
     }
     if(n=="GetIsConversationActive")return answer(talk.cursor.active);
@@ -394,7 +405,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return V::obj(0);
     }
     if(n=="ClearAllActions"){queues[c.self].clear();self->target=0;return done;}
-    if(n=="GetUserActionsPending")return answer(!queues[c.self].empty());
+    // NWScript 514 asks specifically about player orders. An NPC's
+    // pathfinding or scripted actions cannot represent controller input.
+    if(n=="GetUserActionsPending")return answer(party_member(c.self)&&interface_command&&interface_command(c));
     if(n=="GetCommandable")return answer(who(0)&&who(0)->commandable);
     if(n=="SetCommandable"){if(auto e=who(1))e->commandable=num(0)!=0;return done;}
     if(n=="GetFirstPC")return V::obj(main_pc());
@@ -945,9 +958,12 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return V::obj(nth>0&&nth<=static_cast<int>(matches.size())?matches[nth-1].second:0);
     }
     if(n=="CreateObject"){
-        auto e=module.spawn(static_cast<ObjectKind>(num(0)),str(1),db.get());
-        e.pose=locations[obj(2)];
-        auto id=add(std::move(e));auto& created=entities.at(id);
+        auto where=locations.find(obj(2));
+        if(!obj(2)||where==locations.end())return V::obj(0);
+        auto e=module.script_spawn(static_cast<ObjectKind>(num(0)),str(1),db.get());
+        if(!e){++missing["Object template "+str(1)];return V::obj(0);}
+        e->pose=where->second;
+        auto id=add(std::move(*e));auto& created=entities.at(id);
         created.spawned=true;run(created.on_spawn,id);return V::obj(id);
     }
     if(n=="DestroyObject"){

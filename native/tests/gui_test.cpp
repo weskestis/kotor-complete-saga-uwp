@@ -67,6 +67,38 @@ void test_gui_pc(const std::filesystem::path& root) {
     if(!std::filesystem::exists(root/"modules"/"tar_m02ab.rim"))return;
     auto start=rules.choices[2];
     auto hero=new_character(rules,start.profession,rules.classes[start.profession].recommended);
+    if(gui.has("lbl_miport")&&db->has("maininterface",2047)){
+        Campaign team(db,{},hero,start,"Test",93);
+        auto& leader=team.entities.at(team.leader);
+        check(icons.portrait(gui,leader)=="po_pfha1");
+        leader.alignment=5;
+        check(icons.portrait(gui,leader)=="po_pfha1d");
+        leader.hp=5;leader.max_hp=10;leader.max_force=40;leader.force=10;
+        leader.xp=team.growth.next_xp(leader);
+        auto pilot=team.add({}),droid=team.add({});
+        team.entities.at(pilot).portrait=14;
+        team.entities.at(pilot).hp=6;
+        team.entities.at(droid).portrait=13;
+        team.entities.at(droid).alignment=0;
+        team.entities.at(droid).dying=true;
+        team.story.party={team.player,pilot,droid};
+        auto images=icons.party(gui,team);
+        auto find=[&](const std::string& key)->HudImage{
+            for(auto& image:images)if(image.texture==key)return image;
+            throw std::runtime_error("Missing party HUD texture "+key);
+        };
+        check(icons.target_frame()=="lbl_miindic01f" && find("po_pfha1d").rect.width==58 &&
+              find("po_pcarth").rect.width==32 && find("po_pt3m3").opacity<1 &&
+              find("lbl_health").fill==.5f && find("lbl_force").fill==.25f &&
+              find("lbl_levelup").rect.width<30 && find("lbl_midebil").rect.width==32);
+        for(const auto& image:images){
+            const auto& r=image.rect;
+            check(gui.has(image.texture)&&r.left>=0&&r.top>=0&&r.left+r.width<=122&&r.top+r.height<=136);
+        }
+        team.leader=pilot;
+        images=icons.party(gui,team);
+        check(find("po_pcarth").rect.width==58&&find("po_pfha1d").rect.width==32);
+    }
     Campaign g(db,load_module(root,"tar_m02ab",db.get()),hero,start,"Test",93);
     g.code="tar_m02ab";
     g.story.numbers["k_current_planet"]=10;

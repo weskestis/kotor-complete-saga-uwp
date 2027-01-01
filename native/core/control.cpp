@@ -152,6 +152,11 @@ void Control::shop_input(const Buttons& p){
 }
 bool Control::handle(const ncs::Call& c){
     auto& g=*s.game;
+    if(c.name=="GetUserActionsPending"){
+        auto q=orders.find(c.self);
+        auto actor=g.get(c.self);
+        return actor&&!actor->dying&&actor->active&&q!=orders.end()&&!q->second.empty();
+    }
     if(c.name=="SetLockOrientationInDialog"||c.name=="SetLockHeadFollowInDialog"){
         auto& lock=c.name=="SetLockOrientationInDialog"?orientation_lock:head_lock;
         auto id=c.args.at(0).object;
@@ -547,11 +552,12 @@ void Control::world(const Buttons& p,float dt) {
         if(failed_lock==target&&g.bash(target)){
             failed_lock=0;orders.erase(g.leader);message("Bashing lock     B    Stop");return;
         }
-        // Leave control with the script if a failed attempt started an
-        // interaction. A second, deliberate press can bash an ordinary lock.
-        if(!g.unlock(target)&&g.notification=="Locked"&&!g.busy()&&g.bashable(target)){
+        // Some destructible doors first play a scripted lock message.
+        // Recheck the lock after that script and require a second press.
+        if(!g.unlock(target)&&g.bashable(target)){
             failed_lock=target;
-            g.notification="Security failed     X    Bash lock";
+            if(!g.busy()&&g.notification=="Locked")g.notification="Security failed     X    Bash lock";
+            else timeout=3;
         }
     }else g.interact(target);
     if(g.loot)open(Panel::Container);
@@ -678,7 +684,7 @@ void Control::process_orders(float dt){
 }
 void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
-    if(timeout>0)timeout=std::max(0.f,timeout-dt);
+    if(timeout>0&&!(failed_lock&&g.talk.cursor.active))timeout=std::max(0.f,timeout-dt);
     if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
     if(panel==Panel::Map){
         if(p.b||p.map||p.menu){transit.cancel(g);open(Panel::Play);}

@@ -171,7 +171,12 @@ void Session::pose(float dt) {
                 next.clip=changing;
         }
         next.clipTime=instance.clip==next.clip?std::max(0.f,instance.clipTime)+dt:0;
-        if(!e->dying&&e->animation>=0&&(e->animation_loop||e->anim_time>0))
+        // Tool use is interruptible by movement, combat or dialogue. A
+        // scripted PlayAnimation still owns the entire pose as requested.
+        const bool tool=interaction_motion::tool(e->animation);
+        if(tool&&(next.clip!="pause1"||e->target||game->busy()||game->restricted))
+            e->anim_time=0; // Do not resume a mine gesture after walking away.
+        if(!e->dying&&(e->animation>=0||tool)&&(e->animation_loop||e->anim_time>0))
             script_animation(geometry.rigs.at(j).motion.get(),e->animation,e->animation_rate,
                              static_cast<float>(game->now-e->animation_start),next);
         instance=std::move(next);

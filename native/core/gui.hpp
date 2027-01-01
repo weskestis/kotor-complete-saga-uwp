@@ -38,13 +38,27 @@ public:
     const GuiControl* find(int id) const;
     GuiRect fit(const GuiControl&,float width,float height) const;
 };
+struct HudImage {
+    GuiRect rect;
+    std::string texture;
+    float fill=1,opacity=1;
+};
 class GuiIcons {
 public:
     explicit GuiIcons(const Resources& db);
     std::string item(TextureSource& gui,const Entity&) const;
     std::string portrait(TextureSource& gui,const Entity&) const;
+    // Coordinates relative to the upper-left of the original party stack.
+    // A partially filled vertical meter reveals the bottom of its texture.
+    std::vector<HudImage> party(TextureSource& gui,const Campaign& game) const;
+    const std::string& target_frame() const {return target_;}
     std::string describe(const Campaign&,const Entity& owner,const Entity& item) const;
 private:
+    struct Slot {
+        HudImage back,face,hp,life,fp,force,level,down,disabled,bonus,penalty;
+    };
+    std::array<Slot,3> slots_;
+    std::string target_;
     TwoDA items_,portraits_;
     std::vector<std::string> property_names_;
     std::map<int,std::vector<std::string>> types_,costs_;

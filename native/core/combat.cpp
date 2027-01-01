@@ -91,7 +91,7 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
 }
 void Campaign::attack(Id source,Id target) {
     auto a=get(source),b=get(target);
-    if(!a||!b||a==b||a->dying||b->dying||!a->active||!b->active)return;
+    if(!a||a->kind!=ObjectKind::Creature||!b||a==b||a->dying||b->dying||!a->active||!b->active)return;
     if(a->target==target)return;
     a->target=target;a->last_enemy=target;b->last_enemy=source;
     if(!b->target&&b->kind==ObjectKind::Creature)b->target=source;

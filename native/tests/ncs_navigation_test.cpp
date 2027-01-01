@@ -244,6 +244,25 @@ void test_navigation_pc(const std::filesystem::path& root){
         check(game.get(gate)->locked==(command.name!="ActionUnlockObject"),"Scripted gate lock");
     }
     check(game.faults.empty()&&game.missing.empty(),"Navigation host errors");
+    // A Manaan dialogue action issues ActionAttack on its hidden speaker.
+    // Keeping that placeable in combat would block saves after the fight.
+    {
+        auto station=load_module(root,"manm28aa",db.get());
+        auto speaker=station.find("man_bandon_talker");
+        check(speaker&&speaker->kind==ObjectKind::Placeable,"Station dialogue speaker");
+        Module room;room.area=station.area;room.entry=speaker->pose;
+        Campaign battle(db,std::move(room),hero,origin,"Test",130);
+        battle.begin();
+        ncs::Call action;
+        action.self=battle.add(*speaker);
+        action.name="ActionAttack";
+        action.id=static_cast<std::uint16_t>(battle.actions.find(action.name));
+        action.args={V::obj(battle.player),V::integer(0)};
+        battle.dispatch(action);
+        battle.tick(.05f);
+        check(!battle.get(action.self)->target&&!battle.get(battle.player)->target,
+              "Non-creature speaker became a combatant");
+    }
     // A long walkway spans several AI replanning intervals with no
     // intermediate path nodes. Do not turn back to the nearest node.
     data=load_module(root,"tar_m02ac",db.get());

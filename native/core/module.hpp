@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -139,6 +140,8 @@ struct Module {
     std::vector<std::uint8_t> read(std::string ref, std::uint16_t type,
                                    const Resources* global = nullptr) const;
     ObjectSpawn spawn(ObjectKind kind, std::string ref, const Resources* global = nullptr) const;
+    std::optional<ObjectSpawn> script_spawn(ObjectKind kind, const std::string& ref,
+                                            const Resources* global = nullptr) const;
     ItemTemplate item(std::string ref, const Resources* global = nullptr) const;
     const ObjectSpawn* find(std::string tag, std::size_t nth = 0) const;
 };

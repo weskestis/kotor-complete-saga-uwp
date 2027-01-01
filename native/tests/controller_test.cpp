@@ -128,7 +128,18 @@ void test_controller_pc(const std::filesystem::path& root){
     need(pad.plan().size()==3,"Round cooldown");
     pc->cooldown=0;pad.process_orders(.05f);
     need(pc->target==dummy&&pad.plan().size()==2,"Queued attack");
+    ncs::Call user;user.self=pc->id;user.name="GetUserActionsPending";
+    user.id=static_cast<std::uint16_t>(g.actions.find(user.name));
+    user.result=ncs::Kind::Int;
+    need(g.dispatch(user).i,"Controller queue was invisible to combat scripts");
     press(&Buttons::b);need(pad.plan().empty(),"Cancel orders");
+    need(!g.dispatch(user).i,"Canceled orders still pending");
+    ncs::Call run;run.name="ActionMoveToObject";run.self=dummy;
+    run.id=static_cast<std::uint16_t>(g.actions.find(run.name));
+    run.args={ncs::Value::obj(pc->id),ncs::Value::integer(1),ncs::Value::real(1.f)};
+    g.dispatch(run);
+    user.self=dummy;
+    need(!g.dispatch(user).i,"NPC pursuit mistaken for player orders");
     ObjectSpawn device;device.kind=ObjectKind::Placeable;device.usable=false;
     device.max_hp=device.hp=100;device.on_death="test";device.pose=pc->pose;device.pose.y+=1;
     auto fixture=g.add(device);

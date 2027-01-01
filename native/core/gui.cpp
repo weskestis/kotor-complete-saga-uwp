@@ -107,6 +107,30 @@ GuiRect GuiLayout::fit(const GuiControl& c,float width,float height) const {
 }
 
 GuiIcons::GuiIcons(const Resources& db):items_(db.table("baseitems")),portraits_(db.table("portraits")) {
+    if(db.has("maininterface",2047)){
+        const GuiLayout hud(db,"maininterface");
+        if(auto frame=hud.find("LBL_INDICATE"))target_=frame->border.fill;
+        auto first=hud.find("PB_VIT1"),last=hud.find("PB_VIT3");
+        if(first&&last)for(std::size_t i=0;i<slots_.size();++i){
+            auto part=[&](const char* tag,bool progress=false){
+                HudImage image;
+                if(auto source=hud.find(tag+std::to_string(i+1))){
+                    image.rect=source->rect;
+                    image.rect.left-=first->rect.left;
+                    image.rect.top-=last->rect.top;
+                    image.texture=(progress?source->progress:source->border).fill;
+                }
+                return image;
+            };
+            slots_[i]={part("LBL_BACK"),part("LBL_CHAR"),part("PB_VIT"),part("PB_VIT",true),
+                       part("PB_FORCE"),part("PB_FORCE",true),part("LBL_LEVELUP"),
+                       part("LBL_DEBILATATED"),part("LBL_DISABLE"),part("LBL_CMBTEFCTINC"),
+                       part("LBL_CMBTEFCTRED")};
+            // Keep the face identifiable even while level-up is available.
+            auto& badge=slots_[i].level.rect;
+            badge.width*=.42f;badge.height*=.42f;
+        }
+    }
     if(!db.has("itempropdef",2017) || !db.has("iprp_costtable",2017))return;
     // CostValue and Subtype are table indices, not the numeric bonuses.
     // Cache the localized names once rather than re-reading a 2DA per frame.
@@ -144,15 +168,63 @@ std::string GuiIcons::item(TextureSource& gui,const Entity& e) const {
     return !standard.empty() && gui.has(standard)?standard:std::string{};
 }
 std::string GuiIcons::portrait(TextureSource& gui,const Entity& e) const {
-    if(e.kind!=ObjectKind::Creature || e.portrait<0 || static_cast<std::size_t>(e.portrait)>=portraits_.rows())
-        return {};
+    if(e.kind!=ObjectKind::Creature)return {};
+    auto row=static_cast<std::size_t>(e.portrait);
+    // A character imported without a portrait ID can still carry a valid
+    // player head in the small, medium or large appearance column.
+    if(row>=portraits_.rows()||portraits_.get(row,"baseresref").empty()){
+        if(e.appearance<=0)return {};
+        for(row=0;row<portraits_.rows();++row){
+            if(portraits_.integer(row,"forpc",0)!=1)continue;
+            if(e.appearance==portraits_.integer(row,"appearance_s")||
+               e.appearance==portraits_.integer(row,"appearance_l")||
+               e.appearance==portraits_.integer(row,"appearancenumber"))break;
+        }
+        if(row==portraits_.rows())return {};
+    }
     auto variation=e.alignment<10?"baseresrefvvve":e.alignment<20?"baseresrefvve":
                    e.alignment<30?"baseresrefve":e.alignment<40?"baseresrefe":"baseresref";
     for(auto key:{variation,"baseresref"}) {
-        auto ref=lower(portraits_.get(e.portrait,key));
+        auto ref=lower(portraits_.get(row,key));
         if(!ref.empty() && gui.has(ref))return ref;
     }
     return {};
+}
+
+std::vector<HudImage> GuiIcons::party(TextureSource& gui,const Campaign& game) const {
+    std::vector<HudImage> out;
+    if(slots_.front().back.texture.empty())return out;
+    out.reserve(10*slots_.size());
+    std::size_t index=0;
+    auto show=[&](Id id){
+        auto actor=game.get(id);
+        if(!actor||actor->removed||!actor->active||index>=slots_.size())return;
+        auto portraitRef=portrait(gui,*actor);
+        if(portraitRef.empty())return;
+        const auto& slot=slots_[index++];
+        auto draw=[&](const HudImage& image,float fill=1.f){
+            if(fill<=0||image.texture.empty())return;
+            out.push_back(image);out.back().fill=std::min(fill,1.f);
+        };
+        draw(slot.back);
+        auto face=slot.face;
+        face.texture=std::move(portraitRef);
+        face.opacity=actor->dying?.45f:1.f;
+        draw(face);
+        draw(slot.hp);draw(slot.life,float(actor->hp)/std::max(1,actor->max_hp));
+        draw(slot.fp);
+        if(actor->max_force>0)draw(slot.force,float(actor->force)/actor->max_force);
+        if(actor->dying||actor->hp<=0){draw(slot.down);return;}
+        const auto fx=game.magic.stats(id);
+        if(fx.disabled){draw(slot.disabled);return;}
+        if(fx.armor>0||fx.attack>0||fx.attacks>0||fx.damage>0||fx.speed>1)draw(slot.bonus);
+        if(fx.poisoned||fx.rooted||fx.armor<0||fx.attack<0||fx.damage<0||fx.speed<1)draw(slot.penalty);
+        int goal=game.growth.next_xp(*actor);
+        if(goal>=0&&actor->xp>=goal)draw(slot.level);
+    };
+    show(game.leader);
+    for(auto id:game.story.party)if(id!=game.leader)show(id);
+    return out;
 }
 
 std::string GuiIcons::describe(const Campaign& game,const Entity& owner,const Entity& e) const {

@@ -55,6 +55,12 @@ public:
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
     const Resources& db,const ModelSpec& spec);
 std::shared_ptr<const Motion> load_room_motion(const std::vector<std::uint8_t>& mdl);
+// Presentation-only poses use negative IDs below death (-2) and attack (-3).
+// They never enqueue or delay an action.
+namespace interaction_motion {
+constexpr int door=-4,container=-5,mine=-6;
+constexpr bool tool(int id){return id==door||id==container||id==mine;}
+}
 // NWScript animation constants are a separate namespace from DLG and
 // animations.2da rows. A negative duration indicates an indefinite loop.
 float script_duration(const Motion* motion,int id,float speed,float requested);

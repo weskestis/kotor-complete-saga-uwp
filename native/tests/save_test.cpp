@@ -165,6 +165,9 @@ void test_save_pc(const fs::path& root) {
             g.pending()==restored->pending() && g.rng==restored->rng,
             "Resumed script timeline diverged");
     require(g.can_save(),"Save unexpectedly disabled after simulation");
+    g.get(locker)->target=Campaign::player;
+    require(g.can_save(),"Noncombat placeable target blocked saving");
+    g.get(locker)->target=0;
     player.target=locker;
     require(!g.can_save(),"Combat must block saving");
     rejects([&]{g.save(slot);});

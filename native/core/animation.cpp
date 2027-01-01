@@ -132,7 +132,7 @@ struct Track {
 };
 struct Clip {
     float seconds=0,transitionTime=0;
-    bool materials=false;
+    bool materials=false,emptyHands=false;
     std::vector<Motion::Event> events;
     std::unordered_map<U,Track> tracks;
 };
@@ -457,11 +457,18 @@ struct Program final:Motion {
         state.absolute.resize(joints.size());
         state.modifiers.clear();
         if(!roomJoints.empty()) state.modifiers.resize(joints.size());
+        bool emptyHands=false;
+        const bool airborne=!pose.stunt && pose.thrown.progress>=0 && pose.thrown.progress<=1;
         for(const auto& part:parts) {
             const auto lib=pose.stunt && !part.weapon ? pose.stunt.get() : part.lib.get();
             const auto next=part.weapon ? select(lib,pose.weaponClip,true,pose.weaponTime,false) :
                                           select(lib,name,false,state.last,pose.loop);
-            const bool hidden=part.weapon && (part.headgear?pose.hideHeadgear:pose.hideHands);
+            if(!part.first && next.clip)emptyHands=next.clip->emptyHands;
+            // During a saber throw only the actual airborne weapon leaves
+            // its hand. Do not hide the hilt travelling toward the target.
+            const bool detached=airborne && part.first==rightWeapon;
+            const bool hidden=part.weapon && (part.headgear?pose.hideHeadgear:
+                                            pose.hideHands || (emptyHands && !detached));
             Layers layers;
             if(!part.weapon && !pose.stunt && !pose.layers.empty()) layers.selectFrom(lib,pose.layers);
             if(hidden || layers.materials || (next.clip && next.clip->materials)) state.modifiers.resize(joints.size());
@@ -518,7 +525,7 @@ struct Program final:Motion {
                 }
                 const Bone local=matrix(current);
                 state.absolute[i]=joint.parent==absent ? local : compose(state.absolute[joint.parent],local);
-                if(i==rightWeapon && !pose.stunt && pose.thrown.progress>=0 && pose.thrown.progress<=1) {
+                if(i==rightWeapon && airborne) {
                     // Carry the complete right-hand weapon hierarchy along
                     // the throw. Its original blade animation stays active.
                     const float t=pose.thrown.progress;
@@ -554,6 +561,14 @@ struct Program final:Motion {
 } // namespace motion
 
 struct AnimationCache {
+    explicit AnimationCache(const Resources& db){
+        if(!db.has("animations",2017))return;
+        const auto animations=db.table("animations");
+        for(std::size_t i=0;i<animations.rows();++i)
+            if(animations.integer(i,"hideequippeditems",0)>0)
+                emptyHands.insert(motion::lower(animations.get(i,"name")));
+    }
+    std::set<std::string> emptyHands;
     std::map<std::string,std::shared_ptr<const motion::Library>> libraries;
     std::map<std::array<std::string,5>,std::shared_ptr<const Motion>> programs;
     std::size_t sourceBytes=0;
@@ -568,6 +583,7 @@ std::shared_ptr<const Library> source(AnimationCache& cache,const Resources& db,
     need(cache.sourceBytes<=256*1024*1024,"Excessive motion data");
     auto lib=std::make_shared<Library>();
     clips(mdl,*lib,true);
+    for(auto& [key,clip]:lib->clips)clip.emptyHands=cache.emptyHands.count(key)!=0;
     const auto parent=mdl.name(136);
     // A few stock heads reference supermodels that were never shipped.
     // Their own motion and attachment to the body's headhook remain usable.
@@ -814,6 +830,9 @@ std::string_view script_name(int id) {
     if(id>=0 && id<=32) return looping[id];
     if(id>=100 && id<=120) return gesture[id-100];
     if(id>=200 && id<=213) return placeable[id-200];
+    if(id==interaction_motion::door)return "unlockdr";
+    if(id==interaction_motion::container)return "unlockcntr";
+    if(id==interaction_motion::mine)return "disablemine";
     return {};
 }
 bool script_loop(int id) {return (id>=0 && id<=32) || id==116 || (id>=204 && id<=213);}
@@ -849,7 +868,7 @@ std::string placeable_clip(int animationState,bool open) {
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
     const Resources& db,const ModelSpec& spec) {
     using namespace motion;
-    if(!cache) cache=std::make_shared<AnimationCache>();
+    if(!cache) cache=std::make_shared<AnimationCache>(db);
     const std::array<std::string,5> key={lower(spec.body),lower(spec.head),lower(spec.rightHand),
                                          lower(spec.leftHand),lower(spec.mask)};
     if(auto hit=cache->programs.find(key);hit!=cache->programs.end()) return hit->second;
