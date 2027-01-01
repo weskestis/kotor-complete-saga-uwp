@@ -148,7 +148,16 @@ struct Navigation::State {
 
     bool step(Entity& actor,const Pose& destination,float stride){
         auto start=point(actor.pose),goal=point(destination);
-        if(!walk.count()||!walk.snap(start)||std::abs(actor.pose.z-start.z)>2)return false;
+        if(!walk.count()||!walk.snap(start))return false;
+        if(std::abs(actor.pose.z-start.z)>2){
+            // Some arrival waypoints sit well below the walkable floor.
+            // Ground walkers placed there by script, preserving actors
+            // intentionally staged off the floor elsewhere.
+            if(actor.pose.z>start.z||std::none_of(game.module.objects.begin(),game.module.objects.end(),
+               [&](const ObjectSpawn& o){return o.kind==ObjectKind::Waypoint&&cost(point(o.pose),point(actor.pose))<.01f;}))
+                return false;
+            actor.pose.z=start.z;
+        }
         auto& route=routes[actor.id];
         if(game.now>=route.expires||cost(route.goal,goal)>1.75f){
             route.goal=goal;

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 namespace k1 {
@@ -31,7 +32,7 @@ struct RoomCamera {
 class Cinematic {
 public:
     void prepare(const Resources& db,const Dialog& dialog);
-    void begin(const DialogNode& node,const Module& area);
+    void begin(const DialogNode& node,const Module& area,bool reply=false);
     // Once the line finishes, frame the player while choices remain on
     // screen. This never selects a response or executes a reply script.
     bool response(const Dialog&,const Conversation&,const Module&,float elapsed,
@@ -49,7 +50,7 @@ public:
     std::uint32_t listener(std::uint32_t speaker,std::uint32_t explicitListener,
                            std::uint32_t leader,std::uint32_t owner);
     void perform(std::string participant,bool owner,bool speaking,bool listening,
-                 float elapsed,float speechTime,Instance& out,const Motion* rig) const;
+                 float elapsed,float speechTime,Instance& out,const Motion* rig);
 
 private:
     using Stunt=std::shared_ptr<const motion::Library>;
@@ -76,6 +77,9 @@ private:
     float cameraHeight_=0,targetHeight_=0,pullBack_=0;
     std::uint32_t previousSpeaker_=0,previousListener_=0;
     bool computer_=false,pairChanged_=false;
+    bool answering_=false,waitActors_=false;
+    bool hideHands_=false,hideHeadgear_=false;
+    std::set<std::string> participants_;
     float responseAt_=-1;
     bool hold_=false;
 };

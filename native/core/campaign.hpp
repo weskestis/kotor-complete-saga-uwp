@@ -80,6 +80,9 @@ struct DialogueState {
     std::string caption, voice, by;
     std::vector<std::string> responses;
     std::uint64_t revision=0;
+    const DialogNode& line() const {
+        return cursor.answering()?data.replies.at(cursor.answer):data.entries.at(cursor.entry);
+    }
 };
 struct ScriptDiagnostic {
     std::string script, error;
@@ -184,6 +187,7 @@ public:
     void attack(Id source,Id target);
     void add_quest(const std::string& category,int value,bool force=false);
     void start_talk(Id owner,std::string ref);
+    bool stage_replies=false;
     void reply(std::size_t choice);
     int run(const std::string& script,Id self, EventInfo event={});
     std::size_t pending() const;

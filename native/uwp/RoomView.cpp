@@ -451,6 +451,7 @@ struct RoomView::Impl {
                 index=offsets[actor]-1+rest.joint.node;
             }
             const auto mod=modifier(rest.joint,rest.object);
+            if(mod.opacity==0) {effect.life=0;continue;}
             const auto& node=rows[index];
             effect.origin=node.point(rest.origin);
             auto rotate=[&](Position p){return materials::sub(node.point(p),node.point({}));};

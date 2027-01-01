@@ -5,6 +5,8 @@
 #include "archive.hpp"
 #include "module.hpp"
 #include "resources.hpp"
+#include <algorithm>
+#include <cmath>
 
 namespace k1 {
 namespace {
@@ -46,6 +48,12 @@ DialogNode parse_node(const Gff& g, const Resources* db, U32 row, bool entry,
     n.fade_type=g.integer(row,"FadeType");
     n.fade_delay=g.number(row,"FadeDelay");
     n.fade_length=g.number(row,"FadeLength");
+    if(n.fade_type && g.has(row,"FadeColor")) {
+        const auto color=g.vector(row,"FadeColor",false);
+        for(unsigned k=0;k<3;++k)
+            n.fade_color=(n.fade_color<<8)|static_cast<std::uint32_t>(
+                std::lround(255.f*std::clamp(color[k],0.f,1.f)));
+    }
     n.fov=g.number(row,"CamFieldOfView");
     n.cam_height=g.number(row,"CamHeightOffset");
     n.target_height=g.number(row,"TarHeightOffset");
@@ -96,6 +104,16 @@ bool enter(Conversation& c, const Dialog& d, const std::vector<DialogLink>& link
 }
 } // namespace
 
+float dialog_fade(const DialogNode& line,float elapsed) {
+    // 1/2 are cuts to/from the authored color, 3/4 are timed
+    // reveals/obscures. The delay holds the initial opacity.
+    if(line.fade_type<1 || line.fade_type>4) return 0;
+    const float age=elapsed-line.fade_delay;
+    const float progress=age<0 ? 0.f : line.fade_type<=2 || line.fade_length<=0 ?
+        1.f : std::min(1.f,age/line.fade_length);
+    return line.fade_type==1 || line.fade_type==4 ? progress : 1.f-progress;
+}
+
 Dialog parse_dialog(const std::vector<std::uint8_t>& bytes,const Resources* db) {
     const Gff g(view(bytes),"DLG V3.2");
     Dialog d;
@@ -107,7 +125,7 @@ Dialog parse_dialog(const std::vector<std::uint8_t>& bytes,const Resources* db) 
     d.skippable=g.integer(0,"Skippable")!=0;
     d.animated_cut=g.integer(0,"AnimatedCut")!=0;
     d.unequip_items=g.integer(0,"UnequipItems")!=0;
-    d.unequip_hands=g.integer(0,"UnequipHItem")!=0;
+    d.unequip_head=g.integer(0,"UnequipHItem")!=0;
     d.type=g.integer(0,"ConversationType");
     d.computer_type=g.integer(0,"ComputerType");
     d.entry_delay=g.integer(0,"DelayEntry");
@@ -139,16 +157,30 @@ Dialog load_dialog(const Module& module,const Resources& db,const std::string& r
 bool Conversation::start(const Dialog& d,const DialogCallbacks& cb) {
     if (active) throw std::logic_error("Previous dialog is active");
     replies.clear();
+    answer=no_reply;
     return enter(*this,d,d.starts,cb);
 }
 
-bool Conversation::advance(const Dialog& d,std::size_t choice,const DialogCallbacks& cb) {
+bool Conversation::advance(const Dialog& d,std::size_t choice,const DialogCallbacks& cb,bool stage) {
     if (!active) return false;
     if (choice && choice>=replies.size()) throw std::out_of_range("Invalid dialog choice");
     if (!replies.empty()) {
-        const auto& reply=d.replies.at(replies.at(choice));
+        answer=replies.at(choice);
+        const auto& reply=d.replies.at(answer);
         replies.clear();
         play(reply,cb);
+        if(!active) return false;
+        if(stage) {
+            const bool pause=reply.delay!=0xffffffffu && reply.delay>0;
+            const bool gesture=std::any_of(reply.animations.begin(),reply.animations.end(),
+                [](const auto& cue){return archive::lower(cue.first)=="player";});
+            if(pause || reply.fade_type || !reply.sound.empty() || (reply.wait_flags&12) ||
+               gesture || (reply.text.empty() && !reply.animations.empty())) return true;
+        }
+    }
+    if(answering()) {
+        const auto& reply=d.replies.at(answer);
+        answer=no_reply;
         if (enter(*this,d,reply.links,cb)) return true;
     }
     active=false;
@@ -159,6 +191,7 @@ bool Conversation::advance(const Dialog& d,std::size_t choice,const DialogCallba
 void Conversation::abort(const Dialog& d,const DialogCallbacks& cb) {
     if (!active) return;
     active=false;
+    answer=no_reply;
     replies.clear();
     run_script(d.on_abort,cb);
 }

@@ -399,7 +399,7 @@ struct Layers {
 struct Part {
     std::shared_ptr<const Library> lib;
     Size first=0,end=0;
-    bool weapon=false;
+    bool weapon=false,headgear=false;
 };
 struct Program final:Motion {
     std::vector<Joint> joints;
@@ -461,9 +461,10 @@ struct Program final:Motion {
             const auto lib=pose.stunt && !part.weapon ? pose.stunt.get() : part.lib.get();
             const auto next=part.weapon ? select(lib,pose.weaponClip,true,pose.weaponTime,false) :
                                           select(lib,name,false,state.last,pose.loop);
+            const bool hidden=part.weapon && (part.headgear?pose.hideHeadgear:pose.hideHands);
             Layers layers;
             if(!part.weapon && !pose.stunt && !pose.layers.empty()) layers.selectFrom(lib,pose.layers);
-            if(layers.materials || (next.clip && next.clip->materials)) state.modifiers.resize(joints.size());
+            if(hidden || layers.materials || (next.clip && next.clip->materials)) state.modifiers.resize(joints.size());
             // The speech table is local to the live face, including when
             // another skeleton is driving a cutscene. The original talk
             // clips contain zero-based poses at 30 Hz. Frame zero is
@@ -504,6 +505,7 @@ struct Program final:Motion {
                     current.scale=old.scale+(current.scale-old.scale)*share;
                 }
                 layers.apply(current,joint,mod);
+                if(hidden) mod->opacity=0;
                 if(first.clip && joint.enabled) {
                     const auto it=first.clip->tracks.find(joint.number);
                     if(it!=first.clip->tracks.end() && it->second.parent==joint.parentNumber) {
@@ -696,7 +698,7 @@ Bone placed_camera(const std::array<float,4>& orientation,float pitch) {
     return compose(matrix(aroundZ),matrix(aroundX));
 }
 void part(AnimationCache& cache,Program& p,const Resources& db,const std::string& name,
-          std::vector<Bone>& bind,Size attachment,Hooks* hooks,bool weapon=false,bool left=false) {
+          std::vector<Bone>& bind,Size attachment,Hooks* hooks,bool weapon=false,bool left=false,bool headgear=false) {
     const auto mdlBytes=db.read(name,2002), mdxBytes=db.read(name,3008);
     Reader mdl{mdlBytes,12},mdx{mdxBytes,0};
     mdl.range(0,196);
@@ -752,7 +754,7 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
     });
     for(Size i=firstVertex;i<p.bindings.size();++i)
         for(auto node:p.bindings[i].nodes) need(node<p.joints.size(),"Missing palette joint");
-    p.parts.push_back({lib,first,p.joints.size(),weapon});
+    p.parts.push_back({lib,first,p.joints.size(),weapon,headgear});
 }
 } // namespace motion
 
@@ -862,7 +864,7 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
         part(*cache,*program,db,key[2],bind,hooks.right,nullptr,true);
     }
     if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true,true);
-    if(!key[4].empty() && face.mask!=absent) part(*cache,*program,db,key[4],bind,face.mask,nullptr,true);
+    if(!key[4].empty() && face.mask!=absent) part(*cache,*program,db,key[4],bind,face.mask,nullptr,true,false,true);
     bool hasMotion=false;
     for(const auto& p:program->parts) if(p.lib->parent || !p.lib->clips.empty()) hasMotion=true;
     if(!hasMotion) program.reset();

@@ -293,6 +293,11 @@ void test_combat_view_pc(const std::filesystem::path& root) {
             }
         }
         require(moving>12,"Swing produces a moving blade trail");
+        pose.hideHands=true;
+        auto hidden=energy.sample(mesh.instances,{1},{1},rows,{0,-4,1},1.49f);
+        stream.vertices.clear();stream.draws.clear();energy.trails(stream);
+        require(!hidden[0].strength && stream.vertices.empty(),"Put-away blade has no light or trail");
+        pose.hideHands=false;
         pose.weaponClip="off";
         auto dark=energy.sample(mesh.instances,{1},{1},rows,{0,-4,1},1.5f);
         stream.vertices.clear();stream.draws.clear();energy.trails(stream);
@@ -302,4 +307,22 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     Geometry staff;
     append_model(staff,*db,{"pmbam","","pmhc01","","w_dblsbr_005"},{});
     testBlade(staff,2);
+    {
+        Campaign exchange(db,{},hero,origin,"Tester",0);
+        auto& talk=exchange.talk;
+        talk.owner=talk.speaker=exchange.add({});
+        talk.data.entries.resize(2);talk.data.replies.resize(1);
+        talk.cursor={true,0,{0}};
+        auto& option=talk.data.replies[0];
+        option.animations={{"PLAYER",10126}};
+        option.text="Chosen line";
+        option.links.push_back({1,""});
+        exchange.stage_replies=true;
+        exchange.reply(0);
+        require(talk.cursor.answering() && &talk.line()==&option && talk.speaker==exchange.main_pc() &&
+                talk.caption==option.text && talk.responses.empty(),"Selected reply changes speaker and caption");
+        exchange.reply(0);
+        require(!talk.cursor.answering() && talk.cursor.entry==1 && talk.speaker==talk.owner,
+                "NPC resumes on completion of chosen line");
+    }
 }

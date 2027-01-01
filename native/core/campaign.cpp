@@ -287,8 +287,9 @@ void Campaign::present() {
         if(auto e=get(talk.owner))run(e->on_end_dialogue,e->id,{leader});
         return;
     }
-    const auto& entry=talk.data.entries.at(talk.cursor.entry);
-    const auto who=entry.speaker.empty()?talk.owner:dialog_actor(entry.speaker);
+    const auto& entry=talk.line();
+    const auto who=talk.cursor.answering() ? (entry.text.empty()?talk.speaker:main_pc()) :
+                   entry.speaker.empty()?talk.owner:dialog_actor(entry.speaker);
     talk.speaker=who;
     auto e=get(who);
     talk.by=e?expand(e->name):entry.speaker;
@@ -327,7 +328,7 @@ void Campaign::process_talk() {
 }
 void Campaign::reply(std::size_t choice) {
     if(!talk.cursor.active || talk.paused || choice>=std::max<std::size_t>(1,talk.cursor.replies.size()))return;
-    talk.cursor.advance(talk.data,choice,callbacks());
+    talk.cursor.advance(talk.data,choice,callbacks(),stage_replies);
     present();
     tick_tasks(0);process_talk();
 }

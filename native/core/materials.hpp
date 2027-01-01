@@ -422,7 +422,7 @@ public:
         for(auto& blade:blades) {
             const auto id=blade.actor;
             auto& n=blade.count;
-            if(id>=poses.size() || id>=visible.size() || !visible[id] || id>=offsets.size() ||
+            if(id>=poses.size() || poses[id].hideHands || id>=visible.size() || !visible[id] || id>=offsets.size() ||
                !offsets[id] || offsets[id]-1+blade.node>=rows.size()) {n=0;continue;}
             const auto& joint=rows[offsets[id]-1+blade.node];
             auto place=[&](Position p){return Particles::place(poses[id],joint.point(p));};

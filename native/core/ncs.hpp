@@ -55,6 +55,8 @@ public:
 
 struct Saved;
 using Continuation = std::shared_ptr<const Saved>;
+// Borrow the captured globals and locals while the continuation is alive.
+const std::vector<Value>& captured(const Continuation& saved);
 Bytes serialize(const Continuation& saved);
 Continuation deserialize(const Bytes& payload,const Actions& actions);
 struct Call {

@@ -296,6 +296,10 @@ struct Saved {
     std::vector<Value> stack;
 };
 
+const std::vector<Value>& captured(const Continuation& saved) {
+    static const std::vector<Value> empty;
+    return saved?saved->stack:empty;
+}
 
 namespace {
 bool same_string(Text a,Text b) {

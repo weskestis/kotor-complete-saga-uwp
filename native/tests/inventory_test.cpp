@@ -276,6 +276,33 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(g.magic.cost(g,jolee,46)==35 && g.magic.cost(g,jolee,43)==10);
   jolee.alignment=50;
   require(g.magic.cost(g,jolee,46)==20 && g.magic.cost(g,jolee,43)==20);
+  g.equip(jolee.id,saber,16);
+  jolee.force=100;
+  jolee.pose={2000,2000};
+  ObjectSpawn dummy;
+  dummy.kind=ObjectKind::Creature;
+  dummy.faction=1;
+  dummy.hp=dummy.max_hp=100;
+  dummy.natural_ac=100;
+  dummy.pose={2004,2000};
+  auto& first=g.entities.at(g.add(dummy));
+  require(!g.magic.cast(g,jolee.id,first.id,49) && jolee.force==100);
+  first.pose.x=2016;
+  require(!g.magic.cast(g,jolee.id,first.id,49) && jolee.force==100);
+  first.pose.x=2006;
+  require(g.magic.cast(g,jolee.id,first.id,49));
+  require(first.hp>=82 && first.hp<=97 && first.last_damager==jolee.id && first.last_damage_type==4096);
+  // The advanced version uses the ordered object list selected by the PC
+  // script. The other two targets can be farther than 5 m from the caster.
+  dummy.pose.x=2008;
+  auto& second=g.entities.at(g.add(dummy));
+  dummy.pose.x=2009;
+  auto& third=g.entities.at(g.add(dummy));
+  jolee.special_powers.push_back(4);
+  int before_throw=first.hp;
+  require(g.magic.cast(g,jolee.id,first.id,4));
+  require(before_throw-first.hp>=3 && before_throw-first.hp<=18);
+  for(auto target:{&second,&third})require(target->hp>=82 && target->hp<=97);
  }
  if(db->has("k_trp_generic",2010)) {
   Campaign field(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));

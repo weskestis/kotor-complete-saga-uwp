@@ -540,6 +540,7 @@ struct Lab {
         play=std::make_unique<k1::Control>(*state);
         page=Page::Game;row=0;notice=0;deferred_save=false;
         auto& game=*state->game;
+        game.stage_replies=true;
         game.difficulty=profile.value(k1::Profile::Challenge);
         game.interface_command=[this](const k1::ncs::Call& c){
             if(c.name=="DoSinglePlayerAutoSave"){deferred_save=true;return true;}
@@ -582,11 +583,11 @@ struct Lab {
             case 7:to_title();break;
         }
     }
-    void update_shot(Buttons& input){
+    void sync_shot(){
         auto& g=*state->game;
         auto& d=g.talk;
         if(!d.cursor.active){clip.clear();fixed_camera=-1;shot=0;return;}
-        auto& e=d.data.entries.at(d.cursor.entry);
+        auto& e=d.line();
         if(clip!=d.data.resref){
             clip=d.data.resref;
             movie.prepare(*state->database,d.data);
@@ -595,14 +596,20 @@ struct Lab {
             shot=d.revision;
             if(fixed_camera>=0){
                 auto placed=e;placed.camera_id=fixed_camera;placed.camera_angle=6;
-                movie.begin(placed,g.module);fixed_camera=-1;
-            }else movie.begin(e,g.module);
+                movie.begin(placed,g.module,d.cursor.answering());fixed_camera=-1;
+            }else movie.begin(e,g.module,d.cursor.answering());
         }
+    }
+    void update_shot(Buttons& input){
+        sync_shot();
+        auto& d=state->game->talk;
+        if(!d.cursor.active)return;
+        auto& e=d.line();
         bool automatic=d.responses.empty()||(d.responses.size()==1&&
             d.responses[0].find_first_not_of(" \t\r\n")==string::npos);
         if(!automatic||d.paused)return;
         double delay=e.delay!=0xffffffffu?double(e.delay):0;
-        if(e.wait_flags&1||d.data.animated_cut)delay=std::max(delay,double(movie.duration()));
+        if((e.wait_flags&5)||d.data.animated_cut||d.cursor.answering())delay=std::max(delay,double(movie.duration()));
         if(e.wait_flags&8)delay=std::max(delay,double(e.fade_delay+e.fade_length));
         if(playback.speech_length()>0)delay=std::max(delay,playback.speech_length()+.18);
         if(delay<=0)delay=d.caption.empty()?.16:std::clamp(d.caption.size()*.051,1.65,15.);
@@ -649,6 +656,7 @@ struct Lab {
         if(deferred_save&&play->panel==Panel::Play&&!state->mini.active()&&g.can_save()){
             deferred_save=false;save_progress(local/"Saves"/"Autosave.k1save",true);
         }
+        sync_shot();
         const auto& v=play->camera;
         camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
         camera.fov=state->geometry.environment.fov;
@@ -660,7 +668,7 @@ struct Lab {
             const bool directed=movie.camera(float(play->elapsed),camera);
             const auto speakerId=responding?g.main_pc():g.talk.speaker;
             auto speaker=g.get(speakerId);
-            auto& node=g.talk.data.entries.at(g.talk.cursor.entry);
+            auto& node=g.talk.line();
             auto listener=g.get(movie.listener(speakerId,responding?g.talk.speaker:
                                                node.listener.empty()?0:g.dialog_actor(node.listener),
                                                g.leader,g.talk.owner));
@@ -1013,7 +1021,8 @@ struct Lab {
                 g.label(1071,285,33,paper,ability.title,645);
                 if(ability.power)g.label(1071,333,24,mint,"Cost    "+to_string(ability.cost)+" FP");
                 auto actor=ability.offensive?game.get(play->target):pc;
-                g.label(949,408,26,gold,actor?"Target    "+actor->name:"Select an enemy first");
+                auto range=actor&&actor!=pc?"     "+to_string(int(std::round(std::hypot(actor->pose.x-pc->pose.x,actor->pose.y-pc->pose.y))))+" m":string();
+                g.label(949,408,26,gold,actor?"Target    "+actor->name+range:"Select a target first",804);
                 g.paragraph(949,470,25,paper,ability.text,811,185,true);
             }
             auto& pending_actions=play->plan();
@@ -1172,6 +1181,11 @@ struct Lab {
             auto v=play->color;
             g.fill(0,0,W,H,(byte(v.x)<<16)|(byte(v.y)<<8)|byte(v.z),play->fade);
         }
+        if(game.talk.cursor.active){
+            auto& line=game.talk.line();
+            auto opacity=k1::dialog_fade(line,float(play->elapsed));
+            if(opacity>0)g.fill(0,0,W,H,line.fade_color,opacity);
+        }
         if(play->paused())show_panel(g);
         else if(game.talk.cursor.active)dialogue(g,game.talk);
         else if(state->mini.active())mini_hud(g,state->mini.view());
@@ -1192,7 +1206,7 @@ struct Lab {
                 g.fill(660,82,600,108,bg,.9f);
                 g.fill(660,82,5,108,accent);
                 g.label(685,93,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,547);
-                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):"A    Interact        LB / RB    Target");
+                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":k1::Control::receives_power(*e)?"RS    Powers        LB / RB    Target":e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):"A    Interact        LB / RB    Target");
                 if(foe||object)g.meter(660,190,600,e->hp,e->max_hp,accent);
             }
             if(pc->stealth)g.label(128,764,26,mint,"STEALTH");

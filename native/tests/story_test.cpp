@@ -218,7 +218,102 @@ void test_story_pc(const std::filesystem::path& root,const std::filesystem::path
 // Isolated encounter fixture. The player, gear and prior campaign choice
 // are staged here. From room entry on, use ordinary controller inputs,
 // including shield activations, healing, Force powers and dialogue.
+static void test_group_entry(const std::filesystem::path& root){
+    using namespace k1;
+    auto s=load_session(root);
+    Chargen c(*s.database,s.rules);
+    auto block=load_module(root,"manm26ae",s.database.get());
+    auto waypoint=block.find("from26c");
+    if(!waypoint)throw std::runtime_error("Manaan arrival marker");
+    auto origin=waypoint->pose;
+    s.walk=load_walk(*s.database,block.area);
+    s.game=std::make_unique<Campaign>(s.database,std::move(block),c.hero,
+                                     s.rules.choices.at(c.choice),"Tester",c.appearance());
+    auto& g=*s.game;
+    ObjectSpawn ally;ally.kind=ObjectKind::Creature;ally.pose=origin;
+    auto first=g.add(ally),second=g.add(ally);
+    g.story.party={g.leader,first,second};
+    g.get(g.leader)->pose=origin;
+    Control controller(s);
+    auto verify=[&]{
+        for(auto id:g.story.party){
+            auto& p=g.get(id)->pose;
+            if(s.walk.surface({p.x,p.y,p.z})<0||std::abs(p.z-origin.z)<45.f)
+                throw std::runtime_error("Party member remained below walkway");
+        }
+    };
+    verify();
+    g.get(second)->pose=origin;
+    controller.reset_view();
+    verify();
+}
+
+// Isolate controller targeting from the two complete fight replays. The
+// captive's OnSpellCastAt script decides whether this stage allows release.
+static void test_pod_target(const std::filesystem::path& root){
+    using namespace k1;
+    auto check=[](bool result,const char* message){if(!result)throw std::runtime_error(message);};
+    auto s=load_session(root);
+    Chargen c(*s.database,s.rules);
+    s.hero=c.hero;s.choice=c.choice;
+    s.game=std::make_unique<Campaign>(s.database,load_module(root,"sta_m45ad",s.database.get()),
+                                      c.hero,s.rules.choices.at(c.choice),"Tester",c.appearance());
+    auto& g=*s.game;
+    g.code="sta_m45ad";
+    auto& pc=*g.get(g.player);
+    c.apply(pc);
+    g.growth.grant_xp(g,190000);
+    while(pc.level()<8&&g.growth.level_up(g,pc)){}
+    g.growth.grant_jedi(g,pc,3);
+    while(pc.level()<18&&g.growth.level_up(g,pc)){}
+    pc.special_powers.push_back(49);
+    auto weapon=g.add_item(g.player,"g_w_lghtsbr01");
+    g.equip(g.player,weapon,16);
+    g.begin();s.refresh(true);
+    auto pod=g.find("sta_plc_captive5");
+    auto object=g.get(pod);
+    check(object&&Control::receives_power(*object),"Scripted pod absent");
+    // State established by the first drain. The remaining captives share
+    // the faction of their linked markers until the player frees them.
+    g.story.numbers["k_end_malak_jedi_used"]=1;
+    g.story.numbers["k_end_jedi_left"]=7;
+    for(int i=2;i<=8;++i){
+        auto active=g.get(g.find("sta_plc_captive"+std::to_string(i)));
+        check(active!=nullptr,"Missing captive");
+        active->faction=1;
+    }
+    auto where=object->pose;
+    Position contact{where.x,where.y-8,where.z};
+    check(s.walk.snap(contact),"No firing position on floor");
+    pc.pose={contact.x,contact.y,contact.z,0,1,0};
+    Control pad(s);
+    auto press=[&](bool Buttons::*key){Buttons b;b.*key=true;pad.step(b,.05f);};
+    bool fired=false;
+    g.observer=[&](const std::string& script,const ncs::Call& call){
+        if(script=="k_psta_castat"&&call.self==pod&&call.name=="GetLastSpell")fired=true;
+    };
+    press(&Buttons::powers);
+    for(int j=0;j<20&&pad.target!=pod;++j)press(&Buttons::rb);
+    check(pad.target==pod,"Cannot lock on to a pod");
+    check(!pad.moves.empty()&&!pad.moves.front().power,"Physical attack row");
+    press(&Buttons::x);
+    check(pad.plan().empty(),"Pod must not accept a basic attack");
+    for(std::size_t j=0;j<pad.moves.size()&&pad.moves[pad.row].id!=49;++j)press(&Buttons::down);
+    check(pad.moves[pad.row].id==49,"Missing Throw Lightsaber");
+    auto before=pc.force;
+    press(&Buttons::x);
+    check(pad.plan().size()==1&&pad.plan().front().target==pod,"Power failed to queue");
+    press(&Buttons::b);
+    for(int i=0;i<100&&!fired;++i)pad.step({},.05f);
+    check(fired&&g.faults.empty(),"No pod spell callback");
+    for(int i=0;i<105&&(!object->open||g.story.numbers["k_end_jedi_left"]==7||pc.force<before);++i)pad.step({},.05f);
+    check(g.story.numbers["k_end_jedi_left"]==6&&object->faction==5&&object->open&&pc.force>=before,
+          "Pod failed to release its captive after a controller throw");
+    g.observer={};
+}
 void test_endings_pc(const std::filesystem::path& root){
+    test_group_entry(root);
+    test_pod_target(root);
     using namespace k1;
     for(int choice:{1,2}){
         auto s=load_session(root);

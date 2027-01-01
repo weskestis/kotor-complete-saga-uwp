@@ -123,7 +123,7 @@ struct Playback::Impl {
     CueCache cues;
     std::size_t next_fx=0;
     std::map<Id,std::unique_ptr<Track>> loops;
-    bool battle_override=false,background=true,environment=true;
+    bool battle_override=false,background=true,environment=true,dialogCue=false;
     float volume=1,music_gain=1,effects_gain=1,speech_gain=1,video_gain=1;
     std::string warning,area;
     std::filesystem::path playing;
@@ -153,7 +153,7 @@ struct Playback::Impl {
         end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
         cues.clear();
         playing.clear();area.clear();line=0;speech=0;
-        loops.clear();battle_override=false;background=environment=true;volume=1;
+        loops.clear();battle_override=false;dialogCue=false;background=environment=true;volume=1;
     }
     bool advance(const std::filesystem::path& name,float dt){
         if(!film){
@@ -205,11 +205,20 @@ struct Playback::Impl {
                   ?session.media->music(session.mini.view().music)
                   :session.media->music((battle_override||battle)&&m.music_battle?m.music_battle:m.music_day);
         if(!battle_override&&!battle&&!background)path.clear();
-        ambient.volume(environment?.36f*effects_gain:0.f);
-        if(path!=playing) {
-            playing=path;track.clear();
-            if(!path.empty())track.submit(engine.Get(),media::decode_sound(path),.35f*music_gain,true);
+        // Stunt DLGs carry a complete, non-looping cutscene track under
+        // AmbientTrack. It spans the entire dialogue, including replies.
+        const auto& talk=session.game->talk;
+        bool oneShot=false;
+        if(talk.cursor.active && !talk.data.ambient.empty()) {
+            auto scene=session.media->music(talk.data.ambient);
+            if(!scene.empty()){path=std::move(scene);oneShot=true;}
         }
+        ambient.volume(environment?.36f*effects_gain:0.f);
+        if(path!=playing || oneShot!=dialogCue) {
+            playing=path;dialogCue=oneShot;track.clear();
+            if(!path.empty())track.submit(engine.Get(),media::decode_sound(path),.35f*music_gain,!oneShot);
+        }
+        if(dialogCue)track.collect();
     }
     void environmental(Session& session){
         if(!engine)return;
@@ -240,7 +249,7 @@ struct Playback::Impl {
         if(line==d.revision)return;
         line=d.revision;speech=0;voice.clear();
         if(!d.cursor.active||!engine)return;
-        auto& e=d.data.entries.at(d.cursor.entry);
+        const auto& e=d.line();
         auto tlk=e.text_ref==0xffffffffu?std::string{}:session.database->sound(e.text_ref);
         for(auto& ref:{e.sound,e.voice,tlk}){
             if(ref.empty())continue;

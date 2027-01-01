@@ -50,6 +50,7 @@ public:
     const std::deque<Plan>& plan() const;
     void process_orders(float dt);
     static bool destructible(const Entity& e);
+    static bool receives_power(const Entity& e);
     Id suit_device() const;
     void show_actions();
     void actions(const Buttons&);

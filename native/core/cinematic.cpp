@@ -146,6 +146,8 @@ struct Cinematic::Lips {
 void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
     Cinematic next;
     next.computer_=dialog.type==1;
+    next.hideHands_=dialog.unequip_items;
+    next.hideHeadgear_=dialog.unequip_head;
     if(lips_ && lips_->root==db.root()) next.lips_=lips_;
     else next.lips_=std::make_shared<Lips>(db.root());
     std::size_t budget=128*1024*1024;
@@ -182,24 +184,35 @@ void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
     *this=std::move(next);
 }
 
-void Cinematic::begin(const DialogNode& node,const Module& area) {
+void Cinematic::begin(const DialogNode& node,const Module& area,bool reply) {
+    const bool answer=reply && !node.text.empty();
+    const bool holdView=node.camera_angle==5 || (reply && !answer && !node.camera_angle);
+    if(holdView && shot_.model && camera(length_,view_)) placed_=true;
     length_=0;
+    answering_=reply;
+    waitActors_=(node.wait_flags&4)!=0 || (reply && node.delay==0xffffffffu);
     responseAt_=-1;
     hold_=false;
     pairChanged_=true;
+    if(hideHands_ || hideHeadgear_) {
+        participants_.insert("player");
+        participants_.insert(node.speaker.empty()?"owner":participantKey(node.speaker));
+        if(!node.listener.empty()) participants_.insert(participantKey(node.listener));
+        for(const auto& pair:node.animations) participants_.insert(participantKey(pair.first));
+    }
     voice_=lowered(node.sound);
     if(voice_.empty() || !lips_ || !lips_->lines.count(voice_)) voice_=lowered(node.voice);
     actors_.clear();
     shot_={};
-    if(node.camera_angle!=5) placed_=false;
-    if(node.camera_angle!=5) {
+    if(!holdView) {
+        placed_=false;
         // A zero angle lets the conversation choose its own coverage.
         // Start over the listener's shoulder and alternate shot sizes.
         static constexpr int automatic[]={2,1,2,3,1,2,1,3};
-        angle_=node.camera_angle ? node.camera_angle : automatic[sequence_%8];
+        angle_=node.camera_angle ? node.camera_angle : answer ? 1 : automatic[sequence_%8];
         ++sequence_;
-        const auto actor=participantKey(node.speaker.empty()?"owner":node.speaker);
-        const auto listener=participantKey(node.listener.empty()?"player":node.listener);
+        const auto actor=answer?"player":participantKey(node.speaker.empty()?"owner":node.speaker);
+        const auto listener=participantKey(node.listener.empty()?(answer?"owner":"player"):node.listener);
         side_=actor<listener ? 1.f : -1.f;
         cameraHeight_=std::clamp(node.cam_height,-3.f,3.f);
         targetHeight_=std::clamp(node.target_height,-3.f,3.f);
@@ -250,6 +263,15 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
             if(!cue.loop && ((node.wait_flags&4) || !shot_.model)) length_=std::max(length_,time);
         }
         actors_[tag]=std::move(cue);
+    }
+    if(reply) {
+        if(node.delay!=0xffffffffu) length_=std::max(length_,static_cast<float>(node.delay));
+        if(node.fade_type) length_=std::max(length_,node.fade_delay+node.fade_length);
+        if(!node.animations.empty() && node.delay==0xffffffffu) {
+            // Silent replies with a looping pose still need a finite hold.
+            const float words=static_cast<float>(node.text.size())*.035f;
+            length_=std::max(length_,answer?std::clamp(words,.8f,2.f):.35f);
+        }
     }
 }
 
@@ -404,15 +426,26 @@ std::uint32_t Cinematic::listener(std::uint32_t speaker,std::uint32_t explicitLi
 }
 
 void Cinematic::perform(std::string participant,bool owner,bool speaking,bool listening,
-                        float elapsed,float speechTime,Instance& out,const Motion* rig) const {
+                        float elapsed,float speechTime,Instance& out,const Motion* rig) {
+    // UnequipItems affects the hand slots. UnequipHItem is the separate
+    // head slot flag. Both are presentation-only for this conversation.
+    const bool participating=(hideHands_ || hideHeadgear_) &&
+        (speaking || listening || (owner && participants_.count("owner")) ||
+         (!participant.empty() && participants_.count(participantKey(participant))));
+    out.hideHands=participating && hideHands_;
+    out.hideHeadgear=participating && hideHeadgear_;
     bool directed=actor(std::move(participant),elapsed,out,rig);
     if(owner) directed=actor("owner",elapsed,out,rig)||directed;
-    if(responseAt_>=0) {
+    // A local one-shot's duration is known only on the participant's
+    // real rig. Complete its motion before taking the outgoing link.
+    if(waitActors_ && directed && !out.loop && !out.stunt && rig)
+        length_=std::max(length_,rig->duration(out.clip));
+    if(responseAt_>=0 || (answering_ && voice_.empty())) {
         // Party replies are silent. Keep both faces alive while the
         // player reads instead of playing a speaking loop.
         listening=listening || speaking;
         speaking=false;
-        elapsed=std::max(0.f,elapsed-responseAt_);
+        if(responseAt_>=0) elapsed=std::max(0.f,elapsed-responseAt_);
     }
     if(!speaking) out.speech={};
     const bool voiced=speaking && speak(speechTime,out);

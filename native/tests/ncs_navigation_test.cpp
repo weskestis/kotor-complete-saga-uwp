@@ -268,6 +268,29 @@ void test_navigation_pc(const std::filesystem::path& root){
     visit.begin();
     for(int i=0;i<20&&!visit.talk.cursor.active;++i)visit.tick(.05f);
     check(visit.talk.cursor.active&&visit.talk.data.resref=="tar02_preraid","Apartment arrival scene");
+    // Actors placed on the actual Manaan arrival marker must be able to
+    // walk even though its height differs from the floor by fifty metres.
+    {
+        auto town=load_module(root,"manm26ae",db.get());
+        auto ground=load_walk(*db,town.area);
+        auto waypoint=town.find("from26c");
+        check(waypoint&&waypoint->kind==ObjectKind::Waypoint,"Ahto arrival marker");
+        auto from=waypoint->pose;
+        Position feet{from.x,from.y,from.z};
+        check(ground.snap(feet)&&feet.z-from.z>49,"Ahto marker height");
+        Campaign city(db,std::move(town),hero,origin,"Test",130);
+        Movement clear;
+        Navigation nav;
+        nav.attach(city,ground,clear);
+        ObjectSpawn walker;walker.pose=from;
+        auto& actor=*city.get(city.add(walker));
+        Pose to=from;to.x+=2;to.z=feet.z;
+        actor.pose.z-=1;
+        check(!city.advance(actor,to,.16f),"Off-stage actor jumped to nearest floor");
+        actor.pose=from;
+        check(city.advance(actor,to,.16f)&&std::abs(actor.pose.z-feet.z)<.01f&&
+              actor.pose.x>from.x,"Walker stranded at arrival marker");
+    }
     // This trigger's authored Z is 7.5 m above the only floor. Crossing
     // its footprint on the actual walkmesh must run the map script.
     {

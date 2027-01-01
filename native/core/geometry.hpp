@@ -66,6 +66,7 @@ struct Instance {
         float progress=-1; // 0 to 1 from release to catch
     };
     Flight thrown{};
+    bool hideHands=false,hideHeadgear=false; // Temporary DLG attachment visibility.
 };
 struct ModelSpec {
     std::string body, skin, head, face;

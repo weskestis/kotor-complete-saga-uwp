@@ -383,7 +383,21 @@ void Control::reset_view() {
     auto& p=g.entities.at(g.leader).pose;
     yaw=std::atan2(p.dir_x,p.dir_y);pitch=s.geometry.environment.pitch;
     Position foot{p.x,p.y,p.z};
-    if(s.walk.snap(foot)){p.x=foot.x;p.y=foot.y;p.z=foot.z;}
+    if(s.walk.snap(foot)){
+        const auto entry=p;
+        p.x=foot.x;p.y=foot.y;p.z=foot.z;
+        // Party members share an entry waypoint. Several Manaan exits
+        // use a local height while their walkmesh sits 50 m higher.
+        // Correct the entire arriving group, including older saves whose
+        // leader was already grounded. Respect independent staged positions.
+        for(auto id:g.story.party){
+            auto member=g.get(id);
+            if(!member||!member->active||id==g.leader||distance(member->pose,entry)>.15f)continue;
+            auto& at=member->pose;
+            if(std::abs(at.z-entry.z)>.1f&&s.walk.surface({at.x,at.y,at.z})>=0)continue;
+            at.x=foot.x;at.y=foot.y;at.z=foot.z;
+        }
+    }
     update_camera();
 }
 void Control::update_camera(){
@@ -408,6 +422,25 @@ bool Control::destructible(const Entity& e){
     return e.kind==ObjectKind::Placeable && !e.removed && e.active &&
            !e.plot && !e.dying && e.hp>0 && (!e.on_damaged.empty()||!e.on_death.empty());
 }
+bool Control::receives_power(const Entity& e){
+    // Scripted targets such as the captive pods may be plot-protected.
+    // Their spell event decides what happens. This grants no physical attack.
+    return e.kind==ObjectKind::Placeable&&!e.on_spell.empty()&&!e.removed&&e.active&&!e.dying;
+}
+namespace {
+bool attackable(const Campaign& game,const Entity& pc,const Entity& e,bool power){
+    if(e.dying||!e.active||e.removed)return false;
+    if(e.kind==ObjectKind::Creature)return hostile(game.reputation(&pc,&e));
+    return power?Control::receives_power(e):Control::destructible(e);
+}
+std::string cast_error(const Campaign& game,const Entity& pc,const Entity& target,int power){
+    auto d=distance(pc.pose,target.pose);
+    if((power==49||power==4)&&(d<5.f||d>15.f))
+        return "Throw Lightsaber requires a target 5 to 15 m away";
+    if(d>16||(game.line_of_sight&&!game.line_of_sight(pc.pose,target.pose)))return "Target out of reach";
+    return {};
+}
+}
 void Control::select(int direction) {
     auto& g=*s.game;auto pc=g.get(g.leader);
     if(!pc)return;
@@ -425,13 +458,13 @@ void Control::select(int direction) {
             if(!e.dying&&g.party_member(id)&&e.conversation.empty())continue;
         }else if(!door&&e.kind!=ObjectKind::Item&&!(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known)&&
                  !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty()||
-                                                  destructible(e))))continue;
+                                                  destructible(e)||receives_power(e))))continue;
         float d=distance(p,e.pose);
-        if(d>((hostile_target||destructible(e))?18:7))continue;
+        if(d>((hostile_target||destructible(e)||receives_power(e))?18:7))continue;
         float a=std::atan2(e.pose.x-p.x,e.pose.y-p.y)-yaw;
         a=std::atan2(std::sin(a),std::cos(a));
         if(std::abs(a)>1.64f&&d>1.f)continue;
-        if(d>2.4f&&!door&&!s.movement.visible({p.x,p.y,p.z+1.4f},{e.pose.x,e.pose.y,e.pose.z+(creature?1.25f:.65f)})&&d>4)continue;
+        if(d>2.4f&&!door&&!s.movement.visible({p.x,p.y,p.z+1.4f},{e.pose.x,e.pose.y,e.pose.z+(receives_power(e)?1.4f:creature?1.25f:.65f)})&&d>4)continue;
         possible.emplace_back(a,id);
         float score=d+2.8f*std::abs(a)+(g.party_member(id)?1.f:0.f)+(door&&e.open?4.f:0.f);
         if(score<closest){score_target=id;closest=score;}
@@ -595,14 +628,13 @@ void Control::actions(const Buttons& p){
         open(Panel::Play);return;
     }
     auto e=game.get(target);
-    if(move.offensive&&(!e||e->dying||((move.power||!destructible(*e))&&
-       (e->kind!=ObjectKind::Creature||!hostile(game.reputation(pc,e)))))){
-        message("Select a hostile target with LB or RB first");return;
+    if(move.offensive&&(!e||!attackable(game,*pc,*e,move.power))){
+        message("Select a valid target with LB or RB first");return;
     }
     auto dest=move.offensive?e:pc;
-    if(move.offensive&&move.power&&
-       (distance(pc->pose,dest->pose)>16||(game.line_of_sight&&!game.line_of_sight(pc->pose,dest->pose)))){
-        message("Target out of reach");return;
+    if(move.offensive&&move.power){
+        auto error=cast_error(game,*pc,*dest,move.id);
+        if(!error.empty()){message(std::move(error));return;}
     }
     if(queue.size()>=4){message("Queue full. View removes the last action.");return;}
     queue.push_back({move,dest->id});
@@ -619,13 +651,12 @@ void Control::process_orders(float dt){
         auto& action=queue.front();
         auto& move=action.action;
         auto dest=game.get(action.target);
-        if(!dest||dest->dying||!dest->active||(move.offensive&&
-           (move.power||!destructible(*dest))&&!hostile(game.reputation(pc,dest)))){
+        if(!dest||dest->dying||!dest->active||(move.offensive&&!attackable(game,*pc,*dest,move.power))){
             queue.pop_front();continue;
         }
         if(move.power){
-            if(move.offensive&&(distance(pc->pose,dest->pose)>16||
-                (game.line_of_sight&&!game.line_of_sight(pc->pose,dest->pose))))message("Target out of reach");
+            auto error=move.offensive?cast_error(game,*pc,*dest,move.id):std::string{};
+            if(!error.empty())message(std::move(error));
             else if(game.magic.cast(game,id,dest->id,move.id))pc->cooldown=3;
             else message("Power unavailable");
         }else{
@@ -711,9 +742,11 @@ void Control::step(const Buttons& p,float dt) {
         if(g.transition.movies.empty()){
             orders.clear();orientation_lock.clear();head_lock.clear();hold_fade=false;
         }
+        auto revision=s.revision;
         s.travel();
+        // A film may be queued either before or after a module load.
+        if(s.revision!=revision)reset_view();
         if(!g.movies.empty())return;
-        reset_view();
     }
     if(!g.movies.empty())return;
     if(g.talk.cursor.active) {

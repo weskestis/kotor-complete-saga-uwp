@@ -105,10 +105,10 @@ bool valid_row(const TwoDA& table,int row) {
     return row>=0 && static_cast<std::size_t>(row)<table.rows();
 }
 struct Tables {
-    TwoDA spells, feats, skills, poison, shields, force_adjust;
+    TwoDA spells, feats, skills, poison, shields, force_adjust, ranges;
     explicit Tables(const Resources& db):spells(db.table("spells")),feats(db.table("feat")),
         skills(db.table("skills")),poison(db.table("poison")),shields(db.table("forceshields")),
-        force_adjust(db.table("forceadjust")) {}
+        force_adjust(db.table("forceadjust")),ranges(db.table("ranges")) {}
     bool castable(int spell,std::uint32_t mask) const {
         if(!valid_row(spells,spell) || !spells.get(spell,"forcepassive").empty())return false;
         const auto required=static_cast<std::uint32_t>(hex_column(spells,spell,"requireitemmask"));
@@ -469,6 +469,26 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
             const auto source=p.type==21 && p.args.size()>1?p.args[1].object:p.creator;
             owner.visual(target,value,mode==1?seconds:mode==2?-1.f:0.f,source);
         }
+        if(p.type==76) {
+            // EffectLightsaberThrow is attached to the thrower. The script
+            // supplies the ordered targets, then signals their SpellCastAt
+            // handlers. TLK 1248 and 1204 specify 1d6 per two levels.
+            const auto dice=std::clamp(e->level()/2,1,10);
+            constexpr int energy=4096;
+            std::set<Id> struck{target};
+            auto previous=e->pose;
+            for(std::size_t i=0;i<3 && i<p.args.size();++i) {
+                auto victim=game.get(p.args[i].object);
+                if(!victim || victim->dying || !victim->active || !struck.insert(victim->id).second)break;
+                if(i && std::hypot(victim->pose.x-previous.x,victim->pose.y-previous.y)>5.f)break;
+                previous=victim->pose;
+                int amount=0;
+                for(int die=0;die<dice;++die)amount+=roll(game,6);
+                amount=game.gear.stats(game,*victim,e).resist(amount,energy);
+                amount=owner.absorb(victim->id,amount,energy);
+                game.damage(victim->id,game.adjusted_damage(victim->id,amount),target,energy);
+            }
+        }
         if(n=="EffectHeal") {
             if(!e->dying)e->hp=std::min(e->max_hp,e->hp+std::max(value,0));
         } else if(n=="EffectDamage") {
@@ -637,6 +657,12 @@ bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id lo
     const auto bonus_stats=stats(caster);
     const auto gear=game.gear.stats(game,*actor);
     if(!cheat && !item && !s.rules(game).castable(spell,gear.casting_mask))return false;
+    if(!cheat && !item && (spell==49 || spell==4)) {
+        auto victim=game.get(target);
+        if(!victim || victim->dying || !victim->active)return false;
+        auto distance=std::hypot(victim->pose.x-actor->pose.x,victim->pose.y-actor->pose.y);
+        if(distance<5.f || distance>s.rules(game).ranges.integer(19,"primaryrange",15))return false;
+    }
     const int cost=cheat || item?0:this->cost(game,*actor,spell);
     if(!cheat && !item && (bonus_stats.disabled || actor->force+bonus_stats.temporary_force<cost))return false;
     int still=cost;

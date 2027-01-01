@@ -386,6 +386,36 @@ void animation() {
         list.entries.resize(1);list.replies.resize(2);
         list.entries[0].camera_angle=2;
         list.entries[0].voice="line";
+        k1::DialogNode fade;
+        fade.fade_type=1;fade.fade_delay=.3f;
+        check(!k1::dialog_fade(fade,.1f) && k1::dialog_fade(fade,.3f)==1);
+        fade.fade_type=2;
+        check(k1::dialog_fade(fade,.1f)==1 && !k1::dialog_fade(fade,.3f));
+        {
+            // A delayed reply runs its action immediately. Only completion
+            // traverses its links, including state changed during the delay.
+            k1::Dialog story;
+            story.entries.resize(2);story.replies.resize(1);
+            story.starts.push_back({0,""});
+            story.entries[0].links.push_back({0,""});
+            story.replies[0].links.push_back({1,"ready"});
+            story.replies[0].delay=2;
+            story.replies[0].script="arrival";
+            k1::Conversation cursor;
+            k1::DialogCallbacks cb;
+            bool ready=false;
+            int events=0,tests=0;
+            cb.action=[&](const std::string& name){check(name=="arrival");++events;};
+            cb.condition=[&](const std::string& name){check(name=="ready");++tests;return ready;};
+            check(cursor.start(story,cb));
+            check(cursor.advance(story,0,cb,true) && cursor.answering() && cursor.replies.empty());
+            check(events==1 && tests==0);
+            ready=true;
+            check(cursor.advance(story,0,cb,true) && !cursor.answering() && cursor.entry==1);
+            check(events==1 && tests==1 && !cursor.advance(story,0,cb,true));
+            check(cursor.start(story,cb) && cursor.advance(story,0,cb) && cursor.entry==1);
+            check(events==2 && tests==2);
+        }
         for(auto& item:list.replies) {
             item.text="Answer";
             item.camera_angle=6;
@@ -632,6 +662,23 @@ void test_geometry_pc(const std::filesystem::path& root) {
             motion.sample(instance,0,state,skin.data());
             const auto after=skin[joint].point(wearing.vertices.at(vertex));
             check(before.z>1.3f && before.z<2.f && std::hypot(after.x-before.x,after.y-before.y)>.002f);
+            // HItem means the head slot. The Dantooine cut puts the mask
+            // away without discarding the player's weapon or inventory.
+            if(fs::exists(root/"modules"/"danm13_s.rim")) {
+                const auto enclave=k1::load_module(root,"danm13",&db);
+                const auto trial=k1::load_dialog(enclave,db,"k_player_dialog");
+                k1::Cinematic movie;
+                movie.prepare(db,trial);
+                movie.begin(trial.entries.at(0),enclave);
+                movie.perform("PLAYER",false,false,false,.3f,0,instance,&motion);
+                check(!instance.hideHands && instance.hideHeadgear);
+                motion.sample(instance,.3f,state,skin.data());
+                check(state.modifiers.at(joint).opacity==0);
+                movie.perform("bystander",false,false,false,.4f,0,instance,&motion);
+                check(!instance.hideHands && !instance.hideHeadgear);
+                motion.sample(instance,.4f,state,skin.data());
+                check(state.modifiers.empty() || state.modifiers.at(joint).opacity!=0);
+            }
         }
         check(actor.vertices.size()==1920 && actor.indices.size()==2703*3 && actor.instances.size()==1);
         float high=0;
@@ -748,6 +795,10 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 check(actor.environment.video.size()>=3 && actor.environment.video[0].scanNoise &&
                       actor.environment.video[2].tint.x==2.4f);
             const auto dialog=k1::load_dialog(area,db,"m01aa_c01");
+            const auto reveal=k1::load_dialog(area,db,"end_room3");
+            const auto& fading=reveal.entries.at(0);
+            check(fading.fade_type==3 && fading.fade_color==0 && k1::dialog_fade(fading,.4f)==1 &&
+                  k1::dialog_fade(fading,.75f)==.5f && k1::dialog_fade(fading,1)==0);
             k1::Cinematic movie;
             movie.prepare(db,dialog);
             check(dialog.animated_cut && dialog.entries.size()==18);
@@ -856,11 +907,28 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 const k1::Movement empty;
                 movie.prepare(db,gizka);
                 movie.begin(gizka.entries.at(0),ship);
+                k1::Instance player;
+                movie.perform("PLAYER",false,false,true,.3f,0,player,rig.motion.get());
+                check(player.hideHands && !player.hideHeadgear);
+                rig.motion->sample(player,.3f,state,rows.data());
+                check(state.modifiers.at(actor.sections.back().joint.node).opacity==0);
                 check(movie.conversation(empty,{},.6f,0,{0,2,0},1.8f,shot));
                 // Gizka adds an elevated eye and its victory gesture
                 // pulls the camera back by a further .8 metres.
                 check(shot.z>1.3f && shot.pitch<-.6f);
                 if(db.has("dialoganimations",2017)) check(shot.y>1.f && shot.pitch>-.73f);
+                movie.begin(gizka.replies.at(7),ship,true);
+                check(movie.duration()==1);
+            }
+            if(fs::exists(root/"modules"/"manm26ae_s.rim")) {
+                const auto district=k1::load_module(root,"manm26ae",&db);
+                const auto exchange=k1::load_dialog(district,db,"man26_firith");
+                movie.prepare(db,exchange);
+                movie.begin(exchange.replies.at(15),district,true);
+                k1::Instance gesture;
+                movie.perform("PLAYER",false,true,false,.2f,.2f,gesture,rig.motion.get());
+                check(gesture.clip=="persuade" && !gesture.loop &&
+                      movie.duration()>=rig.motion->duration("persuade"));
             }
             if(fs::exists(root/"modules"/"end_m01ab_s.rim")) {
                 const auto bridge=k1::load_module(root,"end_m01ab",&db);
@@ -872,6 +940,14 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 check(movie.camera(0,shot));
                 check(std::abs(shot.yaw-1.6057f)<.001f && std::abs(shot.pitch-.17453f)<.001f &&
                       std::abs(shot.roll)<.001f && shot.near_clip==.2f);
+            }
+            if(fs::exists(root/"modules"/"ebo_m46ab_s.rim")) {
+                const auto prison=k1::load_module(root,"ebo_m46ab",&db);
+                const auto exchange=k1::load_dialog(prison,db,"ebo46_rakata2");
+                const auto& fade=exchange.entries.at(39);
+                check(fade.fade_type==4 && fade.fade_color==0xfefefe &&
+                      k1::dialog_fade(fade,6)==0 && k1::dialog_fade(fade,7.5f)==.5f &&
+                      k1::dialog_fade(fade,8)==1);
             }
             {
                 const auto trask=k1::load_dialog(area,db,"end_trask01");

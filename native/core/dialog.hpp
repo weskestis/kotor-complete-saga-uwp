@@ -26,10 +26,12 @@ struct DialogNode {
     std::vector<DialogLink> links;
     float cam_height=0,target_height=0;
     int camera_effect=-1;
+    std::uint32_t fade_color=0;
 };
+float dialog_fade(const DialogNode&,float elapsed);
 struct Dialog {
     std::string resref, on_end, on_abort, camera_model, vo_id, ambient;
-    bool skippable = false, animated_cut = false, unequip_items = false, unequip_hands = false;
+    bool skippable = false, animated_cut = false, unequip_items = false, unequip_head = false;
     int type = 0, computer_type = 0, entry_delay = 0, reply_delay = 0;
     std::vector<std::pair<std::string,std::string>> stunts;
     std::vector<DialogLink> starts;
@@ -51,8 +53,13 @@ struct Conversation {
     bool active = false;
     std::size_t entry = 0;
     std::vector<std::size_t> replies;
+    static constexpr std::size_t no_reply=static_cast<std::size_t>(-1);
+    std::size_t answer=no_reply;
+    bool answering() const {return active && answer!=no_reply;}
     bool start(const Dialog& d, const DialogCallbacks& cb);
-    bool advance(const Dialog& d, std::size_t choice, const DialogCallbacks& cb);
+    // The presentation host can pause between a chosen reply's action
+    // and its outgoing links. Simulators traverse both in one call.
+    bool advance(const Dialog& d, std::size_t choice, const DialogCallbacks& cb, bool stage=false);
     void abort(const Dialog& d, const DialogCallbacks& cb);
 };
 } // namespace k1
