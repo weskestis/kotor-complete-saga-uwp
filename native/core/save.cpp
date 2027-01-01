@@ -118,7 +118,7 @@ template<class T> constexpr bool unsupported=false;
 // All variable length sequences carry a fixed 32-bit element count. Validate
 // both wire size and in-memory expansion before allocating. Never serialize
 // compiler-specific object images, pointers or file paths from the host.
-enum class Layout { Standard, BeforeAnimation, BeforeTutorials };
+enum class Layout { Standard, BeforeAnimation, BeforeTutorials, BeforeStealth, BeforeEncounters };
 template<bool reading> class Codec {
     using Buffer=std::conditional_t<reading,const Bytes,Bytes>;
     Buffer& data;
@@ -287,15 +287,22 @@ template<bool reading> class Codec {
                     v.reset_time,v.player_only,v.reset,v.sounds,v.volume,v.interval,v.interval_variation,
                     v.near_distance,v.far_distance,v.looping,v.positional,v.continuous,v.random,v.buy_sell,
                     v.mark_up,v.mark_down);
-            (*this)(v.trap_detectable,v.trap_disarmable,v.recommended_creatures,v.difficulty_index,v.spawn_option,
-                    v.encounter_id,v.encounter_count,v.encounter_started,v.trap_known,v.stealth,v.reset_at);
+            if(layout!=Layout::BeforeEncounters){
+                (*this)(v.trap_detectable,v.trap_disarmable,v.recommended_creatures,v.difficulty_index,
+                        v.spawn_option,v.encounter_id);
+                if(layout!=Layout::BeforeStealth)field(v.encounter_count);
+                (*this)(v.encounter_started,v.trap_known);
+                if(layout!=Layout::BeforeStealth)field(v.stealth);
+                field(v.reset_at);
+            }
             (*this)(v.id,v.owner,v.target,v.last_user,v.last_enemy,v.killed_by,v.name,v.encounter,
                     v.destroyable,v.raiseable,v.selectable_dead,v.drop,v.infinite,v.removed,v.open,
                     v.commandable,v.dying,v.spawned,v.xp,v.skill_points,v.slot,v.credits,v.ai,v.animation,v.cooldown,
                     v.anim_time);
             if(layout==Layout::Standard)(*this)(v.animation_start,v.animation_rate,v.animation_loop);
-            (*this)(v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
-                    v.last_damage,v.last_damage_type,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
+            (*this)(v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,v.last_damage);
+            if(layout!=Layout::BeforeEncounters)field(v.last_damage_type);
+            (*this)(v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
             // Earlier saves lack both the scene location and surrender state.
             if(word(data,8)>=2) {
                 block(v.staged_area,16);
@@ -311,7 +318,8 @@ template<bool reading> class Codec {
     }
 public:
     explicit Codec(Buffer& b,Layout format=Layout::Standard):data(b),layout(format){}
-    bool has_tutorials() const {return layout!=Layout::BeforeTutorials;}
+    bool has_tutorials() const {return layout==Layout::Standard||layout==Layout::BeforeAnimation;}
+    bool has_sound_and_map() const {return layout!=Layout::BeforeEncounters;}
     bool has_interface_fields() const {
         // The earlier tutorial build ended exactly at the fog map.
         // Any partial trailer must go through the usual bounds checks.
@@ -340,8 +348,8 @@ struct CampaignArchive {
           g.stealth_enabled,g.planet_available,g.planet_selectable,
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,
-          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic,
-          g.sound_variance,g.automap.fog_);
+          g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic);
+        if(f.has_sound_and_map())f(g.sound_variance,g.automap.fog_);
         if(f.has_interface_fields())f(g.peaceful,g.button_mash_check);
     }
     static void validate(const Campaign& g) {
@@ -404,13 +412,15 @@ struct CampaignArchive {
         return data;
     }
     static std::unique_ptr<Campaign> decode(std::shared_ptr<const Resources> db,const Bytes& data) {
-        // Several development builds used v1. Earlier ones omit three
-        // animation fields per entity and may predate tutorials and the two
-        // trailing interface fields. Each attempt enforces normal validation.
+        // Several development builds used v1. Earlier ones predate animation
+        // timing, tutorials or stealth and encounter counters. Each attempt
+        // starts with a fresh world and enforces the same validation limits.
         if(word(data,8)==1){
-            try{return decode_layout(db,data,Layout::Standard);}catch(const std::runtime_error&){}
-            try{return decode_layout(db,data,Layout::BeforeAnimation);}catch(const std::runtime_error&){}
-            return decode_layout(db,data,Layout::BeforeTutorials);
+            for(Layout format:{Layout::Standard,Layout::BeforeAnimation,Layout::BeforeTutorials,
+                               Layout::BeforeStealth}){
+                try{return decode_layout(db,data,format);}catch(const std::runtime_error&){}
+            }
+            return decode_layout(db,data,Layout::BeforeEncounters);
         }
         return decode_layout(db,data,Layout::Standard);
     }

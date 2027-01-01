@@ -40,11 +40,17 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
         e.animation_start=start;
         e.animation_rate=rate;
         e.animation_loop=true;
+        e.encounter_count=7;
+        e.stealth=true;
+        e.reset_at=45678.375;
+        e.last_damage_type=0x24356172;
     }
     original->story.dialog_rewards={marker};
     original->tutorials={0x12345,0x23456,0x34567};
     original->peaceful=3.125f;
     original->button_mash_check=21;
+    original->automap={};
+    original->sound_variance.clear();
     auto path=slot.parent_path()/"version3.k1save";
     original->save(path);
     std::ifstream input(path,std::ios::binary);
@@ -52,7 +58,7 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
     auto put=[&](std::size_t at,std::uint32_t value){
         for(unsigned j=0;j<4;++j)bytes.at(at+j)=static_cast<char>(value>>(8*j));
     };
-    enum class Fixture { Current, NoAnimation, NoTrailer, NoTutorials };
+    enum class Fixture { Current, NoAnimation, NoTrailer, NoTutorials, NoStealth, NoEncounters };
     auto load=[&](unsigned version,Fixture layout=Fixture::Current){
         bool early=layout!=Fixture::Current;
         std::uint32_t crc=~0u;
@@ -65,7 +71,9 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
         std::ofstream(dest,std::ios::binary).write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
         auto loaded=Campaign::restore(db,dest);
         const bool trailer=layout==Fixture::Current||layout==Fixture::NoAnimation;
-        require((layout==Fixture::NoTutorials?loaded->tutorials.empty():loaded->tutorials==original->tutorials)
+        const bool first=layout==Fixture::NoEncounters;
+        const bool prototype=first||layout==Fixture::NoStealth;
+        require(((prototype||layout==Fixture::NoTutorials)?loaded->tutorials.empty():loaded->tutorials==original->tutorials)
                 &&loaded->peaceful==(trailer?original->peaceful:0)
                 &&loaded->button_mash_check==(trailer?original->button_mash_check:0)
                 &&loaded->selected_planet==original->selected_planet,"Legacy interface state lost");
@@ -79,6 +87,9 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
                     found.surrendered==(version==2 && e.surrendered) &&
                     found.animation_start==(early?0:start) && found.animation_rate==(early?1.f:rate) &&
                     (found.animation_loop==(!early)) && found.equipped==e.equipped &&
+                    found.encounter_count==(prototype?0:7) && found.stealth==(!prototype) &&
+                    found.reset_at==(first?0:e.reset_at) && found.last_damage_type==(first?7:e.last_damage_type) &&
+                    found.encounter_started==(!first&&e.encounter_started) && found.trap_known==(!first&&e.trap_known) &&
                     found.inventory==e.inventory && found.xp==e.xp && found.credits==e.credits &&
                     found.flags==e.flags,"Legacy entity state lost");
         }
@@ -115,6 +126,31 @@ void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& s
     require(at!=bytes.npos && bytes.find(tutorials,at+1)==bytes.npos,"Missing unique tutorials marker");
     bytes.erase(at,tutorials.size());
     load(1,Fixture::NoTutorials);
+    const double reset=45678.375;
+    const std::string reset_marker(reinterpret_cast<const char*>(&reset),sizeof(reset));
+    at=0;
+    for(std::size_t i=0;i<original->entities.size();++i){
+        at=bytes.find(reset_marker,at);
+        require(at!=bytes.npos&&at>=7&&bytes.at(at-1)==1&&bytes.at(at-7)==7,
+                "Missing encounter field markers");
+        bytes.erase(at-1,1); // stealth
+        bytes.erase(at-7,4); // encounter count
+        at+=sizeof(reset)-5;
+    }
+    load(1,Fixture::NoStealth);
+    // The earliest stream ends before the empty sound and map collections.
+    bytes.resize(bytes.size()-8);
+    at=0;
+    const std::string damage_marker="\x72\x61\x35\x24";
+    for(std::size_t i=0;i<original->entities.size();++i){
+        at=bytes.find(reset_marker,at);
+        require(at!=bytes.npos&&at>=20,"Missing reset marker");
+        bytes.erase(at-20,20+sizeof(reset)); // trap and encounter fields
+        at=bytes.find(damage_marker,at-20);
+        require(at!=bytes.npos,"Missing damage marker");
+        bytes.erase(at,damage_marker.size());
+    }
+    load(1,Fixture::NoEncounters);
 }
 
 // A queued location and a delayed action own different engine values.
