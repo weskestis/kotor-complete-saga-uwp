@@ -567,16 +567,41 @@ struct Lab {
     }
     void start(){
         log.mark(page==Page::Start?"Starting character":"Loading save");
+        if(page==Page::Restore){
+            // Stage the whole scene before discarding the running campaign.
+            // Navigation and combat callbacks retain the Session's address.
+            try{
+                auto next=std::make_unique<k1::Session>();
+                next->database=state->database;
+                next->keys=state->keys;
+                next->rules=state->rules;
+                next->appearance=std::make_unique<k1::Appearance>(*next->database);
+                next->resume(save_file());
+                auto nextHero=std::make_unique<k1::Chargen>(*next->database,next->rules);
+                auto nextPlay=std::make_unique<k1::Control>(*next);
+                next->area=std::move(state->area);
+                next->media=std::move(state->media);
+                play.swap(nextPlay);
+                hero.swap(nextHero);
+                state.swap(next);
+            }catch(const std::exception&){
+                log.mark("Load error");
+                page=play?Page::Game:Page::Title;
+                tell("Could not load this save or its backup. Try another slot.");
+                tick=Clock::now();
+                return;
+            }
+        }
         silence();interrupted=false;playback.stop();playback.pause(false);
-        screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
+        screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();
         preview.reset();preview_appearance=-1;preview_yaw=0;
         fixed_camera=video_effect=-1;
         loaded_save=page==Page::Restore;credits.cancel();go_title=false;
         if(page==Page::Start){
             state->choice=hero->choice;state->hero=hero->hero;
             state->start(hero->name,hero->appearance(),[&](k1::Entity& e){hero->apply(e);});
-        }else state->resume(save_file());
-        play=std::make_unique<k1::Control>(*state);
+            play=std::make_unique<k1::Control>(*state);
+        }
         page=Page::Game;row=0;notice=0;deferred_save=false;
         auto& game=*state->game;
         game.stage_replies=true;
@@ -1323,6 +1348,7 @@ struct Lab {
                         model_drawn=true;
                     }
                 }catch(const std::exception&){
+                    if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
                     g.rooms.reset();revision=0;preview.reset();
                 }
             }
@@ -1337,6 +1363,7 @@ struct Lab {
                     g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,view,&opening->instances);
                     title_drawn=true;
                 }catch(const std::exception&){
+                    if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
                     g.rooms.reset();revision=0;opening.reset();
                 }
             }
@@ -1348,6 +1375,9 @@ struct Lab {
                 g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,camera,&state->geometry.instances);
             }
         }catch(const std::exception& e){
+            // Buffer uploads can detect removal before DXGI Present.
+            // Rebuild the device without discarding the active save.
+            if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
             log.mark("Frame error");
             if(state)to_title();
             tell(e.what());notice=12;
@@ -1416,9 +1446,20 @@ public:
             window->Dispatcher->ProcessEvents(visible_?CoreProcessEventsOption::ProcessAllIfPresent:
                                                  CoreProcessEventsOption::ProcessOneAndAllPending);
             if(!visible_||closed_) continue;
-            if(!lab.frame()) {
+            bool ready=false;
+            try{ready=lab.frame();}
+            catch(Platform::Exception^ e){
+                const HRESULT hr=e->HResult;
+                if(hr!=D2DERR_RECREATE_TARGET&&hr!=DXGI_ERROR_DEVICE_REMOVED&&hr!=DXGI_ERROR_DEVICE_RESET&&
+                   SUCCEEDED(lab.screen->dev->GetDeviceRemovedReason()))throw;
+            }
+            if(!ready) {
                 lab.log.mark("Recreating graphics device");
+                lab.screen->d2->SetTarget(nullptr);
+                lab.screen->ctx->ClearState();
+                lab.screen->ctx->Flush();
                 lab.screen.reset();lab.screen=std::make_unique<Screen>(window);
+                lab.tick=Clock::now();
                 presented=false;
             }else if(!presented){
                 lab.log.mark("Frame presented");

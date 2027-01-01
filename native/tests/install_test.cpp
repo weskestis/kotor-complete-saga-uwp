@@ -23,7 +23,7 @@ void save(const fs::path& path,const std::string& data){
     require(bool(f),"Writing import fixture");
 }
 const std::vector<std::string> resources={"dialog.tlk","chitin.key","data/models.bif","data/scripts.bif",
-        "data/2da.bif","data/templates.bif","modules/end_m01aa.rim","modules/end_m01aa_s.rim",
+        "data/2da.bif","data/templates.bif","data/layouts.bif","modules/end_m01aa.rim","modules/end_m01aa_s.rim",
         "modules/sta_m45ad_s.rim","TexturePacks/swpc_tex_gui.erf","TexturePacks/swpc_tex_tpa.erf",
         "data/sounds.bif","streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik",
         "movies/01a.bik"};
@@ -62,6 +62,67 @@ void archive(const fs::path& path,const std::string& extra,bool corrupt=false){
         store=!store;
     }
     save(path,out.finish());
+}
+
+void partial_copy(const fs::path& temp){
+    const auto state=temp/"Partial",primary=state/"KOTOR1_PC",backup=state/"KOTOR1_PC_Recovery";
+    const auto zip=state/"KOTOR1_PC.zip",slot=state/"Saves"/"Slot1.k1save";
+    fs::create_directories(primary);
+    fs::create_directories(slot.parent_path());
+    save(slot,"save");
+    save(primary/"chitin.key","different");
+    save(primary/"notes.txt","original");
+    auto read=[](const fs::path& file){
+        std::ifstream in(file,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>{in},{});
+    };
+    auto fails=[&]{
+        try{(void)k1::install_game(state);}
+        catch(const std::runtime_error&){return;}
+        throw std::runtime_error("Invalid or incomplete recovery accepted");
+    };
+    require(k1::install_game(state).empty(),"A lone KEY is not an installation");
+    archive(zip,"data/../bad.bif");
+    fails();
+    require(!fs::exists(backup) && !fs::exists(primary/".k1-importing"),"Invalid ZIP changed partial copy");
+    archive(zip,"movies/extra.bik",true);
+    fails();
+    require(fs::exists(backup/".k1-importing") && !fs::exists(primary/"dialog.tlk"),
+            "Recovery wrote to the manual copy");
+    fs::remove(zip);
+    fails(); // Even with the core resources present, the interrupted import needs its source.
+    save(primary/"dialog.tlk","partial");
+    require(!fs::exists(primary/".k1-importing"),"Unexpected manual marker");
+    archive(zip,"movies/extra.bik");
+    require(k1::install_game(state)==backup && read(backup/"movies/extra.bik")=="A" &&
+            !fs::exists(backup/".k1-importing"),"Interrupted recovery did not resume");
+    fs::remove(zip);
+    require(k1::install_game(state)==backup && read(primary/"chitin.key")=="different" &&
+            read(primary/"dialog.tlk")=="partial" && read(primary/"notes.txt")=="original" &&
+            read(slot)=="save" && !fs::exists(primary/"data"),"Recovery did not preserve existing files");
+    // A subsequently completed manual install wins, regardless of stale archives.
+    fs::copy(backup/"data",primary/"data",fs::copy_options::recursive);
+    fs::copy(backup/"modules",primary/"modules",fs::copy_options::recursive);
+    save(zip,"unusable");
+    require(k1::install_game(state)==primary,"Manual copy did not take priority");
+    fs::resize_file(primary/"data"/"models.bif",0);
+    require(k1::install_game(state)==backup,"Empty BIF masked installed game");
+    fs::remove(backup/"modules"/"end_m01aa.rim");
+    archive(zip,"movies/extra.bik");
+    fails();
+    require(!fs::exists(backup/".k1-importing") && !fs::exists(primary/".k1-importing") &&
+            read(slot)=="save","Two incomplete copies must not be merged");
+    // Resume may reuse verified files only. A conflicting resource or a
+    // temporary file with an incomplete marker must remain untouched.
+    save(primary/".k1-importing","K1P");
+    save(primary/".k1-unpacking","unknown");
+    fails();
+    require(read(primary/".k1-unpacking")=="unknown","Partial marker authorized cleanup");
+    fs::remove(primary/".k1-unpacking");
+    save(primary/".k1-importing","K1PACK01\n");
+    fails();
+    require(read(primary/"dialog.tlk")=="partial" && read(primary/"chitin.key")=="different" &&
+            read(slot)=="save","Interrupted import replaced conflicting resources");
 }
 
 // One Copy stream and one file. Use the two-byte 7z size encoding for
@@ -183,6 +244,7 @@ void split_import(const fs::path& temp){
 }
 void test_install(const std::filesystem::path& temp){
     split_import(temp);
+    partial_copy(temp);
     auto state=temp/"LocalState";fs::create_directory(state);
     auto zip=state/"KOTOR1_PC.zip";
     auto dest=state/"KOTOR1_PC";

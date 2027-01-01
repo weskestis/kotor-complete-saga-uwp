@@ -217,5 +217,25 @@ void test_controller_pc(const std::filesystem::path& root){
     need(ally.target==opponent,"Passive suppressed an explicit order");
     press(&Buttons::right);
     need(!g.party_ai,"Restore attack mode");
+    // Isolate the pending travel step using the Hawk's original boarding
+    // waypoint. Walking backward across the departure trigger must not also
+    // walk the player off the ship after the camera turns around.
+    pad.open(Panel::Play);
+    g.transition={"ebo_m12aa","K_EBN_RAMP_ENTRANCE",{}};
+    Buttons held;
+    held.forward=-1;
+    for(int j=0;j<16;++j)frame(held);
+    const auto ramp=g.get(g.find("K_EBN_RAMP_ENTRANCE"));
+    need(g.code=="ebo_m12aa"&&ramp&&pad.panel==Panel::Play,"Held stick reactivated the ship exit");
+    const auto& aboard=g.entities.at(g.leader).pose;
+    need(std::hypot(aboard.x-ramp->pose.x,aboard.y-ramp->pose.y)<.1f,"Moved on arrival with stick held");
+    const auto bearing=pad.yaw;
+    held.forward=0;held.side=1;held.yaw=1;
+    frame(held);
+    need(pad.yaw!=bearing&&std::hypot(aboard.x-ramp->pose.x,aboard.y-ramp->pose.y)<.1f,
+         "Stick guard blocked the camera or released on a change of direction");
+    frame();
+    walk(3);
+    need(std::hypot(aboard.x-ramp->pose.x,aboard.y-ramp->pose.y)>.4f,"Movement did not resume at neutral");
     std::cout<<"Controller replay passed through character creation, locker, equipment, party, first door and corridor.\n";
 }

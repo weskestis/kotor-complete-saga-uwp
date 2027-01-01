@@ -35,7 +35,10 @@ original game and earlier saves in their original location.
 3. Launch K1 Native or press A to check again. If interrupted, leave the
    same archive in place and relaunch. Existing files are checked before
    the import resumes. After a complete import, the app reads KOTOR1_PC.
-   A partial K1PC.k1pack opens the old room preview only.
+   If a manual copy of KOTOR1_PC is incomplete, the importer leaves it in
+   place and installs to KOTOR1_PC_Recovery. Leave enough free space for
+   the separate 3.7 GB installation. A partial K1PC.k1pack opens the old
+   room preview only.
 
 4. Pick New Game. The default choices are playable. Use LB/RB to switch
    pages, the D-pad to edit, Y for recommendations and Menu to start.
@@ -44,7 +47,8 @@ original game and earlier saves in their original location.
    through long lists. Options adjusts sound, vibration and camera speed.
    Movies replays unlocked cinematics. A or B skips the current movie.
 
-5. Use the left stick to move and the right stick to look. Click the left
+5. Use the left stick to move and the right stick to look. Let the left
+   stick return to center after entering a new area. Click the left
    stick for the map and the right stick for actions. Select a target with
    LB/RB. A interacts or attacks. X attempts security on locks or attacks
    a destructible device. If a lock can be bashed after a failed security
@@ -70,6 +74,8 @@ original game and earlier saves in their original location.
    selects the slot on the title and pause screens. Keep backups of this
    folder before uninstalling or changing builds. Native saves use an
    evolving format. Retail PC saves and other ports use different formats.
+   If a slot and its automatic backup both fail to open, you stay in the
+   current menu. Pick a different slot or resume your paused game.
 
 If the app closes, look in LocalState for K1Startup.txt. After a relaunch,
 the earlier run is in K1Previous.txt. These short logs record milestones and

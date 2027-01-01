@@ -418,7 +418,7 @@ public:
     }
     static void validate(const std::map<std::string,U64>& paths) {
         for (const char* s : {"dialog.tlk","chitin.key",
-             "data/models.bif","data/scripts.bif","data/2da.bif","data/templates.bif",
+             "data/models.bif","data/scripts.bif","data/2da.bif","data/templates.bif","data/layouts.bif",
              "modules/end_m01aa.rim","modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim",
              "texturepacks/swpc_tex_gui.erf","texturepacks/swpc_tex_tpa.erf","data/sounds.bif",
              "streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik","movies/01a.bik"}) {
@@ -610,16 +610,58 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
     log << "KOTOR I import complete, " << reader.items.size() << " files, " << done << " bytes." << std::endl;
     if (progress) progress(100,"KOTOR I installed");
 }
+
+// A manually copied KEY/TLK pair can arrive well before its BIFs and RIMs.
+// Match the case-insensitive and flat Device Portal layouts of the loaders.
+// Movies and music are optional for an already installed campaign.
+bool ready(const fs::path& root) {
+    if(!isFolder(root) || existsHere(root/".k1-importing"))return false;
+    auto child=[](const fs::path& dir,const char* name){
+        const auto direct=dir/name;
+        if(existsHere(direct))return direct;
+        for(const auto& file:fs::directory_iterator(dir)){
+            const auto key=file.path().filename().generic_u8string();
+            if(lower(std::string(key.begin(),key.end()))==name)return file.path();
+        }
+        return direct;
+    };
+    auto present=[&](const fs::path& dir,const char* name){
+        const auto file=child(dir,name);
+        return plain(file) && fs::file_size(file)>0;
+    };
+    if(!present(root,"chitin.key") || !present(root,"dialog.tlk"))return false;
+    const auto data=child(root,"data");
+    const bool nested=isFolder(data);
+    for(const char* name:{"models.bif","scripts.bif","templates.bif","2da.bif","layouts.bif"}){
+        const auto& folder=nested && existsHere(child(data,name)) ? data : root;
+        if(!present(folder,name))return false;
+    }
+    const auto modules=child(root,"modules");
+    const bool paired=isFolder(modules) && (existsHere(child(modules,"end_m01aa.rim")) ||
+                                            existsHere(child(modules,"end_m01aa_s.rim")));
+    const auto& folder=paired ? modules : root;
+    return present(folder,"end_m01aa.rim") && present(folder,"end_m01aa_s.rim");
+}
 } // namespace bundle
 
 
 fs::path install_game(const fs::path& state,Progress progress) {
     using namespace bundle;
-    const auto dest=state/"KOTOR1_PC";
-    for(const auto& directory : {state/"KOTOR1",dest,state}) {
-        if(isFolder(directory) && !existsHere(directory/".k1-importing") &&
-           plain(directory/"chitin.key") && plain(directory/"dialog.tlk")) return directory;
-    }
+    const auto primary=state/"KOTOR1_PC",recovery=state/"KOTOR1_PC_Recovery";
+    for(const auto& directory : {state/"KOTOR1",primary,state,recovery})
+        if(ready(directory))return directory;
+    const auto marked=[](const fs::path& p){return isFolder(p) && existsHere(p/".k1-importing");};
+    // Only a recognized marker authorizes resuming a previous extraction.
+    // Never merge an archive into an unmarked user directory. A failed
+    // recovery can itself be resumed, even if the original was moved.
+    auto destination=[&]{
+        if(marked(primary))return primary;
+        if(marked(recovery))return recovery;
+        if(!isFolder(primary) || fs::is_empty(primary))return primary;
+        require(!existsHere(recovery) || (isFolder(recovery) && fs::is_empty(recovery)),
+                "KOTOR1_PC and KOTOR1_PC_Recovery both contain incomplete data. Move one aside and retry.");
+        return recovery;
+    };
     bool single=existsHere(state/partName(1,true));
     bool split=existsHere(state/partName(1,false));
     Source src;
@@ -644,12 +686,13 @@ fs::path install_game(const fs::path& state,Progress progress) {
         if (package.empty() && parts.empty()) {
             for(unsigned i=2;i<=64;++i)
                 require(!existsHere(state/partName(i,false)), "Missing KOTOR1_01.k1pack.");
-            require(!existsHere(dest/".k1-importing"),"Restore the data archive to resume installation.");
+            require(!marked(primary) && !marked(recovery),"Restore the data archive to resume installation.");
             return {};
         }
         if(lower(package.extension().string())==".zip"){
             if(progress)progress(0,"Reading game ZIP");
             Reader zip(package);
+            const auto dest=destination();
             std::ostringstream log;
             install(zip,dest,log,progress);
             return dest;
@@ -662,6 +705,7 @@ fs::path install_game(const fs::path& state,Progress progress) {
     require(single!=split, "Supply KOTOR1.k1pack or all numbered KOTOR1 parts together.");
     if(progress) progress(0,"Checking game files");
     Reader reader(state,single,src);
+    const auto dest=destination();
     std::ostringstream log;
     install(reader,dest,log,progress);
     return dest;

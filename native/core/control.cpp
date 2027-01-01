@@ -7,6 +7,7 @@ namespace k1 {
 namespace {
 float distance(const Pose& a,const Pose& b){return std::hypot(a.x-b.x,a.y-b.y);}
 bool hostile(int reputation){return reputation>=0&&reputation<=10;}
+constexpr float stick_dead_zone=.02f;
 }
 unsigned MenuRepeat::update(unsigned direction,float dt){
     if(!direction || direction!=prior){
@@ -507,7 +508,7 @@ void Control::move(const Buttons& input,float dt){
     pitch=std::clamp(pitch+input.pitch*dt*1.45f,-.74f,.38f);
     float f=input.forward,r=input.side;
     const float length=std::hypot(f,r);
-    if(length<.02f)return;
+    if(wait_for_neutral||length<stick_dead_zone)return;
     auto mod=g.magic.stats(g.leader);
     if(mod.rooted||mod.disabled)return;
     auto& leader=g.entities.at(g.leader);
@@ -714,6 +715,8 @@ void Control::process_orders(float dt){
 }
 void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
+    const bool walking=std::hypot(p.forward,p.side)>=stick_dead_zone;
+    if(!walking)wait_for_neutral=false;
     if(timeout>0&&!(failed_lock&&g.talk.cursor.active))timeout=std::max(0.f,timeout-dt);
     if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
     if(panel==Panel::Map){
@@ -781,7 +784,13 @@ void Control::step(const Buttons& p,float dt) {
         auto revision=s.revision;
         s.travel();
         // A film may be queued either before or after a module load.
-        if(s.revision!=revision)reset_view();
+        if(s.revision!=revision){
+            reset_view();
+            // The new camera may face a different direction. On the Hawk
+            // the return trigger is less than a metre behind the arrival
+            // point. Keep camera and UI input live while the stick recentres.
+            wait_for_neutral=walking;
+        }
         if(!g.movies.empty())return;
     }
     if(!g.movies.empty())return;
