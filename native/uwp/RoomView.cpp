@@ -52,8 +52,10 @@ ComPtr<ID3D11Buffer> buffer(ID3D11Device* device, UINT bind, UINT size, const vo
 struct Frame {
     XMFLOAT4X4 viewProjection;
     XMFLOAT4 eye, forward, right, up;
+    XMFLOAT4 fogData{0,0,0,0},atmosphere{1,1,1,0};
+    XMFLOAT4 filterTint{1,1,1,-1},display{0,0,0,0};
 };
-static_assert(sizeof(Frame) == 128);
+static_assert(sizeof(Frame) == 192);
 static_assert(sizeof(Position) == 3 * sizeof(float));
 static_assert(sizeof(Surface) == 7 * sizeof(float));
 static_assert(sizeof(Influence)==24 && offsetof(Influence,weights)==8);
@@ -63,8 +65,9 @@ struct Material {
     XMFLOAT4 tilt{1,0,1,0};
     XMFLOAT4 surfaceMode{1,0,0,0};
     materials::Illumination lights{};
+    XMFLOAT4 bump{-1,0,1,0},offsetUV{0,0,0,0};
 };
-static_assert(sizeof(Material)==160 && sizeof(materials::Vertex)==64);
+static_assert(sizeof(Material)==192 && sizeof(materials::Vertex)==64);
 struct Draw {
     UINT start=0, count=0, frames=1, fps=0;
     int object=-1;
@@ -72,6 +75,9 @@ struct Draw {
     Blend blend=Blend::Opaque;
     bool decal=false;
     std::array<ID3D11ShaderResourceView*,3> inputs{};
+    ID3D11ShaderResourceView* normal=nullptr;
+    UINT bumpFrames=1,bumpFps=0;
+    float scrollU=0,scrollV=0,jitter=0,jitterSpeed=0;
     Position center{};
     float radius=0;
     RoomJoint joint{};
@@ -205,6 +211,7 @@ struct RoomView::Impl {
     std::map<std::string,ComPtr<ID3D11ShaderResourceView>> textures;
     std::vector<Draw> batches;
     std::vector<Instance> instances;
+    AreaEnvironment environment;
     std::vector<PointLight> areaLights,restLights;
     std::vector<materials::Illumination> actorLights;
     std::vector<Emitter> emitters,restEmitters;
@@ -291,8 +298,8 @@ struct RoomView::Impl {
         }
     }
 
-    void resize(UINT w, UINT h) {
-        if (width == w && height == h) return;
+    void resize(UINT w, UINT h,bool offscreen) {
+        if (width == w && height == h && offscreen==(surface.Get()!=nullptr)) return;
         // Drop old buffers before a 4K allocation. Retry on the next call if
         // allocation fails, keeping all size-independent resources intact.
         width = height = 0;
@@ -306,7 +313,7 @@ struct RoomView::Impl {
         desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> texture;
-        if (batches.empty()) {
+        if (offscreen) {
             check(device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf()), "Cannot allocate normal and depth texture");
             check(device->CreateRenderTargetView(texture.Get(), nullptr, surface.GetAddressOf()), "Cannot bind room surface");
             check(device->CreateShaderResourceView(texture.Get(), nullptr, surfaceInput.GetAddressOf()), "Cannot sample room surface");
@@ -385,9 +392,17 @@ struct RoomView::Impl {
                 }
             }
             if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
+            if(draw.bumpFrames>1) data.bump.y=float(std::uint64_t(elapsed*draw.bumpFps)%draw.bumpFrames);
+            if(draw.scrollU!=0 || draw.scrollV!=0 || draw.jitter!=0) {
+                const float time=static_cast<float>(elapsed);
+                const float phase=time*draw.jitterSpeed*6.2831853f;
+                data.offsetUV.x=draw.scrollU*time+draw.jitter*std::sin(phase);
+                data.offsetUV.y=draw.scrollV*time+draw.jitter*std::sin(phase*1.34f);
+            }
             ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
             ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
             ctx->PSSetShaderResources(0,3,draw.inputs.data());
+            ctx->PSSetShaderResources(3,1,&draw.normal);
             ctx->DrawIndexed(draw.count,draw.start,0);
         };
         const auto& f=view.forward;
@@ -441,8 +456,8 @@ struct RoomView::Impl {
             submit(draw);
         }
         effects(ctx,view,objects,static_cast<float>(elapsed));
-        ID3D11ShaderResourceView* nulls[3]{};
-        ctx->PSSetShaderResources(0,3,nulls);
+        ID3D11ShaderResourceView* nulls[4]{};
+        ctx->PSSetShaderResources(0,4,nulls);
         ctx->VSSetShaderResources(0,1,nulls);
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffffu);
         ctx->OMSetDepthStencilState(nullptr,0);
@@ -500,6 +515,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     raster.SlopeScaledDepthBias=-.5f;
     check(device->CreateRasterizerState(&raster,next->decal.GetAddressOf()),"Cannot create decal state");
     next->instances=mesh.instances;
+    next->environment=mesh.environment;
     next->areaLights=mesh.lights;
     next->actorLights.resize(mesh.instances.size());
     next->emitters=mesh.emitters;
@@ -542,6 +558,9 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             Draw draw;
             draw.start=part.start; draw.count=part.count;
             draw.object=part.object;
+            draw.scrollU=part.scrollU;draw.scrollV=part.scrollV;
+            draw.jitter=part.jitter;draw.jitterSpeed=part.jitterSpeed;
+            draw.data.surfaceMode.z=part.fog ? 1.f : 0.f;
             draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
             if(draw.object>=0) draw.data.rotation.w=static_cast<float>(next->offsets[static_cast<UINT>(draw.object)]);
             else if(part.joint.room) {
@@ -560,6 +579,18 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
                 if(env!=mesh.textures.end() && env->second.cube) {
                     modes.z=1;
                     draw.inputs[2]=next->textures.at(env->first).Get();
+                }
+                if(image.waterAlpha>=0) {
+                    draw.data.bump.x=image.waterAlpha;
+                    if(image.waterAlpha<1) draw.blend=Blend::Alpha;
+                }
+                const auto normal=mesh.textures.find(image.bump);
+                if(normal!=mesh.textures.end() && !normal->second.cube) {
+                    draw.normal=next->textures.at(normal->first).Get();
+                    draw.data.bump.z=normal->second.bumpScale;
+                    draw.data.bump.w=1;
+                    draw.bumpFrames=normal->second.slices;
+                    draw.bumpFps=normal->second.fps;
                 }
             }
             if(auto lm=mesh.textures.find(part.lightmap);lm!=mesh.textures.end() && !lm->second.cube) {
@@ -592,8 +623,26 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     if (!width || !height) return;
     if (!ctx || !target || !ready()) throw std::runtime_error("Missing room render target or geometry");
     auto& r = *impl_;
-    r.resize(width, height);
-    const auto data = makeFrame(camera, width, height);
+    const auto& env=r.environment;
+    const bool filter=!r.batches.empty() && camera.effect>=0 &&
+        static_cast<std::size_t>(camera.effect)<env.video.size();
+    const bool offscreen=filter || r.batches.empty();
+    r.resize(width, height,offscreen);
+    auto data = makeFrame(camera, width, height);
+    const auto ambient=env.ambient;
+    const float average=(ambient.x+ambient.y+ambient.z)/3.f;
+    if(average>.001f)
+        data.atmosphere={1+ambient.x-average,1+ambient.y-average,1+ambient.z-average,0};
+    if(env.fogFar>env.fogNear+.01f) {
+        data.fogData={env.fog.x,env.fog.y,env.fog.z,env.fogNear};
+        data.atmosphere.w=1/(env.fogFar-env.fogNear);
+    }
+    if(filter) {
+        const auto& fx=env.video[static_cast<std::size_t>(camera.effect)];
+        data.filterTint={fx.tint.x,fx.tint.y,fx.tint.z,fx.saturation};
+        data.display.x=fx.scanNoise ? 1.f : 0.f;
+        data.display.y=std::chrono::duration<float>(std::chrono::steady_clock::now()-r.began).count();
+    }
     const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
     if(objects && objects->size()!=r.instances.size()) throw std::runtime_error("Scene poses do not match models");
     const UINT strides[]={sizeof(Position),sizeof(Surface),sizeof(Influence)}, offsets[3]{};
@@ -604,7 +653,7 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     ctx->RSSetState(r.twoSided.Get());
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
     ctx->OMSetDepthStencilState(nullptr, 0);
-    ID3D11RenderTargetView* destination=r.batches.empty() ? r.surface.Get() : target;
+    ID3D11RenderTargetView* destination=offscreen ? r.surface.Get() : target;
     const float background[4]={.013f,.021f,.032f,1.f};
     ctx->OMSetRenderTargets(1,&destination,r.depth.Get());
     ctx->ClearRenderTargetView(destination,r.batches.empty() ? clear : background);
@@ -623,13 +672,14 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     if(!r.batches.empty()) {
         r.render(ctx,data,objects ? *objects : r.instances);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
-        return;
+        if(!filter) return;
+    } else {
+        ID3D11SamplerState* samplers[]={r.repeat.Get(),r.clamp.Get()};
+        ctx->PSSetSamplers(0,2,samplers);
+        Material fallback{};
+        ctx->UpdateSubresource(r.material.Get(),0,nullptr,&fallback,0,0);
+        ctx->DrawIndexed(r.count, 0, 0);
     }
-    ID3D11SamplerState* samplers[]={r.repeat.Get(),r.clamp.Get()};
-    ctx->PSSetSamplers(0,2,samplers);
-    Material fallback{};
-    ctx->UpdateSubresource(r.material.Get(),0,nullptr,&fallback,0,0);
-    ctx->DrawIndexed(r.count, 0, 0);
 
     // Full-screen triangle covers the entire back buffer, including the
     // zero-depth background. Release both bindings before the D2D overlay.

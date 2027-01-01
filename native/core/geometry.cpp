@@ -260,6 +260,14 @@ struct Model {
         Section part;
         part.start=static_cast<std::uint32_t>(scene.indices.size());
         part.object=object;
+        part.fog=mdl.data[83]!=0;
+        part.background=mdl.data[h+310]!=0;
+        if(mdl.dword(h+232)) {
+            part.scrollU=mdl.number(h+236);
+            part.scrollV=mdl.number(h+240);
+            part.jitter=mdl.number(h+244);
+            part.jitterSpeed=mdl.number(h+248);
+        }
         properties(h-80,[&](unsigned type,Size at,Size) {
             if(type==132) part.opacity=std::clamp(mdl.number(at),0.f,1.f);
         });
@@ -386,7 +394,10 @@ void resolve(Geometry& scene,TextureSource& source,Size start) {
     };
     for(Size i=start;i<scene.sections.size();++i) {
         const auto& part=scene.sections[i];
-        if(auto image=get(part.base)) get(image->environment);
+        if(auto image=get(part.base)) {
+            get(image->environment);
+            get(image->bump);
+        }
         get(part.lightmap);
     }
     for(const auto& fx:scene.emitters) get(fx.texture);
@@ -487,6 +498,10 @@ void append_models(Geometry& scene,const Resources& db,
             const auto base=scene.vertices.size();
             const auto hook=decode(scene,db.read(spec.body,2002),db.read(spec.body,3008),{},id,spec.skin);
             if(!spec.head.empty()) decode(scene,db.read(spec.head,2002),db.read(spec.head,3008),hook.head,id,spec.face);
+            // Use the head and body before attachments. A raised blade, a
+            // shoulder weapon, or a wing must not reset camera framing.
+            float height=0;
+            for(auto n=base;n<scene.vertices.size();++n) height=std::max(height,scene.vertices[n].z);
             if(hook.hasRight && !spec.rightHand.empty())
                 decode(scene,db.read(spec.rightHand,2002),db.read(spec.rightHand,3008),hook.right,id);
             if(hook.hasLeft && !spec.leftHand.empty())
@@ -496,7 +511,7 @@ void append_models(Geometry& scene,const Resources& db,
             auto motion=scene.indices.size()>first ?
                 load_motion(scene.animations,db,spec) : std::shared_ptr<const Motion>{};
             require(!motion || motion->influences().size()==scene.vertices.size()-base,"Rig does not match model");
-            scene.rigs.push_back({static_cast<std::uint32_t>(base),std::move(motion),spec.body});
+            scene.rigs.push_back({static_cast<std::uint32_t>(base),std::move(motion),spec.body,height});
             scene.instances.push_back(pair.second);
         }
         TextureSource source(db);
@@ -511,5 +526,11 @@ void append_models(Geometry& scene,const Resources& db,
 
 void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance) {
     append_models(scene,db,{{model,instance}});
+}
+float model_height(const Geometry& scene,const std::vector<std::uint32_t>& actors,std::uint32_t actor) {
+    auto it=std::find(actors.begin(),actors.end(),actor);
+    const auto slot=static_cast<std::size_t>(it-actors.begin());
+    if(it==actors.end() || slot>=scene.rigs.size() || scene.rigs[slot].height<.1f) return 1.8f;
+    return std::clamp(scene.rigs[slot].height,.3f,8.f);
 }
 } // namespace k1

@@ -13,6 +13,11 @@ void face(Pose& a,const Pose& b){
     float length=dist(a,b);
     if(length>.001f){a.dir_x=(b.x-a.x)/length;a.dir_y=(b.y-a.y)/length;}
 }
+void change_open_state(Campaign& game,Entity& e,bool open){
+    if(e.open==open)return;
+    e.last_user=game.leader;e.open=open;
+    game.run(open?e.on_open:e.on_closed,e.id,{game.leader});
+}
 bool overlaps(const ObjectSpawn& area,const Pose& p){
     if(!area.contains(p.x,p.y))return false;
     auto lower=area.pose.z,upper=lower;
@@ -234,9 +239,25 @@ bool Campaign::task_step(Task& task,float dt) {
         advance(*actor,approach,delta);
         return now>=task.at || (away?dist(p,dest)>=range-.001f:dist(p,dest)<=range+.001f);
     }
-    if(n=="ActionOpenDoor"||n=="ActionCloseDoor"){open_object(who(0),n=="ActionOpenDoor");return true;}
+    if(n=="ActionOpenDoor"||n=="ActionCloseDoor"){
+        // A door can grant scripted passage to an authorized visitor while
+        // staying locked. Retrying the visitor's failed security check here
+        // would recursively invoke the same OnFailToOpen handler.
+        if(actor->kind==ObjectKind::Door&&who(0)==actor->id)
+            change_open_state(*this,*actor,n=="ActionOpenDoor");
+        else open_object(who(0),n=="ActionOpenDoor");
+        return true;
+    }
     if(n=="ActionInteractObject"){interact(who(0));return true;}
-    if(n=="ActionUnlockObject"){unlock(who(0));return true;}
+    if(n=="ActionUnlockObject"){
+        if(actor->id==who(0)&&(actor->kind==ObjectKind::Door||actor->kind==ObjectKind::Placeable)){
+            if(actor->locked){
+                actor->locked=false;
+                run(actor->on_unlock,actor->id,{leader});
+            }
+        }else unlock(who(0));
+        return true;
+    }
     if(n=="ActionLockObject"){if(auto e=get(who(0)))e->locked=true;return true;}
     if(n=="ActionAttack"){attack(actor->id,who(0));return true;}
     if(n=="ActionSurrenderToEnemies"){surrender(actor->id);return true;}
@@ -315,6 +336,10 @@ bool Campaign::unlock(Id id) {
     if(!key&&(e->key_required||pc->skills[6]<=0||pc->skills[6]+20<e->open_dc)){
         run(e->on_fail_to_open,id,{leader});
         if(!e->locked)return true;
+        if(busy()||!conversations.empty())return false;
+        if(auto q=queues.find(id);q!=queues.end()&&std::any_of(q->second.begin(),q->second.end(),
+           [id](const Task& t){return t.type=="ActionOpenDoor"&&!t.args.empty()&&t.args[0].object==id;}))
+            return false;
         notification="Locked";return false;
     }
     if(key&&e->remove_key)remove(key);
@@ -327,8 +352,7 @@ bool Campaign::open_object(Id id,bool open) {
     if(!e||e->open==open)return e!=nullptr;
     if(open&&e->locked&&!unlock(id))return false;
     if(open&&e->trap)if(auto pc=get(leader))trigger_trap(*e,*pc);
-    e->last_user=leader;e->open=open;
-    run(open?e->on_open:e->on_closed,id,{leader});
+    change_open_state(*this,*e,open);
     return true;
 }
 bool Campaign::interact(Id id) {
@@ -618,8 +642,39 @@ void Campaign::tick(float seconds) {
     float dt=std::clamp(seconds,0.f,.25f);
     now+=dt;
     magic.tick(*this,dt);
+    // During a paused scene, scripts can send several party members past
+    // a checkpoint and wait for the last one before resuming the dialogue.
+    std::array<std::pair<Id,Pose>,3> staging{};
+    if(talk.cursor.active&&talk.paused){
+        std::size_t i=0;
+        for(auto id:story.party)if(auto e=get(id);e&&i<staging.size())staging[i++]={id,e->pose};
+    }
     tick_tasks(dt);process_talk();
     if(talk.cursor.active&&talk.paused&&movies.empty()&&transition.module.empty()){
+        for(const auto& [member,previous]:staging){
+            auto actor=get(member);
+            if(!actor||!actor->active||actor->dying||!party_member(member))continue;
+            const auto position=actor->pose;
+            const float length=dist(previous,position);
+            if(length<.001f)continue;
+            const auto initial=next_id;
+            for(auto& [id,trigger]:entities){
+                if(id>=initial||!talk.paused||!movies.empty()||!transition.module.empty())break;
+                if(trigger.kind!=ObjectKind::Trigger||!trigger.active||trigger.removed||
+                   trigger.trap||!trigger.linked_module.empty())continue;
+                bool before=overlaps(trigger,previous),after=overlaps(trigger,position);
+                if(!before&&!after&&length<2.f&&crossed(trigger,previous,position)){
+                    run(trigger.on_enter,id,{member});
+                    run(trigger.on_exit,id,{member});
+                }else if(before!=after){
+                    if(member==leader){
+                        if(after)inside.insert(id);
+                        else inside.erase(id);
+                    }
+                    run(after?trigger.on_enter:trigger.on_exit,id,{member});
+                }
+            }
+        }
         tick_combat(dt);return;
     }
     // Also check at rest, after a script moved the controlled party

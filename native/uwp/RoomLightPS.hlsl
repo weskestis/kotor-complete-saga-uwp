@@ -7,6 +7,20 @@ float4 main(float4 pixel : SV_Position) : SV_Target
 {
     int2 here = int2(pixel.xy);
     float4 surface = surfaces.Load(int3(here, 0));
+    // Apply a security camera or droid view only to the color buffer.
+    // Dialog captions and HUD are composed after this pass.
+    [branch] if (filterTint.w >= 0)
+    {
+        float grey = dot(surface.rgb,float3(.299,.587,.114));
+        float3 color = lerp(grey.xxx,surface.rgb,filterTint.w) * filterTint.rgb;
+        if (display.x > 0)
+        {
+            float noise = frac(52.982 * frac(dot(pixel.xy,float2(.06711,.00584)) + floor(display.y * 24) * .032));
+            color *= 1 - .12 * (here.y & 1);
+            color += .07 * (noise - .5);
+        }
+        return float4(saturate(color),1);
+    }
     if (surface.w == 0) return float4(.018, .048, .078, 1);
 
     float3 normal = surface.xyz;

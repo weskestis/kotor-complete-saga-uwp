@@ -96,6 +96,7 @@ void Session::refresh(bool change_area) {
         if(match){drawn=game->model_revision;return;}
     }
     auto updated=load_geometry(*database,current.area);
+    apply_environment(updated,*database,current);
     for(const auto& [name,clip]:room_clips)play_room(updated,name,clip);
     if(mini.active())mini.append(updated);
     else append_models(updated,*database,models);

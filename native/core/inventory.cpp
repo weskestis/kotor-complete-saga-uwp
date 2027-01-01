@@ -37,6 +37,9 @@ int value_at(const TwoDA& table,int row,const char* key) {
 bool two_handed(const BaseItem& base) {
     return base.wield==3 || base.wield==5 || base.wield==6 || base.size>=4;
 }
+int alignment(const Entity& owner) {
+    return owner.alignment>=60?2:owner.alignment<=40?3:1;
+}
 void outfit_weapon(WeaponStats& w,const BaseItem& base,int type) {
     w.base_item=type;
     w.ranged=base.ranged;
@@ -46,8 +49,10 @@ void outfit_weapon(WeaponStats& w,const BaseItem& base,int type) {
     w.die=base.die;
     w.critical=base.critical;
     w.multiplier=base.multiplier;
+    w.damage_type=base.damage_type;
 }
 void finalize(WeaponStats& w) {
+    if(w.no_damage) {w.min_damage=w.max_damage=0;return;}
     w.min_damage=w.dice+w.flat;
     w.max_damage=w.dice*w.die+w.flat;
     for(auto [count,die]:w.bonus_dice) {
@@ -74,10 +79,30 @@ void award(Entity& e,int amount) {
 }
 }
 
+bool EquipmentStats::immune(int kind) const {
+    return kind>0 && static_cast<std::size_t>(kind)<immunities.size() && immunities[kind];
+}
+int EquipmentStats::save_modifier(int reason) const {
+    return reason>0 && static_cast<std::size_t>(reason)<save_elements.size()?save_elements[reason]:0;
+}
+int EquipmentStats::resist(int amount,int damage_type) const {
+    if(amount<=0)return 0;
+    int percent=0,soak=0;
+    for(std::size_t i=0;i<damage_percent.size();++i)if(damage_type&(1<<i)) {
+        percent=std::max(percent,damage_percent[i]);
+        soak=std::max(soak,damage_resist[i]);
+    }
+    int residual=static_cast<int>(std::int64_t(amount)*(100-std::clamp(percent,0,100))/100);
+    return std::max(0,residual-soak-reduction);
+}
+
 InventoryRules::InventoryRules(const Resources& db)
     :damage(db.table("iprp_damagecost")),monster(db.table("iprp_monstcost")),
      bonus(db.table("iprp_bonuscost")),melee(db.table("iprp_meleecost")),
-     penalty(db.table("iprp_neg10cost")),small_penalty(db.table("iprp_neg5cost")) {
+     penalty(db.table("iprp_neg10cost")),small_penalty(db.table("iprp_neg5cost")),
+     resist_(db.table("iprp_resistcost")),immune_(db.table("iprp_immuncost")),
+     spell_resist_(db.table("iprp_srcost")),hit_dc_(db.table("iprp_onhitdc")),
+     hit_duration_(db.table("iprp_onhitdur")) {
     const auto table=db.table("baseitems");
     bases.reserve(table.rows());
     for(std::size_t i=0;i<table.rows();++i) {
@@ -99,6 +124,7 @@ InventoryRules::InventoryRules(const Resources& db)
         b.die=std::clamp(num("dietoroll"),0,1000);
         b.critical=21-std::clamp(num("critthreat",1),1,20);
         b.multiplier=std::clamp(num("crithitmult",2),1,10);
+        b.damage_type=num("damageflags",1);
         b.ranged=num("rangedweapon")!=0;
         if (b.ranged) b.range=static_cast<float>(num("maxattackrange",2));
         b.max_stack=std::max(1,num("stacking",1));
@@ -131,22 +157,49 @@ void grant_class_feats(const Resources& db,Entity& actor) {
 }
 
 bool InventoryRules::allowed(const Entity& owner,const Entity& item) const {
+    return allowed_with(owner,item,owner.feats);
+}
+bool InventoryRules::allowed(const Campaign& game,const Entity& owner,const Entity& item,std::uint32_t replacing) const {
+    if(allowed(owner,item))return true;
+    // Count feats conferred by other worn equipment. A replaced implant
+    // cannot grant proficiency for its own replacement.
+    auto feats=owner.feats;
+    for(auto id:owner.inventory) {
+        auto e=game.get(id);
+        if(!e || e==&item || !e->equipped || e->equipped==replacing || e->owner!=owner.id)continue;
+        for(const auto& p:e->item.properties)
+            if(p.property==9 && applies(e->item,p))feats.push_back(p.subtype);
+    }
+    return feats.size()>owner.feats.size() && allowed_with(owner,item,feats);
+}
+bool InventoryRules::allowed_with(const Entity& owner,const Entity& item,const std::vector<int>& feats) const {
     if(owner.kind!=ObjectKind::Creature || item.kind!=ObjectKind::Item ||
        owner.removed || item.non_equippable || item.removed || item.item.stack<=0)return false;
     const auto& b=base(item.item.base_item);
-    if(!b.mask || (b.race==1 && owner.race==5) || (b.race==2 && owner.race!=5))return false;
+    // PC reconstruction 1021 / 1023. Proficiency All skips class, feat
+    // and alignment gates. The physiology and subrace checks still apply.
+    const bool unrestricted=has_feat(feats,93);
+    bool class_gate=false,class_match=false,race_gate=false,race_match=false;
+    bool universal_device=false;
+    if(!b.mask)return false;
     if(owner.subrace>=0 && owner.subrace<32 && (b.denied_subraces & (1u<<owner.subrace)))return false;
-    for(int f:b.required)if(!has_feat(owner.feats,f))return false;
-    const int align=owner.alignment>=60?2:owner.alignment<=40?3:1;
+    if(!unrestricted)for(int f:b.required)if(!has_feat(feats,f))return false;
+    const int align=alignment(owner);
     for(const auto& prop:item.item.properties) {
         if(!applies(item.item,prop))continue;
-        if(prop.property==43 && prop.subtype && prop.subtype!=align)return false;
-        if(prop.property==44 && std::none_of(owner.classes.begin(),owner.classes.end(),
-           [&](const SpawnClass& c){return c.id==prop.subtype;}))return false;
-        if(prop.property==45 && prop.subtype!=owner.race)return false;
-        if(prop.property==57 && !has_feat(owner.feats,prop.subtype))return false;
+        if(prop.property==10 && prop.subtype==129)universal_device=true;
+        if(prop.property==45) {race_gate=true;race_match|=prop.subtype==owner.race;}
+        if(unrestricted)continue;
+        if(prop.property==43 && prop.subtype!=align)return false;
+        if(prop.property==44) {
+            class_gate=true;
+            class_match|=std::any_of(owner.classes.begin(),owner.classes.end(),
+                [&](const SpawnClass& c){return c.id==prop.subtype;});
+        }
+        if(prop.property==57 && !has_feat(feats,prop.subtype))return false;
     }
-    return true;
+    if(!universal_device && b.race && !((b.race==1 && owner.race==6) || (b.race==2 && owner.race==5)))return false;
+    return (!class_gate || class_match) && (!race_gate || race_match);
 }
 
 std::uint32_t InventoryRules::slot(const Entity& owner,const Entity& item) const {
@@ -156,7 +209,26 @@ std::uint32_t InventoryRules::slot(const Entity& owner,const Entity& item) const
     return mask&(~mask+1u);
 }
 
-EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) const {
+std::uint32_t InventoryRules::slot(const Campaign& game,const Entity& owner,const Entity& item,bool alternate) const {
+    const auto& type=base(item.item.base_item);
+    // Slots 14-17 are hidden creature weapons and permanent hides.
+    auto mask=type.mask&0x3fffu;
+    if(!mask)return 0;
+    std::uint32_t taken=0;
+    const BaseItem* main=nullptr;
+    for(auto id:owner.inventory)if(auto held=game.get(id);held && held!=&item && held->owner==owner.id) {
+        taken|=held->equipped;
+        if(held->equipped==right_hand)main=&base(held->item.base_item);
+    }
+    if(!main || two_handed(*main) || two_handed(type) || main->ranged!=type.ranged)mask&=~left_hand;
+    if(!mask)return 0;
+    auto preferred=mask&(~mask+1u);
+    auto other=mask&~preferred;
+    if(other && (alternate || ((taken&preferred) && !(taken&other))))preferred=other&(~other+1u);
+    return allowed(game,owner,item,preferred)?preferred:0;
+}
+
+EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner,const Entity* target) const {
     EquipmentStats s;
     for(auto id:owner.inventory) {
         const auto* e=game.get(id);
@@ -168,10 +240,17 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
            (e->equipped==(1u<<16) && s.main.base_item<0)) hand=&s.main;
         if(e->equipped==left_hand || e->equipped==(1u<<14))hand=&s.off;
         if(hand)outfit_weapon(*hand,b,item.base_item);
+        if(e->equipped==2 && item.base_item>=38 && item.base_item<=43)
+            s.casting_mask|=1u<<(item.base_item-38);
+        if(hand && item.base_item>=8 && item.base_item<=10)s.casting_mask|=0x40u;
         s.armor+=b.armor;
         if(b.dex_cap>=0 && (s.dex_cap<0 || b.dex_cap<s.dex_cap))s.dex_cap=b.dex_cap;
         for(const auto& p:item.properties) {
             if(!applies(item,p))continue;
+            if((p.property==6 || p.property==12 || p.property==39) &&
+               p.subtype!=0 && (!target || alignment(*target)!=p.subtype))continue;
+            if((p.property==7 || p.property==13 || p.property==40) &&
+               (!target || target->race!=p.subtype))continue;
             int value=0;
             if(p.table==1)value=value_at(bonus,p.value,"value");
             if(p.table==2)value=value_at(melee,p.value,"value");
@@ -183,31 +262,68 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
                 if(index<s.abilities.size())s.abilities[index]+=value;
                 break;
             case 1: case 20: s.armor+=value;break;
-            case 5:
+            case 5: case 6: case 7:
                 if(hand) {hand->attack+=value;hand->flat+=value;}
                 break;
             case 9: s.feats.push_back(p.subtype);break;
-            case 11:
+            case 11: case 12: case 13: case 49:
                 if(hand) {
                     const int n=value_at(damage,p.value,"numdice");
                     const int die=value_at(damage,p.value,"die");
-                    if(n>0 && n<=100 && die>0 && die<=1000)hand->bonus_dice.emplace_back(n,die);
+                    auto& dice=p.property==49?hand->critical_dice:hand->bonus_dice;
+                    if(n>0 && n<=100 && die>0 && die<=1000)dice.emplace_back(n,die);
+                    else if(p.property==49 && p.value>=1 && p.value<=5)dice.emplace_back(p.value,1);
                     else if(p.value>=1 && p.value<=5)hand->flat+=p.value;
                 }
+                break;
+            case 14:
+                if(index<s.damage_percent.size())s.damage_percent[index]+=value_at(immune_,p.value,"value");
+                break;
+            case 15: if(hand)hand->flat+=value;break;
+            case 17:
+                if(index<s.damage_resist.size())s.damage_resist[index]=std::max(s.damage_resist[index],
+                    value_at(resist_,p.value,"amount"));
                 break;
             case 21: case 36:
                 if(index<s.skills.size())s.skills[index]+=value;
                 break;
+            case 24: {
+                // IPRP_IMMUNITY rows map to the distinct NWScript constants.
+                static constexpr int immunity[]={30,29,1,2,3,4,28,6,31,32};
+                if(index<std::size(immunity))s.immunities[immunity[index]]=true;
+                if(index==1)s.immunities[19]=true;
+                break;
+            }
+            case 25: s.resistance=std::max(s.resistance,value_at(spell_resist_,p.value,"value"));break;
             case 26: case 33:
+                if(!index)for(auto& v:s.saves)v+=value;
+                else if(index<s.save_elements.size())s.save_elements[index]+=value;
+                break;
+            case 27: case 34:
                 if(!index)for(auto& v:s.saves)v+=value;
                 else if(index<=s.saves.size())s.saves[index-1]+=value;
                 break;
             case 28: if(hand)hand->critical=std::max(1,2*hand->critical-21);break;
+            case 31: if(hand)hand->no_damage=true;break;
+            case 32:
+                if(hand) {
+                    HitProperty hit;
+                    hit.subtype=p.subtype;
+                    hit.dc=value_at(hit_dc_,p.value,"value");
+                    hit.parameter=p.parameter_value;
+                    if(p.parameter==1) {
+                        hit.rounds=value_at(hit_duration_,p.parameter_value,"durationrounds");
+                        hit.chance=value_at(hit_duration_,p.parameter_value,"effectchance");
+                    }
+                    hand->on_hit.push_back(hit);
+                }
+                break;
             case 35: s.regeneration+=value;break;
-            case 38: case 8: case 41:
+            case 38: case 39: case 40: case 8: case 41:
                 if(hand)hand->attack+=value;
                 else {s.main.attack+=value;s.off.attack+=value;}
                 break;
+            case 47: s.see_invisible=true;break;
             case 51:
                 if(hand) {
                     hand->dice=std::clamp(value_at(monster,p.value,"numdice"),0,100);
@@ -215,6 +331,7 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
                 }
                 break;
             case 54: s.force_regeneration+=value;break;
+            case 55: case 56: s.deflection+=value;break;
             default: break;
             }
         }
@@ -231,6 +348,14 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
     for(auto& save:s.saves)save+=tier(13,21,22);
     s.armor+=2*tier(104,105,106);
     s.armor+=2*tier(107,108,109);
+    s.can_deflect=(s.casting_mask&0x40u) && trained(55);
+    s.deflection+=trained(24)?6:trained(1)?3:0;
+    s.force_focus=trained(90)?4:trained(89)?2:trained(88)?1:0;
+    if(trained(123) || trained(124))s.reduction=2;
+    auto sentinel=tier(98,99,100);
+    if(sentinel>=1)s.immunities[4]=true;
+    if(sentinel>=2)s.immunities[12]=true;
+    if(sentinel>=3)s.immunities[6]=true;
     for(auto hand:{&s.main,&s.off}) {
         const auto& b=base(hand->base_item);
         if(trained(b.focus))++hand->attack;
@@ -242,7 +367,7 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner) c
     if(s.dual) {
         const int level=trained(85)?3:trained(9)?2:trained(3)?1:0;
         const bool balanced=base(s.off.base_item).size<=2 || base(s.main.base_item).wield==3;
-        s.main.attack+=-6+std::min(4,level*2)+(balanced?2:0);
+        s.main.attack+=-6+std::max(0,(level-1)*2)+(balanced?2:0);
         s.off.attack+=-10+level*2+(level?2:0);
     } else if(!s.main.two_handed) {
         const int dueling=trained(115)?3:trained(114)?2:trained(113)?1:0;
@@ -365,7 +490,7 @@ void Campaign::equip(Id owner,Id item,std::uint32_t slot) {
         return;
     }
     const auto& b=gear.base(e->item.base_item);
-    if((slot&(slot-1u)) || !(b.mask&slot) || !gear.allowed(*h,*e))return;
+    if((slot&(slot-1u)) || !(b.mask&slot) || !gear.allowed(*this,*h,*e,slot))return;
     if(owner!=e->owner) {
         if(!party_member(owner) || !party_member(e->owner))return;
     }

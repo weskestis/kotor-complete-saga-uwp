@@ -72,7 +72,7 @@ unsigned mip_count(U w,U h) {
     return n;
 }
 
-struct Animation { U x=1,y=1; bool cycle=false; };
+struct Animation { U x=1,y=1; bool cycle=false,bump=false; };
 Animation txi(Texture& out,const Bytes& bytes,Size offset) {
     require(offset<=bytes.size() && bytes.size()-offset<=65536,"Invalid texture metadata range");
     Animation anim;
@@ -86,6 +86,16 @@ Animation txi(Texture& out,const Bytes& bytes,Size offset) {
         if(field=="envmaptexture" || field=="bumpyshinytexture") {
             if(ref_ok(value)) out.environment=value;
             out.blend=Blend::Opaque;
+        } else if(field=="bumpmaptexture") {
+            if(ref_ok(value)) out.bump=value;
+        } else if(field=="isbumpmap") {
+            anim.bump=value=="1";
+        } else if(field=="wateralpha" || field=="bumpmapscaling") {
+            float f=0;
+            auto parsed=std::from_chars(value.data(),value.data()+value.size(),f);
+            if(parsed.ec!=std::errc{} || !std::isfinite(f)) continue;
+            if(field=="wateralpha") out.waterAlpha=std::clamp(f,0.f,1.f);
+            else out.bumpScale=std::clamp(f,0.f,16.f);
         } else if(field=="blending") {
             if(value=="additive") out.blend=Blend::Add;
             if(value=="punchthrough") out.blend=Blend::Cutout;
@@ -102,6 +112,38 @@ Animation txi(Texture& out,const Bytes& bytes,Size offset) {
         }
     }
     return anim;
+}
+
+// PC water normals originate in a tiled grayscale TGA and a separate
+// TXI. Differencing inside each tile keeps adjacent frames out of the
+// gradient. The atlas starts at the lower left in TGA storage order.
+void tile_frames(Texture& out,const Animation& anim) {
+    if(!anim.cycle || out.format!=PixelFormat::RGBA || out.levels!=1 || out.slices!=1) return;
+    require(anim.x*anim.y<=256 && !(out.width%anim.x) && !(out.height%anim.y),"Invalid TGA animation grid");
+    const U w=out.width/anim.x,h=out.height/anim.y;
+    Bytes frames(out.pixels.size());
+    for(U slice=0;slice<anim.x*anim.y;++slice) {
+        auto index=[&](U x,U y) {
+            return 4*(x+(slice%anim.x)*w+(y+(slice/anim.x)*h)*out.width);
+        };
+        auto height=[&](U x,U y){return out.pixels[index(x,y)]/255.f;};
+        for(U y=0;y<h;++y) for(U x=0;x<w;++x) {
+            auto* p=frames.data()+4*((slice*h+y)*w+x);
+            if(!anim.bump) {
+                std::memcpy(p,out.pixels.data()+index(x,y),4);
+                continue;
+            }
+            const auto dx=height((x+w-1)%w,y)-height((x+1)%w,y);
+            const auto dy=height(x,(y+h-1)%h)-height(x,(y+1)%h);
+            const auto mag=127.5f/std::sqrt(1+dx*dx+dy*dy);
+            p[0]=Byte(128.f+dx*mag);p[1]=Byte(128.f+dy*mag);
+            p[2]=Byte(127.5f+mag);p[3]=255;
+        }
+    }
+    out.width=w;
+    out.height=h;
+    out.slices=anim.x*anim.y;
+    out.pixels=std::move(frames);
 }
 } // namespace
 
@@ -274,8 +316,10 @@ Texture TextureSource::find(std::string ref) {
         }
         out=read_tga(bytes);
     }
-    const auto meta=overrides_.find(ref+".txi");
-    if(meta!=overrides_.end()) txi(out,loose(meta->second),0);
+    if(db_.has(ref,2022)) {
+        const auto animation=txi(out,db_.read(ref,2022),0);
+        tile_frames(out,animation);
+    }
     return out;
 }
 } // namespace k1

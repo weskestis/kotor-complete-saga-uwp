@@ -16,7 +16,10 @@ namespace motion { struct Library; }
 // +X. Positive pitch looks up. Vertical field of view is in degrees.
 struct RoomCamera {
     float x=0,y=0,z=0,yaw=0,pitch=0,roll=0,fov=67;
-    float near_clip=.05f,far_clip=750.f;
+    // Outdoor sky and space meshes extend beyond 2 km. Minigames set
+    // their own near and far ranges from the ARE camera parameters.
+    float near_clip=.05f,far_clip=4096.f;
+    int effect=-1; // Index in videoeffects.2da, negative disables the filter.
 };
 
 class Cinematic {

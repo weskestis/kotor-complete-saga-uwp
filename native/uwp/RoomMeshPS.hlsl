@@ -3,6 +3,7 @@
 Texture2DArray<float4> colorTexture : register(t0);
 Texture2DArray<float4> bakedTexture : register(t1);
 TextureCube<float4> environment : register(t2);
+Texture2DArray<float4> normalTexture : register(t3);
 SamplerState repeatSampler : register(s0);
 SamplerState clampSampler : register(s1);
 
@@ -36,6 +37,18 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     [branch] if (surfaceMode.y > 0) return base * spriteColor;
     if (dot(normal, normal) > .0001) n = normalize(normal);
     if (dot(n, viewer) < 0) n = -n;
+    if (bump.w > 0)
+    {
+        float3 dpdx = ddx(world), dpdy = ddy(world);
+        float2 dx = ddx(uv.xy), dy = ddy(uv.xy);
+        float3 tangent = dpdx * dy.y - dpdy * dx.y;
+        float3 bitangent = dpdy * dx.x - dpdx * dy.x;
+        float signUV = dx.x * dy.y < dy.x * dx.y ? -1 : 1;
+        tangent *= signUV * rsqrt(max(dot(tangent,tangent),1.e-22));
+        bitangent *= signUV * rsqrt(max(dot(bitangent,bitangent),1.e-22));
+        float3 detail = normalTexture.Sample(repeatSampler,float3(uv.xy,bump.y)).xyz * 2 - 1;
+        n = normalize(n * max(.1,detail.z) + bump.z * (tangent*detail.x + bitangent*detail.y));
+    }
     float3 light = 1;
     if (features.y > 0)
     {
@@ -47,7 +60,7 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         // Movable meshes do not include baked lightmap coordinates.
         float3 viewDir = viewer * rsqrt(max(dot(viewer,viewer), .001));
         float key = saturate(dot(n, normalize(float3(-.35,-.24,.75) + .35*viewDir)));
-        light = float3(.54,.57,.60) + key * float3(.66,.65,.60) + .18*saturate(dot(viewDir,n));
+        light = float3(.54,.57,.60) * atmosphere.xyz + key * float3(.66,.65,.60) + .18*saturate(dot(viewDir,n));
         float3 local = localLight(world,n,lights[0],lights[1]) + localLight(world,n,lights[2],lights[3]);
         light = light * (1 - .3*saturate(max(local.r,max(local.g,local.b)))) + local;
     }
@@ -56,9 +69,21 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     {
         // On reflective surfaces alpha is the inverse reflection weight.
         float3 direction = reflect(-viewer, n);
-        result += environment.Sample(clampSampler, direction).rgb * (1 - base.a);
+        float3 reflection = environment.Sample(clampSampler, direction).rgb;
+        if (bump.x >= 0)
+        {
+            float facing = saturate(dot(n,viewer) * rsqrt(max(dot(viewer,viewer),.001)));
+            result = lerp(result,reflection,.26 + .56 * pow(1 - facing, 3));
+        }
+        else result += reflection * (1 - base.a);
         base.a = 1;
     }
+    if (surfaceMode.z > 0)
+    {
+        float haze = saturate((length(viewer) - fogData.w) * atmosphere.w);
+        result = lerp(result,tint.w == 2 ? float3(0,0,0) : fogData.xyz,haze);
+    }
+    if (bump.x >= 0) return float4(result, bump.x * surfaceMode.x);
     if (tint.w > 2.5) clip(base.a - .5);
     if (tint.w < .5 && features.x > 0 && features.z == 0) clip(base.a - .001);
     float opacity = tint.w > .5 && tint.w < 2.5 ? base.a : 1.0;

@@ -131,6 +131,7 @@ void textures() {
     files.layout("roomcount 2\n**** 5 4 3\nleft 0 0 0");
     auto mdl=model();
     Bytes mdx(120);
+    mdl[12+83]=1;u32(mdl,header+232,1);f32(mdl,header+240,.125f);
     u32(mdl,8,120);
     u32(mdl,header+252,40); u32(mdl,header+256,39);
     u32(mdl,header+264,12); u32(mdl,header+272,24); u32(mdl,header+276,32);
@@ -143,6 +144,12 @@ void textures() {
     files.save("Override/left.mdx",mdx);
     tga[18]=0x81;
     files.save("Override/light.tga",tga);
+    Bytes heights(18);
+    heights[2]=3;heights[12]=6;heights[14]=2;heights[16]=8;
+    heights.insert(heights.end(),{50,50,50,0,128,255,50,50,50,0,128,255});
+    files.save("Override/ripple.tga",heights);
+    const std::string txi="isbumpmap 1\nbumpmapscaling .25\nproceduretype cycle\nnumx 2\nnumy 1\nfps 30";
+    files.save("Override/ripple.txi",Bytes(txi.begin(),txi.end()));
     // File ID and key order are not required to match in an ERF.
     Bytes erf(224);
     std::memcpy(erf.data(),"ERF V1.0",8);
@@ -158,6 +165,10 @@ void textures() {
     auto scene=k1::load_geometry(db,"scene");
     check(scene.rooms==1 && scene.sections.size()==1 && scene.textures.size()==2);
     check(scene.sections.at(0).base=="test" && scene.sections[0].lightmap=="light");
+    check(scene.sections.at(0).fog && scene.sections[0].scrollV==.125f);
+    auto normals=k1::TextureSource(db).find("Ripple");
+    check(normals.slices==2 && normals.width==3 && normals.height==2 && normals.fps==30 &&
+          normals.bumpScale==.25f && normals.pixels[0]==128 && normals.pixels[28]<64);
     check(scene.textures.at("test").pixels==mip.pixels);
     const auto& a=scene.surfaces.at(0);
     check(a.normal.y==1 && a.u==-.5f && a.v==2 && a.lightU==.25f && a.lightV==.75f);
@@ -337,6 +348,10 @@ void camera_collision() {
     check(!movement.visible({0,0,1},{0,1.8f,1}));
     movement.blockers[0].round=true;
     check(movement.visible({0,0,1},{0,1.8f,1}));
+    auto follow=movement.follow(scene,{0,0,0},1.8f,3.141593f,0);
+    check(follow.eye.y>1.8f && follow.eye.y<2.f && std::abs(follow.eye.z-1.35f)<.001f);
+    auto portrait=movement.portrait({0,1.7f,0},1.8f,0);
+    check(portrait.eye.y<2 && std::abs(portrait.eye.x)>.65f);
 }
 } // namespace
 
@@ -439,6 +454,14 @@ void test_geometry_pc(const std::filesystem::path& root) {
         for(auto point:actor.vertices) high=std::max(point.z,high);
         check(high>1.7f && high<1.9f);
         k1::append_model(actor,db,{"pmbam","","pmhc01","","w_blstrpstl_001"},{});
+        check(k1::model_height(actor,{25,27},25)==high && k1::model_height(actor,{25,27},27)==high);
+        if(db.has("lma_water01b",2022)) {
+            k1::TextureSource source(db);
+            auto water=source.find("lma_water01");
+            auto normal=source.find(water.bump);
+            check(water.waterAlpha==.75f && water.bump=="lma_water01b" && normal.width==32 &&
+                  normal.height==32 && normal.slices==64 && normal.fps==30 && normal.bumpScale==.3f);
+        }
         const auto& rig=actor.rigs.at(1);
         check(rig.motion && rig.motion->count()==99 && rig.motion->influences().size()==2118);
         check(std::abs(rig.motion->duration("walk")-1.06667f)<.001f &&
@@ -467,6 +490,12 @@ void test_geometry_pc(const std::filesystem::path& root) {
         }
         if(fs::exists(root/"modules"/"end_m01aa_s.rim") && db.has("m01aa_c01_cam",2002)) {
             const auto area=k1::load_module(root,"end_m01aa",&db);
+            k1::apply_environment(actor,db,area);
+            if(db.has("camerastyle",2017))
+                check(actor.environment.fov==55.f && actor.environment.distance==3.2f);
+            if(db.has("videoeffects",2017))
+                check(actor.environment.video.size()>=3 && actor.environment.video[0].scanNoise &&
+                      actor.environment.video[2].tint.x==2.4f);
             const auto dialog=k1::load_dialog(area,db,"m01aa_c01");
             k1::Cinematic movie;
             movie.prepare(db,dialog);

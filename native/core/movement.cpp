@@ -277,7 +277,7 @@ void Movement::rebuild(const Geometry& scene,const Resources* db) {
     };
     if(scene.sections.empty()) add(0,scene.indices.size(),-1);
     for(const auto& part:scene.sections) {
-        if(part.opacity<=0) continue;
+        if(part.opacity<=0 || (part.object<0 && part.background)) continue;
         const auto it=scene.textures.find(part.base);
         if(part.object<0 && it!=scene.textures.end() &&
            (it->second.blend==Blend::Add || it->second.decal)) continue;
@@ -366,6 +366,33 @@ Position Movement::camera(Position focus,Position desired,float clearance) const
     for(const auto& b:blockers) trace.hit(b);
     if(index_) index_->test(trace);
     return trace.end<distance ? focus+trace.direction*std::max(0.f,trace.end-.01f) : desired;
+}
+
+CameraFrame Movement::follow(const Geometry& scene,Position feet,float height,float yaw,float pitch) const {
+    const auto& style=scene.environment;
+    const auto focus=feet+V{0,0,style.height+.5f*height};
+    const float reach=std::max(style.distance,.72f*height);
+    const auto direction=V{std::sin(yaw)*std::cos(pitch),std::cos(yaw)*std::cos(pitch),std::sin(pitch)};
+    return {camera(focus,focus-direction*reach,.16f),yaw,pitch};
+}
+
+CameraFrame Movement::portrait(Position feet,float height,float facing) const {
+    const auto focus=feet+V{0,0,.82f*height};
+    const float reach=std::clamp(.76f*height,.7f,4.5f);
+    V eye=focus;
+    float best=-1;
+    // Try both shoulders before accepting a close crop. Every candidate
+    // uses the same wall trace, even when the speaking actor is in a corner.
+    for(float offset:{.24f,-.24f,.59f,-.59f,.95f,-.95f,1.4f,-1.4f,2.f,-2.f,3.141593f}) {
+        const auto v=V{std::sin(facing+offset),std::cos(facing+offset),.065f};
+        const auto point=camera(focus,focus+v*reach,.12f);
+        const auto distance=length(point-focus);
+        const float score=distance/reach-.07f*std::abs(offset);
+        if(score>best) {best=score;eye=point;}
+        if(distance>=reach*.98f) break;
+    }
+    const auto delta=focus-eye;
+    return {eye,std::atan2(delta.x,delta.y),std::atan2(delta.z,std::hypot(delta.x,delta.y))};
 }
 
 bool Movement::visible(Position from,Position to) const {

@@ -211,17 +211,19 @@ struct Effects::State {
         auto it=actors.find(id);
         return it==actors.end()?empty:it->second;
     }
-    bool immune(Id target,int kind) const {
+    bool immune(const Campaign& game,Id target,int kind) const {
         if(!kind)return false;
+        auto actor=game.get(target);
+        if(actor && game.gear.stats(game,*actor).immune(kind))return true;
         for(auto h:list(target)) {
             const auto& p=applied.at(h).part;
             if(p.type==15 && p.number()==kind) return true;
         }
         return false;
     }
-    bool blocked(Id target,const std::vector<Part>& parts) const {
+    bool blocked(const Campaign& game,Id target,const std::vector<Part>& parts) const {
         for(const auto& part:parts) {
-            if(immune(target,immunity(part))) return true;
+            if(immune(game,target,immunity(part))) return true;
             if(part.spell>=0) for(auto h:list(target)) {
                 const auto& spell=applied.at(h).part;
                 if(spell.type==73 && (spell.number()==part.spell || spell.number()==-1)) return true;
@@ -283,7 +285,14 @@ EffectStats Effects::stats(Id actor) const {
                 break;
             case 40:case 41:result.attack+=p.type==40?a:-a;break;
             case 42:case 43:result.damage+=p.type==42?a:-a;break;
-            case 46:case 47:result.armor+=p.type==46?a:-a;break;
+            case 46:case 47:
+                result.armor+=p.type==46?a:-a;
+                if(p.type==47) {
+                    int tier=p.feat==8 || p.feat==31?1:p.feat==19 || p.feat==20?2:
+                             p.feat==81 || p.feat==77?3:0;
+                    result.critical_tier=std::max(result.critical_tier,tier);
+                }
+                break;
             case 48:case 49:result.speed+=(p.type==48?a:-a)*.01f;break;
             case 50:case 51:
                 for(int j=0;j<3;++j)if(a==0 || a==j+1)result.saves[j]+=p.type==50?b:-b;
@@ -386,7 +395,7 @@ void Effects::State::attach(Campaign& game,Instance entry) {
 void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int mode,float seconds) {
     auto e=game.get(target);
     auto parts=recipe(handle);
-    if(!e || parts.empty() || blocked(target,parts))return;
+    if(!e || parts.empty() || blocked(game,target,parts))return;
     if(mode<0 || mode>2 || !std::isfinite(seconds))throw ncs::Error("Invalid effect duration");
     const auto group=make();
     for(auto p:parts) {
@@ -396,7 +405,8 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
         if(n=="EffectHeal") {
             if(!e->dying)e->hp=std::min(e->max_hp,e->hp+std::max(value,0));
         } else if(n=="EffectDamage") {
-            game.damage(target,owner.absorb(target,value,p.number(1),p.number(2)),p.creator,p.number(1));
+            int remaining=game.gear.stats(game,*e).resist(value,p.number(1));
+            game.damage(target,owner.absorb(target,remaining,p.number(1),p.number(2)),p.creator,p.number(1));
         } else if(n=="EffectDeath") {
             game.damage(target,e->hp+std::max(0,e->hardness),p.creator,8);
         } else if(n=="EffectResurrection") {
@@ -478,7 +488,56 @@ void Effects::tick(Campaign& game,float seconds) {
     }
     for(auto pair:expired)s.remove(pair.first,pair.second);
     // User scripts can add or remove effects recursively during a damage event.
-    for(auto h:hits)game.damage(h.target,absorb(h.target,h.amount,8),h.creator,8);
+    for(auto h:hits)if(auto actor=game.get(h.target)) {
+        int remaining=game.gear.stats(game,*actor).resist(h.amount,8);
+        game.damage(h.target,absorb(h.target,remaining,8),h.creator,8);
+    }
+}
+
+void Effects::on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& weapon) {
+    auto actor=game.get(attacker),target=game.get(victim);
+    if(!actor || !target || target->dying || target->kind!=ObjectKind::Creature)return;
+    auto& s=*state_;
+    auto saved=[&](int dc,int reason) {
+        int mod=saving_throw(game,*target,stats(victim),0)+game.gear.stats(game,*target).save_modifier(reason);
+        int die=roll(game,20);
+        return die==20 || (die>1 && die+mod>=dc);
+    };
+    auto attach=[&](const char* name,int rounds,std::vector<V> args={}) {
+        Instance entry;
+        entry.part.name=name;
+        entry.part.type=base_type(name);
+        entry.part.creator=attacker;
+        entry.part.args=std::move(args);
+        if(s.immune(game,victim,immunity(entry.part)))return;
+        entry.target=victim;
+        entry.group=s.make();
+        entry.duration=rounds>0?1:2;
+        entry.remaining=3.0*rounds;
+        s.attach(game,std::move(entry));
+    };
+    // All three Critical Strike / Sniper Shot tiers test Fortitude on a
+    // successful hit. Only the threat range changes at later tiers.
+    auto buff=stats(attacker);
+    if(buff.critical_tier) {
+        int ability=weapon.ranged?Int:Str;
+        int score=rating(*actor,game.gear.stats(game,*actor),buff,ability);
+        if(!saved(actor->level()+mod(score),0))attach("EffectStunned",2);
+    }
+    for(auto& prop:weapon.on_hit) {
+        if(prop.chance<100 && roll(game,100)>prop.chance)continue;
+        const int reason=prop.subtype==7?12:prop.subtype==2?18:prop.subtype==10?4:0;
+        if(saved(prop.dc,reason))continue;
+        switch(prop.subtype) {
+        case 1:attach("EffectStunned",std::max(1,prop.rounds));break;
+        case 2:attach("EffectParalyze",std::max(1,prop.rounds));break;
+        case 6:attach("EffectAbilityDecrease",2,{V::integer(prop.parameter),V::integer(1)});break;
+        case 7:attach("EffectPoison",0,{V::integer(prop.parameter)});break;
+        case 10:
+            if(!s.immune(game,victim,32))game.damage(victim,target->hp+std::max(0,target->hardness),attacker,8);
+            return;
+        }
+    }
 }
 
 bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id location,int meta,Id item) {
@@ -491,6 +550,11 @@ bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id lo
     if(script.empty() || !game.module.has(script,2010,game.db.get()))return false;
     const auto bonus_stats=stats(caster);
     const auto gear=game.gear.stats(game,*actor);
+    if(!cheat && !item) {
+        const auto required=static_cast<std::uint32_t>(hex_column(tab,spell,"requireitemmask"));
+        const auto forbidden=static_cast<std::uint32_t>(hex_column(tab,spell,"forbiditemmask"));
+        if((required && !(gear.casting_mask&required)) || (gear.casting_mask&forbidden))return false;
+    }
     const int cost=cheat || item?0:std::clamp(tab.integer(spell,"forcepoints",0),0,10000);
     if(!cheat && !item && (bonus_stats.disabled || actor->force+bonus_stats.temporary_force<cost))return false;
     int still=cost;
@@ -513,6 +577,7 @@ bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id lo
     power.caster=caster;power.target=target;power.id=spell;power.meta=meta;
     power.location=location;power.item=item;
     power.dc=5+actor->level()+mod(rating(*actor,gear,bonus_stats,Wis))+mod(rating(*actor,gear,bonus_stats,Cha));
+    if(!item && tab.integer(spell,"usertype")==1)power.dc+=gear.force_focus;
     power.harmful=!tab.get(spell,"forcehostile").empty();
     s.last_cast[caster]=power;
     s.failure[caster]=0;
@@ -693,8 +758,8 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         }
         return integer(0);
     }
-    if(n=="GetIsImmune")return integer(s.immune(obj(),num(1)));
-    if(n=="GetIsLinkImmune")return integer(s.blocked(obj(),s.recipe(obj(1))));
+    if(n=="GetIsImmune")return integer(s.immune(game,obj(),num(1)));
+    if(n=="GetIsLinkImmune")return integer(s.blocked(game,obj(),s.recipe(obj(1))));
     if(n=="GetIsPoisoned")return integer(stats(obj()).poisoned);
     if(n=="GetCurrentForcePoints" || n=="GetMaxForcePoints") {
         auto e=game.get(obj());
@@ -739,7 +804,8 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         if(!actor)return integer(0);
         auto save=saving_throw(game,*actor,stats(actor->id),index);
         if(n[0]=='G')return integer(save);
-        if(s.immune(actor->id,save_immunity(num(2))))return integer(2);
+        if(s.immune(game,actor->id,save_immunity(num(2))))return integer(2);
+        save+=game.gear.stats(game,*actor).save_modifier(num(2));
         int d=roll(game,20);
         return integer(d==20 || (d!=1 && save+d>=num(1)));
     }
@@ -747,15 +813,15 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         auto actor=game.get(obj(1));
         int damage=std::max(0,num());
         if(!actor)return integer(damage);
-        if(s.immune(actor->id,save_immunity(num(3))))return integer(0);
+        if(s.immune(game,actor->id,save_immunity(num(3))))return integer(0);
         int d=roll(game,20);
-        int save=saving_throw(game,*actor,stats(actor->id),1);
+        int save=saving_throw(game,*actor,stats(actor->id),1)+game.gear.stats(game,*actor).save_modifier(num(3));
         return integer(d==20 || (d!=1 && save+d>=num(2)) ? damage/2 : damage);
     }
     if(n=="ResistForce") {
         auto source=game.get(obj()),target=game.get(obj(1));
         if(!source || !target)return integer(0);
-        const auto dc=stats(target->id).resistance;
+        const auto dc=std::max(stats(target->id).resistance,game.gear.stats(game,*target).resistance);
         return integer(dc>0 && roll(game,20)+source->level()<dc);
     }
     if(n=="GetSpellId")return integer(current.id);

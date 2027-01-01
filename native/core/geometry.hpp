@@ -11,6 +11,7 @@
 namespace k1 {
 class Resources;
 class Motion;
+struct Module;
 struct AnimationCache;
 namespace motion { struct Library; }
 struct Position { float x = 0, y = 0, z = 0; };
@@ -59,6 +60,17 @@ struct RoomMotion {
 struct RoomJoint {
     std::uint32_t room=0,node=0; // Room is one-based, zero for static geometry.
 };
+struct VideoEffect {
+    Position tint{1,1,1};
+    float saturation=1;
+    bool scanNoise=false;
+};
+struct AreaEnvironment {
+    Position fog{},ambient{};
+    float fogNear=0,fogFar=0;
+    float distance=3.2f,pitch=-.122173f,height=.45f,fov=55.f;
+    std::vector<VideoEffect> video;
+};
 struct Section {
     std::uint32_t start=0, count=0;
     std::string base, lightmap;
@@ -66,6 +78,8 @@ struct Section {
     int object=-1;
     float opacity=1;
     RoomJoint joint{};
+    bool fog=true,background=false;
+    float scrollU=0,scrollV=0,jitter=0,jitterSpeed=0;
 };
 struct PointLight {
     Position origin{},color{1,1,1};
@@ -105,14 +119,18 @@ struct Geometry {
         std::uint32_t first;
         std::shared_ptr<const Motion> motion;
         std::string body{};
+        float height=1.8f;
     };
     std::vector<Rig> rigs;
     std::shared_ptr<AnimationCache> animations{};
     std::vector<std::shared_ptr<RoomMotion>> roomMotions;
+    AreaEnvironment environment{};
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
 bool play_room(Geometry& scene,const std::string& room,int animation,float speed=1.f,bool loop=true);
+void apply_environment(Geometry& scene,const Resources& db,const Module& module);
+float model_height(const Geometry& scene,const std::vector<std::uint32_t>& actors,std::uint32_t actor);
 // Model-local triangles of a hidden collision proxy, before placement.
 std::vector<Position> collision_mesh(const Resources& db,const std::string& model,
                                      const std::string& label="hitbump");

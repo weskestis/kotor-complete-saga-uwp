@@ -120,6 +120,7 @@ int wmain(int argc, wchar_t** argv) try {
     mesh.surfaces.resize(mesh.vertices.size());
     mesh.sections={{0,6,"red","lm"},{6,6,"blue","lm",{1,1,1},0}};
     mesh.instances.resize(1);
+    mesh.environment.video.push_back({{1,1,1},0,false});
     view.load(device.Get(),argv[1],mesh);
     const auto layered=frame();
     const auto redPixel=layered[80*240+60],mixPixel=layered[80*240+180];
@@ -127,6 +128,17 @@ int wmain(int argc, wchar_t** argv) try {
     need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
+    k1::RoomCamera monitor;
+    monitor.effect=0;
+    const auto filtered=frame(monitor);
+    const auto grey=filtered[80*240+60]&0xffffffu;
+    need(grey==0x262626u && frame()==layered,"Video effect or restoration");
+    mesh.environment.fogFar=4;
+    mesh.environment.fog={0,1,0};
+    view.load(device.Get(),argv[1],mesh);
+    need((frame()[80*240+60]&0xffffffu)==0x00ff00u,"Area fog");
+    mesh.environment={};
+    view.load(device.Get(),argv[1],mesh);
     mesh.instances.front().origin.x=-1.7f;
     auto moved=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
     need(moved[80*240+60]==mixPixel && moved[80*240+180]==redPixel,"Instance transform");

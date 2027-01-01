@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Optional longer regression against a private English installation. This
+// controller reads nearby poses to plan the next stick input. Only the live
+// engine changes the player, quest state, inventory, gates and party roster.
+#include "control.hpp"
+#include "chargen.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace k1;
+struct Replay {
+    Session& session;
+    Campaign& g;
+    Control pad;
+    unsigned films=0;
+    explicit Replay(Session& s):session(s),g(*s.game),pad(s) {
+        g.interface_command=[this](const ncs::Call& c){
+            if(pad.handle(c))return true;
+            return c.name=="SetDialogPlaceableCamera"||c.name=="DoSinglePlayerAutoSave"||
+                c.name=="SetLockHeadFollowInDialog"||c.name=="SetLockOrientationInDialog"||
+                c.name.substr(0,5)=="Music"||c.name.substr(0,7)=="Ambient"||
+                c.name.substr(0,11)=="SoundObject";
+        };
+        g.flush_interface();
+    }
+    ~Replay(){g.interface_command={};}
+    void check(bool ok,const std::string& what) const {
+        if(!ok)throw std::runtime_error("Controller replay at "+g.code+" / "+
+            std::to_string(g.now)+" s / "+what+" (panel "+std::to_string(int(pad.panel))+")");
+    }
+    void frame(Buttons input={}){
+        // The external video player consumes a film before the next game tick.
+        if(!g.movies.empty()){++films;g.movies.pop_front();}
+        else pad.step(input,.05f);
+        check(pad.panel!=Panel::Dead,"party defeated");
+    }
+    void press(bool Buttons::*member){Buttons p;p.*member=true;frame(p);}
+    void accept(){press(&Buttons::a);}
+    void wait(int frames){
+        while(frames-->0){
+            Buttons b;
+            b.menu=pad.panel==Panel::Roster||pad.panel==Panel::Tutorial;
+            auto& d=g.talk;
+            if(d.cursor.active&&!d.paused&&pad.elapsed>1)b.a=true;
+            if(g.code=="tar_m02af"&&d.responses.size()>1&&d.selected+1<d.responses.size()){
+                b.a=false;b.up=true;
+            }
+            frame(b);
+        }
+    }
+    Id find(const std::string& tag,int n=0) const{
+        auto id=g.find(tag,n);
+        check(id!=0,"missing target "+tag);
+        return id;
+    }
+    void face(Id id){
+        auto& p=g.entities.at(g.leader).pose;
+        auto& q=g.entities.at(id).pose;
+        float a=std::atan2(q.x-p.x,q.y-p.y)-pad.yaw;
+        a=std::atan2(std::sin(a),std::cos(a));
+        for(int step=0;step<28&&std::abs(a)>.001f;++step){
+            Buttons b;b.yaw=std::clamp(a/.1375f,-1.f,1.f);frame(b);
+            a-=b.yaw*.1375f;
+        }
+        for(int i=0;i<20&&pad.target!=id;++i)press(&Buttons::rb);
+    }
+    void forward(int frames){Buttons p;p.forward=1;while(frames-->0)frame(p);}
+    void direct(float dx,float dy){
+        Buttons b;
+        b.side=dx*std::cos(pad.yaw)-dy*std::sin(pad.yaw);
+        b.forward=dy*std::cos(pad.yaw)+dx*std::sin(pad.yaw);
+        frame(b);
+    }
+    void approach(Id id){
+        int idle=0;
+        for(int step=0;step<500;++step){
+            if(g.busy()||pad.panel==Panel::Roster||pad.panel==Panel::Tutorial){
+                if(g.talk.cursor.active&&g.talk.responses.size()>1)break;
+                wait(8);continue;
+            }
+            auto goal=g.get(id);
+            if(!goal)break;
+            auto probe=*g.get(g.leader);
+            auto p=probe.pose;probe.on_blocked.clear();
+            if(std::hypot(goal->pose.x-p.x,goal->pose.y-p.y)<1.85f)break;
+            if(g.advance(probe,goal->pose,.225f))
+                direct((probe.pose.x-p.x)/.225f,(probe.pose.y-p.y)/.225f);
+            else frame();
+            auto& q=g.entities.at(g.leader).pose;
+            if(std::hypot(q.x-p.x,q.y-p.y)<.01f){if(++idle>36)break;}else idle=0;
+        }
+    }
+    void interact(const std::string& tag,int delay){
+        auto id=find(tag);approach(id);face(id);
+        check(pad.target==id,"cannot focus "+tag);
+        accept();wait(delay);
+    }
+    void checkpoint(const std::filesystem::path& path){
+        check(!g.busy()&&g.can_save(),"save unavailable");
+        check(g.missing.empty()&&g.faults.empty(),"unhandled campaign command or script failure");
+        g.save(path);
+        std::cout<<"Controller checkpoint "<<g.code<<", level "<<g.get(g.player)->level()
+                 <<", "<<g.get(g.player)->xp<<" XP\n"<<std::flush;
+    }
+    void first_area(){
+        wait(520);
+        face(find("end_locker01"));forward(12);accept();
+        check(pad.panel==Panel::Container,"initial locker");
+        press(&Buttons::y);press(&Buttons::y);
+        press(&Buttons::down);accept();press(&Buttons::down);accept();
+        press(&Buttons::b);wait(450);
+        press(&Buttons::right);
+        auto first=find("end_door01");
+        face(first);forward(31);accept();wait(200);face(first);forward(53);wait(250);
+        forward(26);wait(320);
+        auto lock=find("end_door02");
+        approach(lock);wait(130);
+        press(&Buttons::right);wait(40);approach(lock);face(lock);
+        press(&Buttons::x);accept();wait(160);
+        check(g.get(lock)->open,"opening security check");
+        forward(32);wait(390);
+        interact("end_door05",260);interact("end_door10_cut2",550);
+        approach(find("end_door06",1));wait(520);
+        interact("end_door16",650);interact("end_door08",540);
+        press(&Buttons::up);press(&Buttons::x);
+        check(pad.panel==Panel::Training,"level up unavailable on bridge");
+        press(&Buttons::up);press(&Buttons::up);accept();
+        check(g.get(g.player)->level()==2,"level 2");
+        // Walk around the bridge pit with analog input.
+        constexpr float path[][2]={{30.8f,144.3f},{31.1f,148.3f},{32.7f,150.5f},{35.6f,150.8f},
+            {37.5f,150},{38.7f,146.3f},{38.8f,142.1f},{39,137.2f}};
+        for(auto& goal:path)for(int i=0;i<107;++i){
+            if(g.busy()){wait(24);continue;}
+            auto p=g.get(g.leader)->pose;
+            auto dx=goal[0]-p.x,dy=goal[1]-p.y;
+            auto dist=std::hypot(dx,dy);
+            if(dist<.22f)break;
+            direct(dx/dist,dy/dist);
+        }
+        face(find("end_door15"));accept();wait(160);
+        interact("end_door19",300);
+        interact("end_door10",35);
+        if(g.code=="end_m01aa"){face(find("end_door10"));accept();}
+        wait(290);
+        check(g.code=="end_m01ab","starboard transition");
+    }
+    void second_area(){
+        interact("end_sith03",180);interact("end_door01",340);
+        press(&Buttons::y);press(&Buttons::x);wait(95);
+        interact("FootLker",0);press(&Buttons::y);wait(40);
+        auto terminal=find("end_comp02");approach(terminal);face(terminal);face(terminal);accept();
+        check(g.talk.cursor.active&&g.talk.responses.size()>=2,"security panel");
+        press(&Buttons::down);accept();wait(22);
+        press(&Buttons::down);press(&Buttons::down);accept();wait(175);
+        interact("end_door05",90);interact("end_door04",250);
+        interact("end_pod",1410);
+        check(g.code=="tar_m02af"&&films>=2,"pod and cinematic transitions");
+    }
+    void raid(){
+        auto door=find("tar02_aptdoor");
+        approach(door);face(door);accept();wait(120);
+        if(g.code=="tar_m02af"){face(door);accept();}
+        wait(1400);
+        check(g.code=="tar_m02aa"&&g.story.party.size()==2,"apartment and party");
+        check(g.talk.data.resref=="tar02_postraid","raid did not finish");
+    }
+};
+}
+void test_story_pc(const std::filesystem::path& root,const std::filesystem::path& temporary){
+    using namespace k1;
+    auto s=load_session(root);
+    Chargen hero(*s.database,s.rules);
+    hero.set_name("Tester");s.hero=hero.hero;s.choice=hero.choice;
+    s.start(hero.name,hero.appearance(),[&](Entity& e){hero.apply(e);});
+    const auto slot=temporary/"story.k1save";
+    { Replay replay(s);replay.first_area();replay.checkpoint(slot); }
+    s.resume(slot);
+    { Replay replay(s);replay.second_area();replay.checkpoint(slot);replay.raid();replay.checkpoint(slot); }
+    s.resume(slot);
+    if(s.game->code!="tar_m02aa"||s.game->get(Campaign::player)->level()!=2)
+        throw std::runtime_error("Story save lost party progress");
+}

@@ -64,7 +64,7 @@ void Campaign::tick_combat(float dt) {
         if(e.cooldown>0)continue;
         const auto buff=magic.stats(e.id),protection=magic.stats(t->id);
         if(buff.disabled)continue;
-        const auto w=gear.stats(*this,e);
+        const auto w=gear.stats(*this,e,t);
         float dx=t->pose.x-e.pose.x,dy=t->pose.y-e.pose.y;
         auto distance=std::hypot(dx,dy);
         if(distance>.001f){e.pose.dir_x=dx/distance;e.pose.dir_y=dy/distance;}
@@ -77,7 +77,7 @@ void Campaign::tick_combat(float dt) {
             continue;
         }
         e.cooldown=3;e.anim_time=1.4f;e.animation=-3;
-        const auto defense=gear.stats(*this,*t);
+        const auto defense=gear.stats(*this,*t,&e);
         int dex=mod(t->abilities[Dex]+defense.abilities[Dex]+protection.abilities[Dex]);
         if(defense.dex_cap>=0)dex=std::min(dex,defense.dex_cap);
         const int ac=10+t->natural_ac+defense.armor+protection.armor+dex;
@@ -85,31 +85,64 @@ void Campaign::tick_combat(float dt) {
         for(const auto& cls:e.classes)
             if(cls.id>=0&&static_cast<std::size_t>(cls.id)<rules.classes.size()&&cls.level>0)
                 base+=rules.classes[cls.id].bonuses(static_cast<unsigned>(cls.level)).attack;
+        // The attacker's position must be behind the victim, or the victim
+        // must be unable to defend. Sneak dice never multiply on critical hits.
+        int sneak=0;
+        if(distance<=10&&!defense.immune(30)&&(protection.disabled||
+            e.stealth||buff.invisible||dx*t->pose.dir_x+dy*t->pose.dir_y>.5f*distance)){
+            for(auto feats:{static_cast<const std::vector<int>*>(&e.feats),&w.feats})
+                for(int feat:*feats)if(feat>=60&&feat<=69)sneak=std::max(sneak,feat-59);
+        }
         auto strike=[&](const WeaponStats& weapon,bool offhand) {
-            if(!get(t->id)||t->dying)return;
+            if(!get(t->id)||t->dying||e.dying||e.removed)return;
             const int str=mod(e.abilities[Str]+w.abilities[Str]+buff.abilities[Str]);
-            const int bonus=base+buff.attack+weapon.attack+(weapon.ranged?mod(e.abilities[Dex]+w.abilities[Dex]+buff.abilities[Dex]):str);
+            const auto aim=mod(e.abilities[Dex]+w.abilities[Dex]+buff.abilities[Dex]);
+            const bool saber=weapon.base_item>=8&&weapon.base_item<=10;
+            const int bonus=base+buff.attack+weapon.attack+(weapon.ranged?aim:saber?std::max(aim,str):str);
             int d20=roll(20);
-            bool hit=(buff.assured_hit||d20==20||(d20>1&&d20+bonus>=ac))&&!protection.assured_deflection;
+            bool hit=buff.assured_hit||d20==20||(d20>1&&d20+bonus>=ac);
+            bool deflected=weapon.ranged&&protection.assured_deflection;
+            bool reflected=false;
+            if(hit&&weapon.ranged&&defense.can_deflect&&!protection.disabled&&!buff.assured_hit){
+                int margin=roll(20)+defense.deflection+protection.deflection-(d20+bonus);
+                deflected=deflected||margin>0;
+                reflected=margin>=10;
+            }
+            if(deflected)hit=false;
             if(hit&&std::max(protection.concealment,buff.miss_chance)>0)
                 hit=roll(100)>std::max(protection.concealment,buff.miss_chance);
             e.last_attack_action=3;
-            e.last_attack_result=hit?(buff.assured_hit?3:1):(protection.assured_deflection?9:4);
+            e.last_attack_result=hit?(buff.assured_hit?3:1):(deflected?9:4);
             if(!hit){
                 if(attack_event)attack_event(id,t->id,e.last_attack_result,weapon.ranged,offhand);
-                if(party_member(id))notification=e.name+" missed";
+                if(party_member(id)||party_member(t->id))
+                    notification=deflected?t->name+(reflected?" reflected the shot":" deflected the shot"):e.name+" missed";
+                if(reflected&&!weapon.no_damage){
+                    int value=weapon.flat+buff.damage;
+                    for(int i=0;i<weapon.dice;++i)value+=roll(weapon.die);
+                    value=w.resist(std::max(1,value),weapon.damage_type);
+                    if(attack_event)attack_event(t->id,id,1,true,false);
+                    damage(id,magic.absorb(id,value,weapon.damage_type),t->id,weapon.damage_type);
+                }
                 return;
             }
             int amount=weapon.flat+buff.damage;
             for(int i=0;i<weapon.dice;++i)amount+=roll(weapon.die);
             if(!weapon.ranged)amount+=offhand?str/2:str;
-            if(d20>=weapon.critical && roll(20)+bonus>=ac){amount*=weapon.multiplier;e.last_attack_result=2;}
-            for(auto& [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)amount+=roll(sides);
-            amount=magic.absorb(t->id,std::max(1,amount));
+            const int threat=std::max(2,21-(21-weapon.critical)*(1+buff.critical_tier));
+            if(!defense.immune(31)&&d20>=threat&&roll(20)+bonus>=ac){
+                amount*=weapon.multiplier;e.last_attack_result=2;
+                for(auto [num,sides]:weapon.critical_dice)for(int i=0;i<num;++i)amount+=roll(sides);
+            }
+            for(auto [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)amount+=roll(sides);
+            for(int i=0;i<sneak;++i)amount+=roll(6);
+            amount=weapon.no_damage?0:defense.resist(std::max(1,amount),weapon.damage_type);
+            amount=magic.absorb(t->id,amount,weapon.damage_type);
             if(party_member(id)||party_member(t->id))
                 notification=e.name+" hit "+t->name+" for "+std::to_string(amount);
             if(attack_event)attack_event(id,t->id,e.last_attack_result,weapon.ranged,offhand);
-            damage(t->id,amount,id);
+            damage(t->id,amount,id,weapon.damage_type);
+            if(!t->removed&&!t->dying)magic.on_hit(*this,id,t->id,weapon);
         };
         strike(w.main,false);
         for(int extra=0;extra<std::min(5,buff.attacks);++extra)strike(w.main,false);

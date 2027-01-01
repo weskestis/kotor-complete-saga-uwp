@@ -11,7 +11,9 @@ class Campaign;
 struct Entity;
 struct Task;
 struct Pose;
+struct WeaponStats;
 struct EffectStats {
+    int critical_tier=0;
     int attack=0, armor=0, damage=0, attacks=0, deflection=0, resistance=0;
     int temporary_hp=0, temporary_force=0, concealment=0, miss_chance=0;
     std::array<int,6> abilities{};
@@ -38,6 +40,7 @@ public:
     std::function<void(const Pose&,int,float)> visual_at;
     // Returns damage remaining after immunities, resistance pools and temporary HP.
     int absorb(Id victim,int amount,int damage_type=7,int damage_power=0);
+    void on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& weapon);
     void clear(Id target);
     bool cast(Campaign& game,Id caster,Id target,int spell,bool cheat=false,Id location=0,int meta=0,Id item=0);
     std::size_t count(Id target) const;

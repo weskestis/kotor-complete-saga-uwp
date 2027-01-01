@@ -162,6 +162,19 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(game.transition.module.empty(),"Portal bounced back on arrival");
     game.move_to(point.x,point.y,point.z,0);
     check(game.transition.module=="end_m01ab","Return portal did not rearm");
+    game.transition={};
+    ObjectSpawn door;door.kind=ObjectKind::Door;door.locked=door.key_required=true;
+    auto gate=game.add(door);
+    check(!game.open_object(gate),"A user cannot operate the locked gate directly");
+    for(auto name:{"ActionOpenDoor","ActionCloseDoor","ActionUnlockObject"}){
+        ncs::Call command;
+        command.self=gate;command.name=name;
+        command.id=static_cast<std::uint16_t>(game.actions.find(name));
+        command.args={V::obj(gate)};
+        game.dispatch(command);game.tick(.05f);
+        check(game.get(gate)->open==(command.name=="ActionOpenDoor"),"Scripted gate movement");
+        check(game.get(gate)->locked==(command.name!="ActionUnlockObject"),"Scripted gate lock");
+    }
     check(game.faults.empty()&&game.missing.empty(),"Navigation host errors");
     // A long walkway spans several AI replanning intervals with no
     // intermediate path nodes. Do not turn back to the nearest node.
@@ -176,4 +189,15 @@ void test_navigation_pc(const std::filesystem::path& root){
         game.advance(pc,goal,.17f);
     }
     check(d(pc.pose,goal)<.15f,"Upper City walkway route");
+    // The initial apartment raid is a trigger-owned command targeting an
+    // invisible conversation holder. No player movement is needed.
+    auto apartment=load_module(root,"tar_m02aa",db.get());
+    auto entrance=apartment.find("tar02_sw02af");
+    check(entrance!=nullptr,"Apartment entrance");
+    apartment.entry=entrance->pose;
+    Campaign visit(db,std::move(apartment),hero,origin,"Test",130);
+    visit.code="tar_m02aa";
+    visit.begin();
+    for(int i=0;i<20&&!visit.talk.cursor.active;++i)visit.tick(.05f);
+    check(visit.talk.cursor.active&&visit.talk.data.resref=="tar02_preraid","Apartment arrival scene");
 }

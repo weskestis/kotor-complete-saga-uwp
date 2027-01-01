@@ -3,6 +3,10 @@
 #include "walk.hpp"
 namespace k1 {
 struct Footprint;
+struct CameraFrame {
+    Position eye{};
+    float yaw=0,pitch=0;
+};
 struct Blocker {
     Position origin{};
     float yaw=0,halfWidth=.25f,halfDepth=.25f,height=1.8f;
@@ -22,6 +26,8 @@ public:
     bool move(const WalkMesh&,Position& feet,float dx,float dy) const;
     // Camera focus and desired eye are world points. Clearance is in metres.
     Position camera(Position focus, Position desired,float clearance=.14f) const;
+    CameraFrame follow(const Geometry&,Position feet,float height,float yaw,float pitch) const;
+    CameraFrame portrait(Position feet,float height,float facing) const;
     bool visible(Position from,Position to) const;
 private:
     struct Index;

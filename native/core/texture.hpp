@@ -21,6 +21,8 @@ struct Texture {
     bool cube=false, clamp=false, decal=false;
     std::string environment;
     std::vector<std::uint8_t> pixels;
+    std::string bump{};
+    float waterAlpha=-1,bumpScale=1;
 
     std::uint32_t pitch(std::uint32_t w) const {
         return format==PixelFormat::RGBA ? w*4 : ((w+3)/4)*(format==PixelFormat::BC1 ? 8 : 16);

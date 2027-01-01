@@ -47,7 +47,7 @@ void Control::refresh_list(){
         auto owner=g.get(panel==Panel::Inventory?g.leader:g.loot);
         if(owner)for(auto id:owner->inventory){
             auto e=g.get(id);
-            if(e&&(panel==Panel::Inventory||!owner->dying||e->drop||e->item.plot))list.push_back(id);
+            if(e&&e->equipped<0x4000&&(panel==Panel::Inventory||!owner->dying||e->drop||e->item.plot))list.push_back(id);
         }
     }
     if(row>=list.size())row=list.empty()?0:list.size()-1;
@@ -69,14 +69,15 @@ void Control::items(const Buttons& p){
         }else message(hostile_item(*item)?"Select a target within range":"Cannot use this item");
         return;
     }
-    if(p.a){
+    if(p.a||(p.rb&&panel==Panel::Inventory)){
         if(panel==Panel::Container){
             g.transfer(id,g.player);g.sound_queue.push_back("gui_invadd");
         }else{
             auto player=g.get(g.leader);
-            const auto mask=item->equipped?0:g.gear.slot(*player,*item);
+            const auto mask=item->equipped&&!p.rb?0:g.gear.slot(g,*player,*item,p.rb);
             if(!mask&&!item->equipped){message("Cannot equip this item");return;}
             g.equip(player->id,id,mask);
+            if(item->equipped!=mask){message("Equipment requirements not met");return;}
             g.sound_queue.push_back("gui_invselect");
         }
         refresh_list();s.refresh();
@@ -222,7 +223,7 @@ void Control::reset_view() {
     auto& g=*s.game;
     target=pinned=0;tracked=g.leader;
     auto& p=g.entities.at(g.leader).pose;
-    yaw=std::atan2(p.dir_x,p.dir_y);pitch=-.17f;
+    yaw=std::atan2(p.dir_x,p.dir_y);pitch=s.geometry.environment.pitch;
     Position foot{p.x,p.y,p.z};
     if(s.walk.snap(foot)){p.x=foot.x;p.y=foot.y;p.z=foot.z;}
     update_camera();
@@ -235,21 +236,15 @@ void Control::update_camera(){
             auto& t=e->pose;
             float a=std::atan2(t.dir_x,t.dir_y);
             if(distance(t,p)>.4f)a=std::atan2(p.x-t.x,p.y-t.y);
-            Position origin{t.x,t.y,t.z+1.48f};
-            Position eye{t.x+std::sin(a+.18f)*1.65f,t.y+std::cos(a+.18f)*1.65f,t.z+1.58f};
-            camera.eye=s.movement.camera(origin,eye);
-            if(std::hypot(camera.eye.x-t.x,camera.eye.y-t.y)<.4f)camera.eye=eye;
-            camera.yaw=std::atan2(t.x-camera.eye.x,t.y-camera.eye.y);
-            camera.pitch=-.085f;
+            const auto h=model_height(s.geometry,s.actors,e->id);
+            auto view=s.movement.portrait({t.x,t.y,t.z},h,a);
+            camera={view.eye,view.yaw,view.pitch};
             return;
         }
     }
-    float d=3.25f;
-    Position focus{p.x,p.y,p.z+1.32f};
-    Position desired{p.x-d*std::sin(yaw)*std::cos(pitch),p.y-d*std::cos(yaw)*std::cos(pitch),
-                     focus.z-d*std::sin(pitch)};
-    camera.eye=s.movement.camera(focus,desired,.16f);
-    camera.yaw=yaw;camera.pitch=pitch;
+    const auto h=model_height(s.geometry,s.actors,g.leader);
+    auto view=s.movement.follow(s.geometry,{p.x,p.y,p.z},h,yaw,pitch);
+    camera={view.eye,view.yaw,view.pitch};
 }
 void Control::select(int direction) {
     auto& g=*s.game;auto pc=g.get(g.leader);

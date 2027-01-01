@@ -5,6 +5,10 @@ cbuffer Frame : register(b0)
     float4 forward;
     float4 right;  // XYZ scaled to frustum, W inverse pixel width
     float4 up;     // XYZ scaled to frustum, W inverse pixel height
+    float4 fogData;    // RGB, start distance
+    float4 atmosphere; // Ambient tint, reciprocal fog interval
+    float4 filterTint; // RGB, saturation (negative disables)
+    float4 display;    // Scan noise enable, time
 };
 
 cbuffer Material : register(b1)
@@ -14,6 +18,8 @@ cbuffer Material : register(b1)
     float4 tint;        // RGB and mode. Negative W selects geometry inspection.
     float4 features;    // base texture, baked light, cube reflection, clamp UV
     float4 tilt;        // cos(pitch), sin(pitch), cos(roll), sin(roll)
-    float4 surfaceMode; // opacity, particle geometry, reserved
+    float4 surfaceMode; // opacity, particle geometry, receives fog, reserved
     float4 lights[4];   // Two pairs of position/radius and color/strength
+    float4 bump;        // Water opacity, normal slice, normal scale, normal texture present
+    float4 offsetUV;
 };

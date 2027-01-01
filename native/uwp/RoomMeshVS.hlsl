@@ -38,7 +38,7 @@ Output main(float3 position : POSITION, float3 normal : NORMAL, float4 uv : TEXC
     }
     output.world = tint.w < 0 ? position : localToWorld(position) + translation.xyz;
     output.normal = localToWorld(normal);
-    output.uv = uv;
+    output.uv = uv + offsetUV;
     output.spriteColor = weights;
     output.screen = mul(float4(output.world, 1), viewProjection);
     return output;

@@ -258,11 +258,61 @@ struct Lab {
     std::shared_ptr<std::atomic<int>> progress=std::make_shared<std::atomic<int>>(-1);
     string status,clip;
     unsigned last=0;
+    bool connected=false,interrupted=false;
+    float rumble_left=0;
+    string edit;
+    bool typing=false,upper=true;
+    unsigned key_index=0;
+    string alphabet() const {return upper?"ABCDEFGHIJKLMNOPQRSTUVWXYZ- '":"abcdefghijklmnopqrstuvwxyz- '";}
+    void key_press(k1::Chargen& c,const Buttons& p){
+        if(p.b){typing=false;return;}
+        unsigned col=key_index%10, r=key_index/10;
+        if(p.left||p.right)col=(col+(p.left?9:1))%10;
+        if(p.up||p.down)r=(r+(p.up?2:1))%3;
+        key_index=10*r+col;
+        if(p.x&&!edit.empty())edit.pop_back();
+        if(p.y)upper=!upper;
+        if(p.menu||(p.a&&key_index==29)){
+            if(c.set_name(edit))typing=false;
+            else tell("Enter a name with at least one letter and no spaces at either end.");
+        }else if(p.a&&edit.size()<18){
+            edit+=alphabet().at(key_index);
+            upper=edit.back()==' '||edit.back()=='-';
+        }
+    }
+    void vibrate(double low=0,double high=0) {
+        try{
+            auto pads=Gamepad::Gamepads;
+            if(!pads->Size)return;
+            GamepadVibration v{};
+            v.LeftMotor=low;v.RightMotor=high;
+            pads->GetAt(0)->Vibration=v;
+        }catch(Platform::Exception^){}
+    }
+    void silence(){
+        if(rumble_left>0){vibrate();rumble_left=0;}
+    }
+    void interrupt(){
+        if(page!=Page::Game)return;
+        silence();playback.pause(true);interrupted=true;
+    }
+    void vibration(){
+        if(page!=Page::Game||play->paused()||interrupted){silence();return;}
+        auto& pattern=state->game->rumble;
+        if(pattern>=0){
+            rumble_left=.19f;
+            vibrate(.34,.19);
+            pattern=-1;
+        }else if(rumble_left>0){
+            if(pattern==-2||rumble_left<=dt)silence();
+            else rumble_left-=dt;
+        }
+    }
     Clock::time_point tick=Clock::now();
     enum class Page {Title, Character, Start, Restore, Game, Preview} page=Page::Title;
     std::size_t row=0,tab=0;
     unsigned slot=1;
-    int fixed_camera=-1;
+    int fixed_camera=-1,video_effect=-1;
     std::uint64_t revision=0,shot=0;
     float dt=0,notice=0;
     k1::RoomCamera camera;
@@ -298,9 +348,11 @@ struct Lab {
         notice=std::max(0.f,notice-dt);
         auto pads=Gamepad::Gamepads;
         Buttons btn{};
+        connected=false;
         if(!pads->Size){last=0;return btn;}
         GamepadReading p{};
         try{p=pads->GetAt(0)->GetCurrentReading();}catch(Platform::Exception^){last=0;return btn;}
+        connected=true;
         unsigned bits=static_cast<unsigned>(p.Buttons),edge=bits&~last;last=bits;
         auto hit=[edge](GamepadButtons b){return (edge&static_cast<unsigned>(b))!=0;};
         using B=GamepadButtons;
@@ -318,7 +370,9 @@ struct Lab {
     void tell(const string& s){notice=4;status=s;}
     void character(const Buttons& p){
         auto& c=*hero;
+        if(typing){key_press(c,p);return;}
         if(p.b){page=Page::Title;row=0;return;}
+        if(p.a&&tab==0&&row==3){edit.clear();typing=true;upper=true;key_index=0;return;}
         if(p.lb||p.rb){tab=k1::Control::cycle(tab,3,p.rb?1:-1);row=0;}
         if(p.y)c.recommend();
         if(p.x){
@@ -358,12 +412,13 @@ struct Lab {
         }
     }
     void to_title(){
-        playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
+        silence();interrupted=false;playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
         credits.cancel();go_title=false;state->game.reset();row=0;tab=0;page=Page::Title;clip.clear();movie={};notice=0;
     }
     void start(){
-        playback.stop();playback.pause(false);
+        silence();interrupted=false;playback.stop();playback.pause(false);
         screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
+        fixed_camera=video_effect=-1;
         loaded_save=page==Page::Restore;credits.cancel();go_title=false;
         if(page==Page::Start){
             state->choice=hero->choice;state->hero=hero->hero;
@@ -375,6 +430,8 @@ struct Lab {
         game.interface_command=[this](const k1::ncs::Call& c){
             if(c.name=="DoSinglePlayerAutoSave"){deferred_save=true;return true;}
             if(play->handle(c)||playback.command(c))return true;
+            if(c.name=="EnableVideoEffect"){video_effect=c.args.at(0).i;return true;}
+            if(c.name=="DisableVideoEffect"){video_effect=-1;return true;}
             if(c.name=="SetDialogPlaceableCamera"){fixed_camera=c.args.at(0).i;shot=0;return true;}
             if(c.name=="StartCreditSequence")return credits.begin(*state->database,c);
             if(c.name=="IsCreditSequenceInProgress")return credits.active();
@@ -472,6 +529,7 @@ struct Lab {
         }
         const auto& v=play->camera;
         camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
+        camera.fov=state->geometry.environment.fov;
         if(state->mini.active())mini_camera(state->mini.view());
         if(g.talk.cursor.active&&g.talk.revision==shot){
             movie.camera(float(play->elapsed),camera);
@@ -484,14 +542,26 @@ struct Lab {
                 if(e->id==g.talk.speaker)movie.speak(float(play->elapsed),pose);
             }
         }
+        camera.effect=video_effect;
     }
     void step(){
         auto p=input();
         if(!state){if(p.a)import_pc();return;}
+        if(page==Page::Game){
+            if(!connected)interrupt();
+            if(interrupted){
+                if(connected&&(p.a||p.menu)){
+                    interrupted=false;
+                    playback.pause(play->paused()&&state->game->movies.empty());
+                    tick=Clock::now();
+                }
+                return;
+            }
+        }
         switch(page){
         case Page::Title:title(p);break;
         case Page::Character:character(p);break;
-        case Page::Game:adventure(p);break;
+        case Page::Game:adventure(p);vibration();break;
         case Page::Restore:case Page::Start:start();break;
         case Page::Preview:
             if(p.b){page=Page::Title;return;}
@@ -555,6 +625,23 @@ struct Lab {
     }
     void creation(Screen& g) {
         auto& c=*hero;auto& heroClass=state->rules.choices.at(c.choice);
+        if(typing){
+            g.d2->Clear(D2D1::ColorF(bg));
+            heading(g,"NEW GAME      /      NAME","Name your character",
+                "A    Select          X    Delete          Y    Shift          B    Cancel          Menu    Accept");
+            g.label(263,301,48,paper,edit+(edit.size()<18?"_":""));
+            g.label(1462,320,27,dim,to_string(edit.size())+" / 18");
+            auto letters=alphabet();
+            for(unsigned i=0;i<30;++i){
+                auto x=253.f+(i%10)*142.f,y=446.f+(i/10)*119.f;
+                bool focus=i==key_index;
+                g.fill(x,y,124,99,focus?0x21586b:0x0c2639);
+                if(focus)g.fill(x,y,124,4,mint);
+                string text=i==29?"Done":i==27?"Space":letters.substr(i,1);
+                g.label(x+(text.size()==1?47:20),y+24,text.size()==1?36:29,focus?mint:paper,text,101);
+            }
+            return;
+        }
         string cls=(heroClass.gender?"Female  ":"Male  ")+state->rules.classes[heroClass.profession].name;
         g.d2->Clear(D2D1::ColorF(bg));
         heading(g,"NEW GAME      /      "+to_string(tab+1)+"   OF   3",
@@ -571,7 +658,7 @@ struct Lab {
             g.choice(148,370,780,"Portrait         "+to_string(c.face+1),row==1);
             g.choice(148,434,780,"Feat               "+(feat?feat->name:string("Choose attributes first")),row==2);
             g.choice(148,498,780,"Name            "+c.name,row==3);
-            g.label(148,636,24,dim,"X    Generate another name");
+            g.label(148,636,24,dim,"A on Name    Type name          X    Generate a name");
             if(feat){
                 g.picture(*state->database,feat->icon,1012,534,64,64);
                 g.label(1098,542,33,gold,feat->name,645);
@@ -706,7 +793,7 @@ struct Lab {
                  store?"A    Trade          LB / RB    Buy or sell          B    Close":
                  roster?"A    Add or remove          Menu    Confirm party":
                  party?"A    Switch leader          X    Level up          B    Return":
-                 loot?"A    Take          Y    Take all          B    Close":"A    Equip or remove          X    Use          B    Return");
+                 loot?"A    Take          Y    Take all          B    Close":"A    Equip / remove          RB    Alternate slot          X    Use          B    Return");
             auto& list=play->list;
             if(list.empty())g.label(152,296,30,dim,"Empty");
             auto start=first(n,list.size());
@@ -862,6 +949,11 @@ struct Lab {
         }else if(page==Page::Character)creation(g);
         else if(page==Page::Preview)g.label(120,944,26,mint,"Room preview     /     B    Return");
         else welcome(g);
+        if(interrupted&&page==Page::Game){
+            g.fill(0,0,W,H,bg,.85f);
+            g.centered(445,45,paper,connected?"Game paused":"Reconnect your controller");
+            g.centered(542,30,mint,"A    Continue");
+        }
         if(notice>0&&!status.empty()){
             g.fill(116,73,1680,69,0x0b2435);
             g.label(139,88,27,gold,status,1640);
@@ -900,7 +992,7 @@ public:
             if(!visible_||closed_) continue;
             if(!lab.frame()) {lab.screen.reset();lab.screen=std::make_unique<Screen>(window);}
         }
-        app_=nullptr;
+        lab.silence();app_=nullptr;
     }
     virtual void Uninitialize() {}
 private:
@@ -909,8 +1001,8 @@ private:
         // Gamepad B is handled by the input loop while a character is active.
         if (app_ && app_->state) e->Handled=true;
     }
-    void suspend(Platform::Object^,SuspendingEventArgs^) {if(app_) app_->screen->trim();}
-    void visibility(CoreWindow^,VisibilityChangedEventArgs^ e) {visible_=e->Visible;}
+    void suspend(Platform::Object^,SuspendingEventArgs^) {if(app_){app_->interrupt();app_->screen->trim();}}
+    void visibility(CoreWindow^,VisibilityChangedEventArgs^ e) {visible_=e->Visible;if(!visible_&&app_)app_->interrupt();}
     void close(CoreWindow^,CoreWindowEventArgs^) {closed_=true;}
     Lab* app_=nullptr;
     bool visible_=true, closed_=false;
