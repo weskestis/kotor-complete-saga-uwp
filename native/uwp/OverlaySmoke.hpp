@@ -58,6 +58,8 @@ static void overlay_test(ID3D11Device* device,ID3D11DeviceContext* context){
                 g.heading("OPTIONS    /    2 OF 2","Display and performance","Left / Right    Adjust          B    Save and return");
                 g.display_choices(mode,mode,k1::Profile::AspectRatio);
             }
+            g.status_line("A sample notice to check separation from the menu and counter",
+                          "2160p    /    120 app FPS    /    120 target    /    120 Hz");
             g.finish_ui();
             check(g.d2->EndDraw());
             context->CopyResource(staging.Get(),output.Get());
@@ -81,14 +83,36 @@ static void overlay_test(ID3D11Device* device,ID3D11DeviceContext* context){
             const bool selected=(stripe&0xff00u)>0x9800u && bright(166,y+6,430,y+48);
             const bool header=bright(145,142,940,216),footer=bright(148,937,1000,978);
             const bool detail=page?bright(1110,y,1600,y+53):bright(1000,591,1730,759);
+            const bool notifications=bright(108,13,760,51)&&bright(1252,14,1740,48);
             const auto corner=static_cast<const Pixel*>(map.pData)[0]&0xffffffu;
             context->Unmap(staging.Get(),0);
             need(selected,"Missing or shifted highlighted row");
             need(header&&footer&&detail,"Missing title, details or footer");
+            need(notifications,"Missing or displaced notice and counter");
             need(classic?corner==0:corner!=0,"Incorrect widescreen or classic bounds");
             ++frames;
         }
+        for(bool classic:{false,true})for(unsigned margin:{100u,95u,90u}){
+            mode.classic=classic;mode.safe_percent=margin;
+            g.d2->BeginDraw();
+            g.d2->Clear(D2D1::ColorF(0x203040u));
+            g.begin_ui(mode);
+            g.fill(0,0,W,H,0);
+            g.finish_ui();
+            check(g.d2->EndDraw());
+            context->CopyResource(staging.Get(),output.Get());
+            D3D11_MAPPED_SUBRESOURCE map{};
+            check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&map));
+            bool covered=true;
+            for(unsigned y:{0u,height/4,height/2,3*height/4,height-1}){
+                auto scan=static_cast<const unsigned char*>(map.pData)+y*map.RowPitch;
+                for(unsigned x=0;x<mode.width;++x)
+                    if(reinterpret_cast<const Pixel*>(scan)[x]&0xffffffu)covered=false;
+            }
+            context->Unmap(staging.Get(),0);
+            need(covered,"UI scaling left gaps at fade or credits edges");
+        }
         g.d2->SetTarget(nullptr);
     }
-    std::printf("Direct2D and DirectWrite passed %u pause and display screens across 4 resolutions, 2 aspect ratios and 3 safe areas.\n",frames);
+    std::printf("Direct2D and DirectWrite passed %u pause and display screens plus 24 fade checks across 4 resolutions, 2 aspect ratios and 3 safe areas.\n",frames);
 }

@@ -174,6 +174,17 @@ struct Overlay {
         fill(x,y,w,8,0x22384b);
         fill(x,y,w*std::clamp(float(value)/std::max(1,total),0.f,1.f),8,color);
     }
+    void status_line(const string& notice,const string& counter){
+        if(!notice.empty()){
+            const float w=counter.empty()?1740.f:1128.f;
+            fill(90,8,w,48,0x0b2435);
+            label(108,13,26,gold,notice,w-36);
+        }
+        if(!counter.empty()){
+            fill(1234,8,596,48,0x06131e,.88f);
+            label(1252,14,24,mint,counter,560);
+        }
+    }
     void heading(const string& group,const string& title,const string& hints){
         fill(90,65,1740,950,bg,.95f);
         fill(90,65,1740,3,mint);

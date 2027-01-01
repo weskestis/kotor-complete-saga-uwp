@@ -464,9 +464,11 @@ struct Lab {
         }catch(const std::exception&){}
         tell("Settings could not be saved.");
     }
-    void menu_resources(){
+    void load_preferences(){
         profile.load(local/"K1Profile.txt");
         apply_mode=true;
+    }
+    void menu_resources(){
         playback.settings(profile);
         try{
             if(state->media)profile.catalog(*state->database,*state->media);
@@ -1488,17 +1490,15 @@ struct Lab {
             g.centered(445,45,paper,connected?"Game paused":"Reconnect your controller");
             g.centered(542,30,mint,"A    Continue");
         }
-        if(notice>0&&!status.empty()){
-            const float w=g.display.counter?1128.f:1740.f;
-            g.fill(90,8,w,48,0x0b2435);
-            g.label(108,13,26,gold,status,w-36);
-        }
-        if(g.display.counter){
-            g.fill(1234,8,596,48,0x06131e,.88f);
-            g.label(1252,14,24,mint,to_string(g.display.height)+"p    /    "+
+        // Leave the full width clear for scrolling names. Frame timing
+        // continues uninterrupted and the readout returns automatically.
+        if(page!=Page::Game||!credits.active()){
+            string counter;
+            if(g.display.counter)counter=to_string(g.display.height)+"p    /    "+
                 (meter.rate?to_string(meter.rate):string("..."))+" app FPS    /    "+
                 to_string(g.display.hz)+" target"+
-                (refresh.hz?"    /    "+to_string(refresh.hz)+" Hz":string()),560);
+                (refresh.hz?"    /    "+to_string(refresh.hz)+" Hz":string());
+            g.status_line(notice>0?status:string(),counter);
         }
         g.finish_ui();
         HRESULT hr=g.d2->EndDraw();
@@ -1548,6 +1548,9 @@ public:
         auto window=CoreWindow::GetForCurrentThread();
         lab.screen=std::make_unique<Screen>(window);
         lab.log.mark("Graphics ready");
+        // Use the saved safe area for import, errors and room previews
+        // before a complete game database is available.
+        lab.load_preferences();
         lab.import_pc(); app_=&lab;
         bool presented=false;
         while(!closed_) {
