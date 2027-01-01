@@ -141,6 +141,18 @@ void test_controller_pc(const std::filesystem::path& root){
     press(&Buttons::b);
     // The party screen can be opened just before a cutscene actor is
     // replaced with a stored copy of the same companion.
+    pad.open(Panel::Party);
+    need(pad.sheet.title=="Attributes"&&pad.sheet.body.find("Dexterity")!=std::string::npos,"Party attributes");
+    const auto before_rng=g.rng;
+    press(&Buttons::rb);
+    need(pad.sheet.title=="Combat"&&pad.sheet.body.find("Defense")!=std::string::npos,"Party combat");
+    press(&Buttons::rb);
+    need(pad.sheet.title=="Skills"&&pad.sheet.body.find(g.rules.skills[0].name)!=std::string::npos,"Party skills");
+    press(&Buttons::rb);need(pad.sheet.title=="Feats"&&!pad.sheet.body.empty(),"Party feats");
+    press(&Buttons::rb);need(pad.sheet.title=="Force powers"&&!pad.sheet.body.empty(),"Party powers");
+    press(&Buttons::rb);need(pad.sheet.page==0,"Wrap party pages");
+    press(&Buttons::lb);need(pad.sheet.page==4&&g.rng==before_rng,"Read-only character sheet");
+    press(&Buttons::b);
     ncs::Call roster;roster.name="ShowPartySelectionGUI";
     roster.args={ncs::Value::string(""),ncs::Value::integer(42),ncs::Value::integer(-1)};
     auto staged=g.add(training);

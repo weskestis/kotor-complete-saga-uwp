@@ -11,6 +11,7 @@ cbuffer Frame : register(b0)
     float4 display;    // Scan noise enable, time
     float4 shadowArea; // Projected center, elevation and inverse half-width
     float4 shadowSource; // XY/Z light slope, opacity, depth pass
+    float4 weaponLights[4]; // Two position/radius and color/strength pairs
 };
 
 cbuffer Material : register(b1)

@@ -124,6 +124,9 @@ void Session::refresh(bool change_area) {
             if(duration==0)combat.visual(id,effect,duration,game->now,source);
         };
         game->magic.visual_at=[this](const Pose& p,int effect,float duration){combat.visual_at({p.x,p.y,p.z},effect,duration,game->now);};
+        game->magic.casting=[this](Id actor,Id target,int spell,const Pose& at){
+            combat.cast(actor,target,spell,{at.x,at.y,at.z},game->now);
+        };
         game->attack_event=[this](Id a,Id b,int result,bool ranged,bool offhand){
             combat.strike(a,b,result,ranged,offhand,game->now);
         };

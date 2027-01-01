@@ -85,6 +85,11 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     }
     [branch] if (shadowSource.z > 0 && rotation.z == 0 && n.z > .15)
         light *= characterShadow(world);
+    [branch] if (weaponLights[1].w > 0 && emission.w < .5)
+    {
+        light += localLight(world,n,weaponLights[0],weaponLights[1]);
+        light += localLight(world,n,weaponLights[2],weaponLights[3]);
+    }
     // A zero self-illumination controller leaves the normal light response
     // intact. This is common on status indicators and animated traffic.
     float3 result = base.rgb * tint.rgb * max(light,emission.xyz);

@@ -1054,7 +1054,7 @@ struct Lab {
                  store?"A    Trade          LB / RB    Buy or sell          B    Close":
                  roster?(play->editing_party?"A    Add or remove          Menu    Confirm party          B    Cancel":
                           "A    Add or remove          Menu    Confirm party"):
-                 party?"A    Switch leader          X    Level up          Y    Change party          B    Return":
+                 party?"A    Lead        X    Level up        Y    Change party        LB / RB    Details        B    Return":
                  loot?(play->depositing?"A    Place one          LB / RB    Take items          B    Close":
                  "A    Take          Y    Take all          LB / RB    Give items          B    Close"):"A    Equip / remove          RB    Alternate slot          X    Use          B    Return");
             auto& list=play->list;
@@ -1075,7 +1075,12 @@ struct Lab {
                 auto icon=party?library->portrait(*g.icons,*item):library->item(*g.icons,*item);
                 g.picture(*state->database,icon,947,260,88,88);
                 g.label(1064,282,33,gold,item->name,685);
-                if(party){
+                if(p==Panel::Party){
+                    auto& sheet=play->sheet;
+                    g.label(950,369,30,mint,sheet.title);
+                    g.paragraph(950,420,26,paper,sheet.body,793,393,true);
+                    g.label(950,834,24,mint,to_string(sheet.page+1)+" / 5         Right stick    Scroll");
+                }else if(roster){
                     int goal=game.growth.next_xp(*item);
                     g.label(950,369,30,mint,"Level "+to_string(item->level())+"       "+to_string(item->xp)+" XP");
                     g.label(950,435,27,dim,goal<0?"Maximum level":item->xp>=goal?"Ready to level up":"Next level at "+to_string(goal)+" XP");
@@ -1190,7 +1195,7 @@ struct Lab {
                     "     /     "+to_string(play->plan().size())+" queued",560);
             }
             g.fill(1250,911,554,72,bg,.88f);
-            g.label(1275,929,24,mint,"Y   Inventory      Up   Party      Menu   Pause");
+            g.label(1275,929,24,mint,play->suit_device()?"X   Sonic emitter        Y   Inventory":"Y   Inventory      Up   Party      Menu   Pause");
         }
         if(play->timeout>0&&!game.talk.cursor.active&&!play->toast.empty()){
             g.fill(545,837,834,74,bg,.93f);

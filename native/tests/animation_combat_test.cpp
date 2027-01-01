@@ -166,10 +166,80 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     frame(17.71);
     require(heard("cb_sh_blast1")==2 && heard("cb_ht_blastleth1")==2 &&
             heard("cb_pa_saber1")==1,"Reflection reuses the projectile and does not fire again");
+    game.entities.at(actors[0]).stealth=true;
+    frame(18.5);
+    require(p.clip=="pausestl" && p.field.opacity<.5f && p.field.texture=="fx_tex_stealth",
+            "Stealth changes the resting pose and skin layer");
+    game.entities.at(actors[0]).stealth=false;
+    game.magic.casting=[&](Id source,Id destination,int spell,const Pose& at){
+        combat.cast(source,destination,spell,{at.x,at.y,at.z},game.now);
+    };
+    Task fake;
+    fake.owner=actors[0];fake.type="ActionCastFakeSpellAtObject";
+    fake.args={V::integer(49),V::obj(actors[2])};
+    game.now=20;
+    require(game.magic.task(game,fake),"Fake casting task");
+    frame(20.24);
+    require(p.clip=="throwsab" && p.thrown.progress<0,"Prepare saber throw");
+    frame(21.53);
+    require(p.clip=="throwsablp" && std::abs(p.thrown.progress-.5f)<.001f &&
+            p.weaponClip=="powered","Saber throw timing from the PC spell table");
+    const auto& castingRig=*scene.rigs.front().motion;
+    MotionState flight;
+    std::vector<Bone> matrices(castingRig.count());
+    castingRig.sample(p,0,flight,matrices.data());
+    Position hilt;
+    require(castingRig.anchor("rightweapon",flight,hilt) && std::abs(hilt.y-5.f)<.01f,
+            "Thrown hilt detaches from the right hand and reaches the target");
+    frame(22.7);
+    require(p.clip=="catchsab" && p.thrown.progress<0 && heard("v_useforce")==1,
+            "Saber throw ends with a catch");
+    auto stun=call("EffectStunned",{});
+    call("ApplyEffectToObject",{V::integer(1),stun,V::obj(actors[0]),V::real(1.5f)});
+    frame(23.5);
+    require(p.clip=="spasm","Stun applies its original incapacitation animation");
+    game.magic.clear(actors[0]);
+    frame(24);
+    require(p.clip!="spasm" && p.field.texture.empty(),"Dispel removes the effect pose");
     // The long turquoise blade uses only the specialized blade node type.
     Geometry blades;
     append_model(blades,*db,{"pmbam","","pmhc01","","w_lghtsbr_008"},{});
     unsigned planes=0;
     for(const auto& section:blades.sections) if(section.base=="w_lsabreturq01") ++planes;
     require(planes==4 && blades.textures.count("w_lsabreturq01"),"Alternate blade model");
+    const auto testBlade=[&](Geometry& mesh,std::size_t expected) {
+        materials::WeaponEffects energy;
+        energy.load(mesh);
+        require(energy.count()==expected,"One trail per blade, independent of crossed planes");
+        auto& pose=mesh.instances.front();
+        pose.clip="c2a1";pose.weaponClip="powered";
+        auto& motion=*mesh.rigs.front().motion;
+        MotionState playback;
+        std::vector<Bone> rows(motion.count());
+        materials::Particles stream;
+        unsigned moving=0;
+        for(unsigned i=0;i<90;++i) {
+            const float time=i/60.f;
+            pose.clipTime=time;
+            motion.sample(pose,time,playback,rows.data());
+            auto lit=energy.sample(mesh.instances,{1},{1},rows,{0,-4,1},time);
+            require(lit[0].strength>.45f && lit[0].inverseRadius2>0,"Blade glow follows active joints");
+            stream.vertices.clear();stream.draws.clear();
+            energy.trails(stream);
+            if(!stream.vertices.empty()) {
+                ++moving;
+                require(stream.draws.size()<=expected && stream.vertices.size()<=expected*42 &&
+                        stream.draws.front().additive,"Bounded additive blade trail");
+            }
+        }
+        require(moving>12,"Swing produces a moving blade trail");
+        pose.weaponClip="off";
+        auto dark=energy.sample(mesh.instances,{1},{1},rows,{0,-4,1},1.5f);
+        stream.vertices.clear();stream.draws.clear();energy.trails(stream);
+        require(!dark[0].strength && stream.vertices.empty(),"No blade light or trail after power down");
+    };
+    testBlade(blades,1);
+    Geometry staff;
+    append_model(staff,*db,{"pmbam","","pmhc01","","w_dblsbr_005"},{});
+    testBlade(staff,2);
 }

@@ -745,7 +745,8 @@ bool use_item(Campaign& game,Id user_id,Id item_id,Id target_id) {
     const int kind=property->value,spell=property->subtype;
     const auto& type=game.gear.base(item->item.base_item);
     if(spell!=129 && ((type.race==1 && user->race!=6) || (type.race==2 && user->race!=5)))return false;
-    if(kind!=1 && (!item->equipped || item->owner!=user_id))return false;
+    // Unlimited devices with no equipment slot (e.g. the suit emitter) work from the pack.
+    if(kind!=1 && !(kind==13 && !type.mask) && (!item->equipped || item->owner!=user_id))return false;
     if(!target_id)target_id=user_id;
     auto target=game.get(target_id);
     if(!target || target->dying || (hostile_item(*item) && target_id==user_id))return false;

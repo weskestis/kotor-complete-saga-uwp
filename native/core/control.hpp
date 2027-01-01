@@ -33,6 +33,10 @@ public:
     Camera camera;
     std::size_t row=0;
     std::vector<Id> list;
+    struct Sheet {
+        std::size_t page=0;
+        std::string title,body;
+    } sheet;
     Id target=0,shop=0;
     LevelScreen levels;
     struct Move{
@@ -46,6 +50,7 @@ public:
     const std::deque<Plan>& plan() const;
     void process_orders(float dt);
     static bool destructible(const Entity& e);
+    Id suit_device() const;
     void show_actions();
     void actions(const Buttons&);
     Pazaak cards;
@@ -92,6 +97,7 @@ private:
     void move(const Buttons& input,float dt);
     void items(const Buttons&);
     void party(const Buttons&);
+    void fill_sheet();
     void world(const Buttons&,float dt);
 };
 }

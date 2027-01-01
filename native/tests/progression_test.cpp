@@ -283,13 +283,21 @@ void test_progression_pc(const std::filesystem::path& root) {
         point.y+=scale*vertex.y;
         point.z+=scale*vertex.z;
     }
+    bool lost_target=false;
     for(int i=0;i<900;++i) {
         forest.tick(.1f);
+        if(!lost_target && forest.talk.paused && forest.story.numbers["kas_joleekatarn"]==1) {
+            // The last attacker can also be the actor just killed, depending
+            // on combat rolls. Perception cannot select a new one mid-scene.
+            auto& actor=forest.entities.at(jolee);
+            actor.last_enemy=actor.target=0;
+            lost_target=true;
+        }
         if(!forest.talk.cursor.active || forest.talk.paused)continue;
         if(forest.talk.responses.size()>1)break;
         forest.reply(0);
     }
-    check(forest.story.numbers["kas_joleekatarn"]==4 && forest.get(jolee)->hp>0 &&
+    check(lost_target && forest.story.numbers["kas_joleekatarn"]==4 && forest.get(jolee)->hp>0 &&
           forest.talk.data.resref=="kas24_jolee_01" && !forest.talk.paused &&
           forest.talk.responses.size()>1 && forest.faults.empty());
 }

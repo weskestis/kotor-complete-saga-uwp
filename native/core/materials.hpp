@@ -146,7 +146,6 @@ struct Particles {
             if(vertices.size()>=limit) break;
         }
     }
-private:
     static Position place(const Instance& pose,Position p) {
         const float s=std::sin(pose.yaw),c=std::cos(pose.yaw);
         if(pose.roll!=0 || pose.pitch!=0) {
@@ -157,6 +156,7 @@ private:
         }
         return {pose.origin.x+c*p.x+s*p.y,pose.origin.y+c*p.y-s*p.x,pose.origin.z+p.z+pose.lift};
     }
+private:
     void spawn(const Emitter& e,const std::vector<Instance>& poses,unsigned seed,float age,
                Position right,Position up) {
         auto random=[&]() {
@@ -200,10 +200,8 @@ private:
                 dy=mul(unit(add(mul(right,vx),mul(up,vy))),size+.5f*e.blur*std::hypot(vx,vy));
             }
         }
-        const auto last=std::max(e.first,e.last);
-        unsigned frame=e.first;
-        if(e.fps>0) frame+=static_cast<unsigned>(fraction*float(last-e.first+1));
-        frame=std::min(frame,last);
+        const unsigned frames=std::max(e.first,e.last)-e.first+1;
+        const unsigned frame=e.first+(e.fps>0?static_cast<unsigned>(age*e.fps)%frames:0);
         quad(center,dx,dy,color,alpha,e.columns,e.rows,frame);
     }
     void quad(Position center,Position dx,Position dy,Position color,float alpha,
@@ -216,6 +214,143 @@ private:
         const Vertex tr{add(add(center,dx),dy),{color,u+du,w+dv,alpha,0}};
         const Vertex tl{add(sub(center,dx),dy),{color,u,w+dv,alpha,0}};
         vertices.insert(vertices.end(),{bl,br,tr,bl,tr,tl});
+    }
+};
+
+// K1 uses several intersecting planes for a single blade. Track the
+// centerline of each distinct blade once, using its actual skinning matrix.
+// This keeps a double saber's two ends separate as the hilt spins.
+class WeaponEffects {
+    struct Span {Position hilt{},tip{};float at=0;};
+    struct Blade {
+        std::size_t actor=0,node=0;
+        std::string texture;
+        Position tint{};
+        Span bind;
+        std::array<Span,8> previous{};
+        unsigned count=0;
+    };
+    std::vector<Blade> blades;
+
+    static Position tint(const Texture& t) {
+        // Sample near the core of the original color texture. The halo
+        // follows texture replacements as well as the PC crystal variants.
+        if(!t.width || !t.height) return {1,1,1};
+        const auto x=t.width/2,y=t.height/2;
+        Position c;
+        if(t.format==PixelFormat::RGBA) {
+            const auto at=std::size_t(y)*t.pitch(t.width)+4*x;
+            if(at+3>t.pixels.size()) return {1,1,1};
+            c={t.pixels[at]/255.f,t.pixels[at+1]/255.f,t.pixels[at+2]/255.f};
+        } else {
+            const auto stride=t.format==PixelFormat::BC1?8u:16u;
+            const auto at=std::size_t(y/4)*t.pitch(t.width)+stride*(x/4+1)-8;
+            if(at+2>t.pixels.size()) return {1,1,1};
+            const auto rgb=t.pixels[at]+256u*t.pixels[at+1];
+            c={float(rgb>>11)/31.f,float((rgb>>5)&63u)/63.f,float(rgb&31u)/31.f};
+        }
+        return {c.x*c.x*c.x,c.y*c.y*c.y,c.z*c.z*c.z};
+    }
+public:
+    std::size_t count() const {return blades.size();}
+    void load(const Geometry& mesh) {
+        blades.clear();
+        for(const auto& part:mesh.sections) {
+            if(part.object<0 || part.base.compare(0,8,"w_lsabre")!=0 || part.count!=36 ||
+               std::size_t(part.start)+part.count>mesh.indices.size()) continue;
+            const auto actor=std::size_t(part.object);
+            const auto texture=mesh.textures.find(part.base);
+            if(actor>=mesh.rigs.size() || !mesh.rigs[actor].motion ||
+               part.joint.node>=mesh.rigs[actor].motion->count() || texture==mesh.textures.end()) continue;
+            Span axis;
+            bool base=false,tip=false;
+            for(unsigned i=0;i<part.count && !(base&&tip);++i) {
+                const auto index=mesh.indices[part.start+i];
+                if(index>=mesh.surfaces.size() || index>=mesh.vertices.size()) break;
+                const auto& uv=mesh.surfaces[index];
+                if(std::abs(uv.u-.5f)>.002f) continue;
+                if(uv.v<.002f){base=true;axis.hilt=mesh.vertices[index];}
+                if(uv.v>.998f){tip=true;axis.tip=mesh.vertices[index];}
+            }
+            if(!base || !tip) continue;
+            auto same=[&](const Blade& b){
+                if(actor!=b.actor) return false;
+                const auto u=sub(axis.hilt,b.bind.hilt),v=sub(axis.tip,b.bind.tip);
+                return dot(u,u)+dot(v,v)<.0001f;
+            };
+            if(std::none_of(blades.begin(),blades.end(),same))
+                blades.push_back({actor,part.joint.node,part.base,tint(texture->second),axis});
+        }
+    }
+
+    Illumination sample(const std::vector<Instance>& poses,const std::vector<unsigned char>& visible,
+                        const std::vector<unsigned>& offsets,const std::vector<Bone>& rows,
+                        Position eye,float time) {
+        Illumination output{};
+        std::array<float,2> ranks{};
+        auto shine=[&](Position p,Position color,float range,float intensity){
+            auto delta=sub(p,eye);
+            const float rank=intensity/(4.f+dot(delta,delta));
+            if(rank<=ranks[1]) return;
+            unsigned slot=1;
+            if(rank>ranks[0]){
+                ranks[1]=ranks[0];output[1]=output[0];slot=0;
+            }
+            output[slot]={p,1.f/(range*range),color,intensity};
+            ranks[slot]=rank;
+        };
+        for(auto& blade:blades) {
+            const auto id=blade.actor;
+            auto& n=blade.count;
+            if(id>=poses.size() || id>=visible.size() || !visible[id] || id>=offsets.size() ||
+               !offsets[id] || offsets[id]-1+blade.node>=rows.size()) {n=0;continue;}
+            const auto& joint=rows[offsets[id]-1+blade.node];
+            auto place=[&](Position p){return Particles::place(poses[id],joint.point(p));};
+            Span current{place(blade.bind.hilt),place(blade.bind.tip),time};
+            const auto span=sub(current.tip,current.hilt);
+            const auto length=std::sqrt(dot(span,span));
+            if(length<.05f || poses[id].weaponClip=="off") {n=0;continue;}
+            shine(mix(current.hilt,current.tip,.4f),blade.tint,2.1f,.95f*std::min(length,1.f));
+            auto& history=blade.previous;
+            if(n) {
+                const auto move=sub(current.hilt,history[0].hilt);
+                if(time<history[0].at || dot(move,move)>1.44f)n=0;
+            }
+            while(n && time-history[n-1].at>.088f)--n;
+            if(n && time==history[0].at){history[0]=current;continue;}
+            n=std::min(n+1,unsigned(history.size()));
+            for(auto i=n-1;i>0;--i)history[i]=history[i-1];
+            history[0]=current;
+        }
+        for(const auto& pose:poses) for(const auto& fx:pose.bursts) {
+            if(fx.texture=="fx_laser_01") shine(fx.end,fx.color,1.45f,.9f*fx.alpha);
+            else if(fx.texture=="fx_flare01") shine(fx.end,fx.color,1.8f,1.15f*fx.alpha);
+        }
+        return output;
+    }
+
+    void trails(Particles& stream) const {
+        for(const auto& blade:blades) {
+            const auto first=stream.vertices.size();
+            const auto& history=blade.previous;
+            for(unsigned i=1;i<blade.count && stream.vertices.size()+6<=stream.limit;++i) {
+                const auto& a=history[i-1];
+                const auto& b=history[i];
+                const auto turn=sub(sub(b.tip,b.hilt),sub(a.tip,a.hilt));
+                const float speed=std::sqrt(dot(turn,turn))/std::max(.001f,a.at-b.at);
+                if(speed<1.3f) continue;
+                const float alpha=.55f*std::clamp((speed-1.3f)/6.f,0.f,1.f);
+                auto vertex=[&](const Span& span,bool tip){
+                    const float t=(history[0].at-span.at)/.088f;
+                    return Vertex{tip?span.tip:span.hilt,{{1,1,1},.545f+.25f*t,tip?.97f:.04f,
+                                  alpha*(1.f-t),0}};
+                };
+                const auto a0=vertex(a,false),a1=vertex(a,true),b0=vertex(b,false),b1=vertex(b,true);
+                stream.vertices.insert(stream.vertices.end(),{a0,b0,b1,a0,b1,a1});
+            }
+            const auto size=stream.vertices.size()-first;
+            if(size) stream.draws.push_back({&blade.texture,true,first,size});
+        }
     }
 };
 } // namespace k1::materials

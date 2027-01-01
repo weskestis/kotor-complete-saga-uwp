@@ -29,11 +29,12 @@ std::size_t Control::cycle(std::size_t i,std::size_t n,int delta){
 void Control::message(std::string what){toast=std::move(what);timeout=3;}
 void Control::open(Panel page) {
     if(panel==Panel::Container && page!=panel)s.game->loot=0;
-    panel=page;row=0;depositing=false;
+    panel=page;row=0;depositing=false;sheet={};
     s.game->sub_screen=page==Panel::Inventory?2:page==Panel::Party?3:page==Panel::Abilities?4:
                         page==Panel::Map?5:page==Panel::Journal?6:page==Panel::Pause?7:0;
     if(page==Panel::Map)transit.begin(*s.game);
     refresh_list();
+    if(panel==Panel::Party)fill_sheet();
 }
 void Control::refresh_list(){
     auto& g=*s.game;
@@ -253,6 +254,70 @@ void Control::finish_party(){
     g.run(leave,g.module_id,{g.leader});
     s.refresh();reset_view();
 }
+void Control::fill_sheet(){
+    auto& g=*s.game;
+    const auto* actor=row<list.size()?g.get(list[row]):nullptr;
+    sheet.title.clear();sheet.body.clear();
+    if(!actor)return;
+    using std::to_string;
+    const auto& e=*actor;
+    static constexpr const char* pages[]={"Attributes","Combat","Skills","Feats","Force powers"};
+    sheet.title=pages[sheet.page];
+    auto& text=sheet.body;
+    auto line=[&](const std::string& label){if(!text.empty())text+="\n";text+=label;};
+    auto sign=[](int v){return (v>=0?"+":"")+std::to_string(v);};
+    auto stats=g.magic.examine(g,e);
+    if(sheet.page==0){
+        std::string classes;
+        for(auto& cls:e.classes)if(cls.id>=0&&std::size_t(cls.id)<g.rules.classes.size()&&cls.level>0){
+            if(!classes.empty())classes+="     /     ";
+            classes+=g.rules.classes[cls.id].name+"  "+to_string(cls.level);
+        }
+        if(!classes.empty())line(classes);
+        const int goal=g.growth.next_xp(e);
+        line(to_string(e.xp)+" XP      "+(goal<0?"Maximum level":e.xp>=goal?"Ready to level up":
+             "Next level at "+to_string(goal)+" XP"));
+        line("Alignment     "+to_string(e.alignment)+" / 100");
+        for(std::size_t i=0;i<6;++i)line(std::string(ability_names[i])+"     "+to_string(stats.scores[i])+
+             "     ("+sign(ability_mod(static_cast<Byte>(stats.scores[i])))+")");
+    }else if(sheet.page==1){
+        auto& active=stats.active;
+        line("Vitality     "+to_string(e.hp+active.temporary_hp)+" / "+to_string(e.max_hp));
+        if(e.max_force>0)line("Force     "+to_string(e.force+active.temporary_force)+" / "+to_string(e.max_force));
+        line("Defense     "+to_string(stats.defense));
+        line("Base attack     "+sign(g.base_attack(e)));
+        line("Fortitude     "+sign(stats.saves[0])+"      Reflex     "+sign(stats.saves[1])+
+             "      Will     "+sign(stats.saves[2]));
+        if(e.dying)line("Incapacitated");
+        if(active.poisoned)line("Poisoned");
+        if(active.disabled)line("Disabled");
+        if(active.rooted)line("Immobilized");
+        if(active.invisible)line("Invisible");
+        if(active.concealment)line("Concealment     "+to_string(active.concealment)+"%");
+        if(active.resistance)line("Force resistance     "+to_string(active.resistance));
+    }else if(sheet.page==2){
+        for(std::size_t i=0;i<stats.skills.size()&&i<g.rules.skills.size();++i){
+            auto& skill=g.rules.skills[i];
+            line(skill.name+"     "+(stats.usable[i]?to_string(stats.skills[i]):"Untrained")+
+                 "     ("+to_string(e.skills[i])+" ranks, "+ability_keys[skill.ability]+")");
+        }
+    }else{
+        bool feats=sheet.page==3;
+        auto tab=g.db->table(feats?"feat":"spells");
+        std::set<int> seen;
+        auto append=[&](const std::vector<int>& values,bool equipment=false){
+            for(int id:values)if(id>=0&&std::size_t(id)<tab.rows()&&seen.insert(id).second){
+                int name=tab.integer(id,"name");
+                if(name<0)continue;
+                auto label=g.db->text(name);
+                if(!label.empty())line(label+(equipment?"    (equipment)":""));
+            }
+        };
+        if(feats){append(e.feats);append(g.gear.stats(g,e).feats,true);}
+        else{for(auto& cls:e.classes)append(cls.powers);append(e.special_powers);}
+        if(text.empty())line(feats?"No feats":"No powers learned");
+    }
+}
 void Control::party(const Buttons& p){
     auto& g=*s.game;
     if(panel==Panel::Roster){
@@ -273,7 +338,10 @@ void Control::party(const Buttons& p){
     }
     if(p.b||p.menu){open(Panel::Play);return;}
     if(list.empty())return;
+    auto old_row=row,old_page=sheet.page;
     row=cycle(row,list.size(),int(p.down)-int(p.up));
+    sheet.page=cycle(sheet.page,5,int(p.rb)-int(p.lb));
+    if(row!=old_row||sheet.page!=old_page)fill_sheet();
     if(p.y){
         // The same area script that opens the map determines whether the
         // party has access to its base. Keep mission-locked crew in place.
@@ -403,6 +471,14 @@ void Control::move(const Buttons& input,float dt){
         }
     }
 }
+Id Control::suit_device() const {
+    const auto& g=*s.game;
+    if(g.code!="manm28ab"&&g.code!="manm28ad")return 0;
+    const auto* pc=g.get(g.leader);
+    if(!pc||pc->dying)return 0;
+    for(auto id:pc->inventory)if(auto item=g.get(id);item&&item_power(*item)==68)return id;
+    return 0;
+}
 void Control::world(const Buttons& p,float dt) {
     auto& g=*s.game;
     if(p.view){hide=!hide;return;}
@@ -425,6 +501,11 @@ void Control::world(const Buttons& p,float dt) {
     if(g.busy())return;
     select(int(p.rb)-int(p.lb));
     if(p.b){g.entities.at(g.leader).target=0;orders.erase(g.leader);}
+    if(p.x)if(auto id=suit_device()){
+        if(use_item(g,g.leader,id,g.leader))message("Sonic emitter activated");
+        else message("Sonic emitter unavailable");
+        return;
+    }
     auto e=g.get(target);
     if(!e||(!p.a&&!p.x))return;
     auto& pc=g.entities.at(g.leader);

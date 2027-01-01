@@ -135,6 +135,10 @@ int wmain(int argc, wchar_t** argv) try {
     const auto shield=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
     need((shield[80*240+180]&0x00ff00u)>0 && shield[80*240+60]==redPixel,"Shield layer");
     mesh.instances.front().field={};
+    mesh.instances.front().bursts.push_back({"fx_laser_01",{0,5,0},{0,5.6f,0},{1,.4f,.2f},.12f,1});
+    const auto flash=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
+    need(((flash[80*240+120]>>16)&255)>140 && flash[80*240+60]==redPixel,"Moving weapon light");
+    mesh.instances.front().bursts.clear();
     k1::RoomCamera preview;
     preview.offsetX=-.5f;
     const auto recentered=frame(preview);

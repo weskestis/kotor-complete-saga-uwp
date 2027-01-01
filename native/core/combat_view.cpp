@@ -43,6 +43,20 @@ struct Effect {
     std::vector<Emitter> parts;
     float height=0;
 };
+struct CastProfile {
+    std::string first,hold,finish,sound;
+    float prepare=0,duration=0,catchTime=0;
+    bool saber=false,grenade=false;
+    Effect hand;
+    float seconds() const {return prepare+duration+catchTime;}
+};
+struct Cast {
+    Id target=0;
+    int spell=0;
+    Position point{};
+    double began=0;
+    bool heard=false;
+};
 struct Shield {
     int effect=-1;
     std::map<int,int> appearances;
@@ -62,6 +76,7 @@ struct Bank {
     std::map<int,Ammo> shots;
     std::map<int,std::vector<Effect>> spells;
     std::map<int,int> programs;
+    std::map<int,CastProfile> casts;
     std::map<int,std::string> sounds;
     std::optional<TwoDA> footsteps,impacts;
     std::vector<std::string> surfaces,armors;
@@ -133,6 +148,41 @@ struct Bank {
         std::set<std::string> refs{"fx_spark","fx_flare01","fx_lightning","fx_beam01","fx_beam02",
             "fx_beam03","fx_drain","fx_fire","fx_laser_01","fx_tex_13","fx_tex_23","fx_tex_stealth",
             "fx_tex_04","fx_tex_07","fx_tex_22","fx_tex_25","fx_flame"};
+        if(db.has("spells",2017)) {
+            const auto table=db.table("spells");
+            std::map<std::string,Effect> hands;
+            for(Size i=0;i<table.rows() && i<2048;++i) {
+                const auto style=lower(table.get(i,"castanim"));
+                if(style.empty()) continue;
+                auto& profile=casts[static_cast<int>(i)];
+                auto timing=[&](const char* column) {
+                    return .001f*std::clamp(table.integer(i,column,0),0,12000);
+                };
+                profile.prepare=timing("conjtime");profile.duration=timing("casttime");
+                profile.catchTime=timing("catchtime");profile.sound=lower(table.get(i,"castsound"));
+                if(profile.seconds()<=0) profile.duration=1.5f;
+                profile.grenade=style=="throw" && lower(table.get(i,"projtype"))=="grenade";
+                profile.saber=style=="throw" && !profile.grenade;
+                if(profile.saber) {
+                    profile.first="throwsab";profile.hold="throwsablp";profile.finish="catchsab";
+                } else if(profile.grenade) profile.first="throwgren";
+                else if(profile.sound=="gui_inject") profile.first="inject";
+                else if(table.integer(i,"usertype")==4) profile.first="activate";
+                else if(style=="monster") profile.first="g1a1";
+                else {
+                    const char variant=style=="dark"?'3':style=="up"?'2':'1';
+                    profile.first="castout";profile.first+=variant;
+                    profile.hold="castoutlp";profile.hold+=variant;
+                }
+                const auto hand=lower(table.get(i,"casthandvisual"));
+                if(!hand.empty()) {
+                    auto inserted=hands.try_emplace(hand);
+                    if(inserted.second) inserted.first->second.parts=load_emitters(db,hand);
+                    profile.hand=inserted.first->second;
+                    for(const auto& e:profile.hand.parts) refs.insert(e.texture);
+                }
+            }
+        }
         if(db.has("forceshields",2017)) {
             const auto table=db.table("forceshields");
             for(Size i=0;i<table.rows() && i<1024;++i) {
@@ -477,6 +527,45 @@ void beam(const Geometry& area,Size source,Size target,int program,float age,std
     out.push_back({"fx_flare01",a,a,tint,.33f,.88f});
     out.push_back({"fx_flare01",b,b,tint,.46f,.8f});
 }
+
+void animateCast(Geometry& area,Size id,Size target,const CastProfile& profile,const Cast& cast,
+                 float age,const Equipped& gear) {
+    auto& actor=area.instances[id];
+    const auto& rig=area.rigs[id];
+    if(!actor.visible || !rig.motion || actor.stunt || actor.clip=="die") return;
+    Position to=cast.point;
+    if(target!=absent) to=area.instances[target].origin;
+    const auto direction=sub(to,actor.origin);
+    if(target!=id && std::hypot(direction.x,direction.y)>.05f)
+        actor.yaw=std::atan2(direction.x,direction.y);
+    const float t=age-profile.prepare;
+    const auto select=[&](const std::string& name,float elapsed,bool loop) {
+        if(name.empty() || rig.motion->duration(name)<0) return;
+        actor.clip=name;actor.clipTime=std::max(0.f,elapsed);actor.loop=loop;
+    };
+    if(!profile.finish.empty() && t>=profile.duration) select(profile.finish,t-profile.duration,false);
+    else if(!profile.hold.empty() && t>=0) select(profile.hold,t,true);
+    else select(profile.first,age,false);
+    if(profile.saber && gear.main.material==1 && t>=0 && t<profile.duration) {
+        const float c=std::cos(actor.yaw),s=std::sin(actor.yaw);
+        const float height=target==absent ? .95f : area.rigs[target].height*.55f;
+        actor.thrown={{c*direction.x-s*direction.y,s*direction.x+c*direction.y,
+                       direction.z+height},t/profile.duration};
+    }
+    if(!profile.hand.parts.empty() && t>=0 && t<profile.duration) {
+        auto hand=locate(rig,actor,"rhand",{.25f,.3f,1.2f});
+        spell(profile.hand,hand,std::fmod(t,.65f),actor.bursts);
+    }
+    if(profile.grenade && age>.56f && age<profile.seconds()) {
+        auto release=actor;
+        release.clipTime=.56f;
+        auto hand=locate(rig,release,"rhand",{.25f,.3f,1.2f});
+        const float travel=(age-.56f)/(profile.seconds()-.56f);
+        auto point=mix(hand,to,travel);
+        point.z+=6.f*travel*(1.f-travel);
+        actor.bursts.push_back({"fx_flare01",point,point,{1,.55f,.12f},.17f,.8f});
+    }
+}
 } // namespace battle
 
 struct CombatView::State {
@@ -488,6 +577,7 @@ struct CombatView::State {
     std::vector<battle::Gait> gait;
     std::deque<battle::Strike> hits;
     std::deque<battle::Visual> effects;
+    std::map<Id,battle::Cast> casts;
     std::vector<Effects::ActiveVisual> applied;
     std::map<Id,double> starts;
     std::map<Id,unsigned> counters;
@@ -508,6 +598,7 @@ void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<Mo
     if(state_ && area.cache && state_->area.lock()==area.cache && actors.size()==count) {
         next->hits=std::move(state_->hits);
         next->effects=std::move(state_->effects);
+        next->casts=std::move(state_->casts);
         next->starts=std::move(state_->starts);
         next->counters=std::move(state_->counters);
         next->deaths=std::move(state_->deaths);
@@ -557,6 +648,10 @@ void CombatView::visual_at(Position point,int effect,float seconds,double now) {
     visual(0,effect,seconds,now);
     state_->effects.back().point=point;
 }
+void CombatView::cast(std::uint32_t actor,std::uint32_t target,int spell,Position destination,double now) {
+    if(!state_ || !actor || !state_->bank->casts.count(spell)) return;
+    state_->casts[actor]={target,spell,destination,now};
+}
 void CombatView::lightsaber(std::uint32_t actor,bool overrideActive,bool powered,bool transition) {
     // Module entry scripts can run before the character meshes have loaded.
     if(actor) blades_[actor]={overrideActive,powered,transition,true};
@@ -603,14 +698,25 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
         auto& p=area.instances[i];
         p.bursts.clear();
         p.field={};
+        p.thrown={};
         const auto& equip=s.equipment[i];
         if(!p.visible || !area.rigs[i].motion) continue;
         auto found=game.entities.find(actors[i]);
         if(found==game.entities.end() || found->second.kind!=ObjectKind::Creature) continue;
         const auto& entity=found->second;
         bank.locomotion(entity,*area.rigs[i].motion,p,equip.stance,s.gait[i]);
+        if(entity.stealth && !entity.dying) {
+            skinEffect(p,2000,2001,float(std::fmod(now,120.)),true);
+            if(p.clip=="pause1" && area.rigs[i].motion->duration("pausestl")>0) {
+                p.clip="pausestl";p.clipTime=-1;
+            }
+        }
         auto& power=s.power[i];
         if(entity.target || (entity.animation==-3 && entity.anim_time>0)) power.hold=now+1.2;
+        if(auto cast=s.casts.find(actors[i]);cast!=s.casts.end()) {
+            const auto& profile=bank.casts.at(cast->second.spell);
+            if(profile.saber) power.hold=std::max(power.hold,cast->second.began+profile.seconds()+1.2);
+        }
         const bool active=!entity.dying && now<power.hold;
         if(active && p.clip=="pause1") {
             const auto ready=equip.stance ? stance(equip.stance,"r1") : "creadyr";
@@ -728,6 +834,17 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
             victim.clip=hit.reaction;victim.clipTime=age;victim.loop=false;
         }
     }
+    for(auto it=s.casts.begin();it!=s.casts.end();) {
+        auto& cast=it->second;
+        const auto& profile=bank.casts.at(cast.spell);
+        const auto id=slot(it->first);
+        const float age=float(now-cast.began);
+        if(id==absent || age>=profile.seconds()) {it=s.casts.erase(it);continue;}
+        ++it;
+        if(age<0) continue;
+        if(!cast.heard) {cue(profile.sound,area.instances[id].origin);cast.heard=true;}
+        animateCast(area,id,slot(cast.target),profile,cast,age,s.equipment[id]);
+    }
     const auto renderVisual=[&](Size who,Id source,int effect,Position point,float age,bool sustained,bool onActor) {
         const auto def=bank.spells.find(effect);
         if(def==bank.spells.end()) return;
@@ -760,6 +877,14 @@ void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actor
         const auto started=onset.first->second;
         running.emplace(fx.key,started);
         const float age=std::max(0.f,static_cast<float>(now-started));
+        if(fx.posture) {
+            auto& actor=area.instances[who];
+            const auto& rig=area.rigs[who];
+            if(rig.motion && actor.visible && actor.clip!="die" && rig.motion->duration(fx.posture)>=0) {
+                actor.clip=fx.posture;actor.clipTime=age;actor.loop=actor.clip!="prone";actor.thrown={};
+            }
+            continue;
+        }
         renderVisual(who,fx.source,effect,area.instances[who].origin,age,true,true);
     }
     s.starts.swap(running);

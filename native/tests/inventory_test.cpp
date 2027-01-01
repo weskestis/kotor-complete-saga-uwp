@@ -282,6 +282,23 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(placed.trap && placed.trap_known && placed.last_user==pc.id && !placed.owner);
   require(placed.contains(pc.pose.x,pc.pose.y) && placed.trap_type==0 && placed.trap_once);
  }
+ {
+  Campaign g(db,load_module(root,"manm28aa",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));
+  auto& pc=g.entities.at(g.player);
+  Id device=0;
+  for(auto& [id,e]:g.entities)if(e.resref=="man28_sonic"&&e.owner){device=id;break;}
+  require(device && item_power(*g.get(device))==68);
+  g.transfer(device,pc.id);
+  g.enter_module(load_module(root,"manm28ab",db.get()),"manm28ab","from28aw");
+  auto shark=g.get(g.find("man28_firixa"));
+  auto distant=g.get(g.find("man28_firixa07"));
+  require(shark&&distant&&!shark->dying&&!distant->dying);
+  pc.pose=shark->pose;
+  require(!g.get(device)->equipped && use_item(g,pc.id,device));
+  require(shark->dying && !distant->dying && g.get(device));
+  pc.pose=distant->pose;
+  require(use_item(g,pc.id,device) && distant->dying && g.get(device));
+ }
  for(auto& f:std::filesystem::directory_iterator(root/"modules")) {
   auto name=f.path().stem().string(), ext=f.path().extension().string();
   if ((ext!=".rim" && ext!=".RIM") ||

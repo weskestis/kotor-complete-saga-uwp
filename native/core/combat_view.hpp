@@ -11,6 +11,7 @@ public:
     void strike(std::uint32_t attacker,std::uint32_t target,int result,bool ranged,bool offhand,double now);
     void visual(std::uint32_t target,int effect,float duration,double now,std::uint32_t source=0);
     void visual_at(Position point,int effect,float duration,double now);
+    void cast(std::uint32_t actor,std::uint32_t target,int spell,Position destination,double now);
     void lightsaber(std::uint32_t actor,bool overrideActive,bool powered=true,bool transition=false);
     std::string footstep(int appearance,int surface,unsigned step) const;
     void pose(Campaign& game,Geometry& area,const std::vector<std::uint32_t>& actors,

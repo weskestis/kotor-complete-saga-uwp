@@ -60,6 +60,11 @@ struct Instance {
         float opacity=1,time=0;
     };
     Field field{}; // Shield, cloaking or Force effect on the animated skin.
+    struct Flight {
+        Position destination{}; // In actor space
+        float progress=-1; // 0 to 1 from release to catch
+    };
+    Flight thrown{};
 };
 struct ModelSpec {
     std::string body, skin, head, face;

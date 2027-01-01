@@ -109,6 +109,17 @@ void Campaign::tick_combat(float dt) {
             }
         }
     }
+    // Scripts can wait for several deaths while a conversation is paused.
+    // After the first kill the defender loses its target, and the usual
+    // perception loop is suspended. Retain only nearby, engaged attackers.
+    std::map<Id,Id> opponents;
+    if(staged)for(const auto& [id,e]:entities) {
+        if(!e.target||e.dying||!e.active||e.removed||e.kind!=ObjectKind::Creature||
+           party_member(id)||party_member(e.target))continue;
+        auto other=get(e.target);
+        if(other&&!other->dying&&other->active&&std::hypot(other->pose.x-e.pose.x,other->pose.y-e.pose.y)<=3.f&&
+           reputation(other,&e)<=10)opponents.emplace(e.target,id);
+    }
     auto limit=next_id;
     for(auto& [id,e]:entities) {
         if(id>=limit||!movies.empty()||!transition.module.empty()||
@@ -116,13 +127,20 @@ void Campaign::tick_combat(float dt) {
         if(e.removed||e.kind!=ObjectKind::Creature||!e.active||e.dying)continue;
         if(staged){
             if(party_member(id))continue;
-            auto foe=get(e.target?e.target:e.last_enemy);
+            auto& p=entities.at(leader).pose;
+            if(std::hypot(p.x-e.pose.x,p.y-e.pose.y)>42)continue;
+            auto foe=get(e.target);
+            if(!foe||foe->dying||!foe->active){
+                auto current=opponents.find(id);
+                if(current!=opponents.end())foe=get(current->second);
+                else {
+                    foe=get(e.last_enemy);
+                    if(!foe||e.min_one_hp==foe->min_one_hp||
+                       std::hypot(foe->pose.x-e.pose.x,foe->pose.y-e.pose.y)>3.f)continue;
+                }
+            }
             if(!foe||foe->dying||!foe->active||party_member(foe->id)||
                (foe->target!=id&&foe->last_enemy!=id)||reputation(&e,foe)>10)continue;
-            auto& p=entities.at(leader).pose;
-            if(std::hypot(p.x-e.pose.x,p.y-e.pose.y)>42||(!e.target&&
-               std::hypot(foe->pose.x-e.pose.x,foe->pose.y-e.pose.y)>3.f))continue;
-            if(!e.target&&e.min_one_hp==foe->min_one_hp)continue;
             e.target=foe->id;
         }
         e.cooldown=std::max(0.f,e.cooldown-dt);

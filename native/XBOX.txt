@@ -44,6 +44,8 @@ original game and earlier saves in their original location.
    LB/RB. A interacts or attacks. X attempts security on locks or attacks
    a destructible device. B cancels an attack.
    Left/right switch leader. Up opens the party and X starts level up.
+   LB/RB cycle character details in Party. Use the right stick to scroll.
+   On the ocean floor, press X to pulse the sonic emitter if you have it.
    From Party, press Y in a safe area with base access to change companions.
    Use A to add or remove a member, Menu to confirm or B to cancel.
    Down opens the journal. Menu opens pause, save and load.

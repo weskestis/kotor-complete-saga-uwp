@@ -242,7 +242,11 @@ void Campaign::add_quest(const std::string& category,int value,bool force) {
 }
 DialogCallbacks Campaign::callbacks() {
     return {
-        [this](const std::string& pred){return pred.empty()||run(pred,talk.owner,{leader})!=0;},
+        [this](const std::string& pred){
+            // Companion conversations can reference a condition defined only
+            // on the ship. Off ship that branch is unavailable.
+            return pred.empty()||(module.has(pred,2010,db.get())&&run(pred,talk.owner,{leader})!=0);
+        },
         [this](const std::string& action){run(action,talk.owner,{leader});},
         [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);},
         [this](const std::string& tag){

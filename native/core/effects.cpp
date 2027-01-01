@@ -151,6 +151,17 @@ int saving_throw(const Campaign& game,const Entity& actor,const EffectStats& sta
     }
     return value;
 }
+int skill_rank(const Campaign& game,const Entity& actor,const EquipmentStats& gear,
+               const EffectStats& active,int skill,bool& usable){
+    int total=actor.skills[skill]+gear.skills[skill]+active.skills[skill];
+    usable=true;
+    if(static_cast<std::size_t>(skill)<game.rules.skills.size()){
+        const auto& rule=game.rules.skills[skill];
+        if(total<=0&&!rule.untrained){usable=false;return -1;}
+        total+=mod(rating(actor,gear,active,rule.ability));
+    }
+    return total;
+}
 int roll(Campaign& game,int sides) {
     return 1+static_cast<int>(game.rng()%static_cast<unsigned>(sides));
 }
@@ -256,6 +267,19 @@ struct Effects::State {
 
 Effects::Effects():state_(std::make_unique<State>()) {}
 Effects::~Effects()=default;
+CharacterStats Effects::examine(const Campaign& game,const Entity& actor) const {
+    CharacterStats out;
+    const auto gear=game.gear.stats(game,actor);
+    out.active=stats(actor.id);
+    for(int i=0;i<6;++i)out.scores[i]=rating(actor,gear,out.active,i);
+    for(int i=0;i<8;++i)out.skills[i]=skill_rank(game,actor,gear,out.active,i,out.usable[i]);
+    for(int i=0;i<3;++i)out.saves[i]=saving_throw(game,actor,out.active,i);
+    int dex=mod(out.scores[Dex]);
+    if(out.active.disabled)dex=std::min(0,dex);
+    if(gear.dex_cap>=0)dex=std::min(dex,gear.dex_cap);
+    out.defense=10+actor.natural_ac+gear.armor+out.active.armor+dex;
+    return out;
+}
 std::size_t Effects::count(Id target) const {return state_->list(target).size();}
 bool Effects::has_spell(Id target,int spell) const {
     for(auto id:state_->list(target)){
@@ -334,7 +358,15 @@ void Effects::active_visuals(std::vector<ActiveVisual>& out) const {
         else if(p.type==75 || p.type==21) {
             effect.effect=p.number();
             if(p.type==21 && p.args.size()>1) effect.source=p.args[1].object;
-        } else if(p.type==56) effect.effect=2001;
+        } else if(p.type==56 || p.type==57) effect.effect=2001;
+        else if(p.name=="EffectChoke") effect.posture="choke";
+        else if(p.name=="EffectWhirlWind") effect.posture="whirlwind";
+        else if(p.name=="EffectKnockdown" || p.name=="EffectForcePushed") effect.posture="prone";
+        else if(p.name=="EffectDroidStun") effect.posture="disabled";
+        else if(p.type==25) effect.posture=p.name=="EffectFrightened"?"fear":"horror";
+        else if(p.type==27) effect.posture="paralyzed";
+        else if(p.type==29 || p.type==24) effect.posture="spasm";
+        else if(p.type==30) effect.posture="sleep";
         else continue;
         out.push_back(effect);
     }
@@ -626,6 +658,10 @@ bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id lo
     auto context=s.make();
     s.contexts[context]=power;
     actor->cooldown=std::max(actor->cooldown,3.f);
+    if(casting) {
+        auto dest=game.locations.find(location);
+        casting(caster,target,spell,dest!=game.locations.end()?dest->second:actor->pose);
+    }
     game.run(script,caster,{target,item,0,-1,context});
     return !s.failure[caster];
 }
@@ -642,7 +678,15 @@ bool Effects::task(Campaign& game,const Task& task) {
         return true;
     }
     if(name=="ActionCastFakeSpellAtObject" || name=="ActionCastFakeSpellAtLocation") {
-        if(auto actor=game.get(owner)){actor->animation=args.at(0).i; actor->anim_time=1;}
+        // A fake cast is presentation only. Spell rows and animation
+        // constants are different namespaces in the script API.
+        if(casting && args.size()>1) {
+            const auto target=args.at(1).object;
+            if(name=="ActionCastFakeSpellAtObject") {
+                if(auto actor=game.get(target)) casting(owner,target,args.at(0).i,actor->pose);
+            } else if(auto dest=game.locations.find(target);dest!=game.locations.end())
+                casting(owner,0,args.at(0).i,dest->second);
+        }
         return true;
     }
     if(name!="ActionUseTalentOnObject" && name!="ActionUseTalentAtLocation" && name!="ActionUseFeat")return false;
@@ -817,14 +861,9 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         if(!actor || skill<0 || skill>=8)return integer(0);
         auto gear=game.gear.stats(game,*actor);
         auto active=stats(actor->id);
-        int total=actor->skills[skill]+gear.skills[skill]+active.skills[skill];
-        if(n=="GetHasSkill")return integer(total>0);
-        if(static_cast<std::size_t>(skill)<game.rules.skills.size()) {
-            const auto& rule=game.rules.skills[skill];
-            if(total<=0 && !rule.untrained)return integer(-1);
-            total+=mod(rating(*actor,gear,active,rule.ability));
-        }
-        return integer(total);
+        if(n=="GetHasSkill")return integer(actor->skills[skill]+gear.skills[skill]+active.skills[skill]>0);
+        bool usable;
+        return integer(skill_rank(game,*actor,gear,active,skill,usable));
     }
     if(n=="GetHasFeat" || n=="GetHasSpell") {
         auto actor=game.get(obj(1));

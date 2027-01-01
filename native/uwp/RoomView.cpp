@@ -55,8 +55,9 @@ struct Frame {
     XMFLOAT4 fogData{0,0,0,0},atmosphere{1,1,1,0};
     XMFLOAT4 filterTint{1,1,1,-1},display{0,0,0,0};
     XMFLOAT4 shadowArea{0,0,0,0},shadowSource{0,0,0,0};
+    materials::Illumination weaponLights{};
 };
-static_assert(sizeof(Frame) == 224);
+static_assert(sizeof(Frame) == 288);
 static_assert(sizeof(Position) == 3 * sizeof(float));
 static_assert(sizeof(Surface) == 7 * sizeof(float));
 static_assert(sizeof(Influence)==24 && offsetof(Influence,weights)==8);
@@ -230,6 +231,7 @@ struct RoomView::Impl {
     std::vector<materials::Illumination> actorLights;
     std::vector<Emitter> emitters,restEmitters;
     materials::Particles particles;
+    materials::WeaponEffects weapons;
     ComPtr<ID3D11Buffer> sprites;
     std::vector<std::pair<float,std::size_t>> transparent;
     std::chrono::steady_clock::time_point began=std::chrono::steady_clock::now();
@@ -472,6 +474,7 @@ struct RoomView::Impl {
         if(!sprites) return;
         auto xyz=[](const XMFLOAT4& a) {return Position{a.x,a.y,a.z};};
         particles.draw(emitters,objects,xyz(view.eye),xyz(view.right),xyz(view.up),xyz(view.forward),elapsed,view.forward.w);
+        weapons.trails(particles);
         if(particles.vertices.empty()) return;
         const UINT used=static_cast<UINT>(particles.vertices.size()*sizeof(materials::Vertex));
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -498,7 +501,7 @@ struct RoomView::Impl {
     }
 
     void render(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,
-                const Frame& view,const std::vector<Instance>& objects) {
+                Frame view,const std::vector<Instance>& objects) {
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
         Visibility::Mask seen;
         if(visibility) seen=visibility->camera({view.eye.x,view.eye.y,view.eye.z},
@@ -514,6 +517,8 @@ struct RoomView::Impl {
             rigs[i].motion->sample(objects[i],static_cast<float>(elapsed),playback[i],rows.data()+offsets[i]-1);
         }
         animateRooms(static_cast<float>(elapsed),seen);
+        view.weaponLights=weapons.sample(objects,visibleActors,offsets,rows,
+            {view.eye.x,view.eye.y,view.eye.z},static_cast<float>(elapsed));
         for(std::size_t i=0;i<objects.size();++i) if(visibleActors[i]) {
             auto center=objects[i].origin;
             center.z+=1;
@@ -524,6 +529,7 @@ struct RoomView::Impl {
         ctx->UpdateSubresource(palette.Get(),0,nullptr,rows.data(),0,0);
         ctx->VSSetShaderResources(0,1,paletteInput.GetAddressOf());
         if(shadowDepth) shadows(ctx,target,view,objects);
+        else if(view.weaponLights[0].strength>0) ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
         ID3D11SamplerState* samplers[]={repeat.Get(),clamp.Get()};
         ctx->PSSetSamplers(0,2,samplers);
         transparent.clear();
@@ -653,12 +659,13 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
         impl_->device.Get()==device ? impl_.get() : nullptr;
     next->identity=mesh.cache;
     next->streams(mesh,previous);
+    next->weapons.load(mesh);
     if(previous) {
         next->width=previous->width; next->height=previous->height;
         next->depth=previous->depth; next->surface=previous->surface;
         next->surfaceInput=previous->surfaceInput;
     }
-    const bool particles=!mesh.emitters.empty() || mesh.textures.count("fx_spark");
+    const bool particles=!mesh.emitters.empty() || mesh.textures.count("fx_spark") || next->weapons.count();
     if(previous && (!particles || previous->sprites)) {
         next->frame=previous->frame;next->material=previous->material;
         next->meshVS=previous->meshVS;next->meshPS=previous->meshPS;
@@ -766,6 +773,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             draw.data.surfaceMode.z=part.fog ? 1.f : 0.f;
             draw.data.surfaceMode.w=part.cockpit && part.background ? 1.f : 0.f;
             draw.data.emission={part.emission.x,part.emission.y,part.emission.z,part.cockpit ? 1.f : 0.f};
+            if(part.object>=0 && part.base.compare(0,8,"w_lsabre")==0) draw.data.emission={1,1,1,1};
             draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
             if(draw.object>=0) draw.data.rotation.w=static_cast<float>(next->offsets[static_cast<UINT>(draw.object)]);
             else if(part.joint.room) {

@@ -281,6 +281,7 @@ Choice resolve(const Library* lib,std::string_view name) {
         {"hturnl","chturnl"},{"hturnr","chturnr"},{"pausesh","pause2"},{"pausebrd","pause3"},
         {"pausetrd","pauseinj"},{"pausepsn","pause2"},{"pause3","cpause2"},
         {"dead3","dead"},{"dead3","cdead"},{"disabled","paralyzed"},{"kdtlkangry","kneel"},
+        {"fear","horror"},{"horror","fear"},{"prone","ckdbcklp"},{"spasm","disabled"},
         {"kdtlksad","kneel"},{"weld","usecomplp"},{"treatinjlp","treatinj"},
         {"off2on","on"},{"on2off","off"},{"on","animloop01"},{"off","default"},
         {"animloop01","animloop1"},{"animloop02","animloop2"},{"animloop03","animloop3"},
@@ -395,6 +396,7 @@ struct Program final:Motion {
     std::vector<Part> parts;
     std::map<std::string,Size,std::less<>> anchors;
     Size head=absent;
+    Size rightWeapon=absent;
     int headPriority=0;
     struct RoomNode {
         bool active=false;
@@ -490,6 +492,23 @@ struct Program final:Motion {
                 }
                 const Bone local=matrix(current);
                 state.absolute[i]=joint.parent==absent ? local : compose(state.absolute[joint.parent],local);
+                if(i==rightWeapon && !pose.stunt && pose.thrown.progress>=0 && pose.thrown.progress<=1) {
+                    // Carry the complete right-hand weapon hierarchy along
+                    // the throw. Its original blade animation stays active.
+                    const float t=pose.thrown.progress;
+                    const float travel=std::sin(3.14159265f*t);
+                    const float spin=25.13274123f*t;
+                    const auto c=std::cos(spin),s=std::sin(spin);
+                    const auto target=pose.thrown.destination;
+                    auto& m=state.absolute[i].m;
+                    for(int k=0;k<3;++k) {
+                        const auto x=m[0][k],y=m[1][k];
+                        m[0][k]=c*x-s*y;m[1][k]=s*x+c*y;
+                    }
+                    m[0][3]+=(target.x-m[0][3])*travel+.48f*std::sin(6.28318531f*t);
+                    m[1][3]+=(target.y-m[1][3])*travel;
+                    m[2][3]+=(target.z-m[2][3])*travel+.8f*travel*(1.f-travel);
+                }
                 if(i==head && !pose.stunt && pose.headYaw!=0 && std::isfinite(pose.headYaw)) {
                     // Rotate around the actor's up axis at the evaluated
                     // neck pivot. Facial channels inherit this rotation.
@@ -809,7 +828,11 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
     Hooks hooks,face;
     part(*cache,*program,db,key[0],bind,absent,&hooks);
     if(!key[1].empty()) part(*cache,*program,db,key[1],bind,hooks.head,&face);
-    if(!key[2].empty() && hooks.right!=absent) part(*cache,*program,db,key[2],bind,hooks.right,nullptr,true);
+    if(!key[2].empty() && hooks.right!=absent) {
+        program->rightWeapon=program->joints.size();
+        program->anchors["rightweapon"]=program->rightWeapon;
+        part(*cache,*program,db,key[2],bind,hooks.right,nullptr,true);
+    }
     if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true,true);
     if(!key[4].empty() && face.mask!=absent) part(*cache,*program,db,key[4],bind,face.mask,nullptr,true);
     bool hasMotion=false;
