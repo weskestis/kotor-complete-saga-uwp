@@ -40,7 +40,7 @@ public:
     GalaxyMap galaxy;
     ReturnToBase transit;
     Tutorial tutorial;
-    bool buying=true;
+    bool buying=true,depositing=false;
     int markup=0,markdown=0;
     int quote(Id id) const;
     std::vector<Id> chosen,forced;
@@ -49,6 +49,9 @@ public:
     void finish_party();
     void shop_input(const Buttons& p);
     bool hide=false;
+    std::set<Id> orientation_lock,head_lock;
+    bool hold_fade=false;
+    double fade_wait=0;
     float fade=0;
     Position color{};
     double elapsed=0;

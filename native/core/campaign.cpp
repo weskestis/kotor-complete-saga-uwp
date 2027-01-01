@@ -102,6 +102,25 @@ std::string Campaign::expand(const std::string& s) const {
     }
     return out;
 }
+bool Campaign::deposit(Id item,Id destination) {
+    auto src=get(item),dest=get(destination);
+    if(!src||!dest||src->kind!=ObjectKind::Item||dest->kind!=ObjectKind::Placeable||
+       !dest->has_inventory||!party_member(src->owner)||src->equipped||
+       src->plot||src->item.plot||src->item.stack<=0)return false;
+    if(src->item.stack>1){
+        auto holder=get(src->owner);
+        if(!holder||!next_id||entities.size()>=65536)return false;
+        auto copy=*src;
+        item=next_id++;
+        copy.id=item;copy.item.stack=1;
+        entities.emplace(item,std::move(copy));
+        holder->inventory.push_back(item);
+        --src->item.stack;
+    }
+    transfer(item,destination);
+    // The receiving script may immediately consume the item.
+    return !get(item)||get(item)->owner==destination;
+}
 Id Campaign::add(ObjectSpawn src) {
     if(entities.size()>=65536||!next_id) throw std::runtime_error("Area object limit");
     const Id id=next_id++;
@@ -155,7 +174,7 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     }
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();
     perceived.clear();spatial_cursor.clear();next_notice=0;minigame_command={};line_of_sight={};navigate={};sound_variance.clear();attack_event={};
-    talk={};loot=focus=0;transition={};
+    talk={};loot=focus=restore_leader=0;transition={};
     code=key(std::move(name));module=std::move(next);
     populate();
     Pose pose=module.entry;
@@ -211,6 +230,9 @@ void Campaign::present() {
     ++talk.revision;talk.selected=0;talk.responses.clear();talk.caption.clear();talk.voice.clear();
     if(!talk.cursor.active) {
         talk.paused=false;
+        if(auto prior=get(restore_leader);prior&&prior->active&&!prior->dying&&
+           party_member(prior->id)&&leader==player)leader=prior->id;
+        restore_leader=0;
         if(auto e=get(talk.owner))run(e->on_end_dialogue,e->id,{leader});
         return;
     }
@@ -239,11 +261,18 @@ void Campaign::process_talk() {
     if(!actor)return;
     try {
         auto dialog=load_dialog(module,*db,pending.second);
+        if(!actor->party_interact&&leader!=player&&get(player)&&!get(player)->dying){
+            restore_leader=leader;
+            leader=player;
+        }
         talk.data=std::move(dialog);talk.owner=actor->id;talk.paused=false;
         talk.cursor={};
         talk.cursor.start(talk.data,callbacks());
         present();
-    } catch (const std::exception& e) {report(pending.second+" "+e.what());talk.cursor.active=false;}
+    } catch (const std::exception& e) {
+        if(restore_leader){leader=restore_leader;restore_leader=0;}
+        report(pending.second+" "+e.what());talk.cursor.active=false;
+    }
 }
 void Campaign::reply(std::size_t choice) {
     if(!talk.cursor.active || talk.paused || choice>=std::max<std::size_t>(1,talk.cursor.replies.size()))return;

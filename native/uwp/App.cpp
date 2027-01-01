@@ -9,6 +9,7 @@
 #include "install.hpp"
 #include <atomic>
 #include "pack.hpp"
+#include "save.hpp"
 #include "RoomView.hpp"
 #include <Windows.h>
 #include <collection.h>
@@ -318,6 +319,19 @@ struct Lab {
     k1::RoomCamera camera;
     bool deferred_save=false;
     fs::path save_file() const {return local/"Saves"/(slot?"Slot"+to_string(slot)+".k1save":string("Autosave.k1save"));}
+    bool has_save() const {
+        std::error_code ec;
+        return fs::is_regular_file(save_file(),ec)||fs::is_regular_file(k1::save_backup(save_file()),ec);
+    }
+    void save_progress(const fs::path& path,bool automatic){
+        try{
+            state->game->save(path);
+            if(!automatic)tell("Game saved in slot "+to_string(slot));
+        }catch(const std::exception& e){
+            tell(string(automatic?"Autosave failed. ":"Save failed. ")+e.what());
+        }
+    }
+    string last_area;
     void import_pc() {
         if(pending.valid())return;
         status.clear();progress->store(-1);
@@ -406,7 +420,7 @@ struct Lab {
         if(p.left||p.right)slot=static_cast<unsigned>(k1::Control::cycle(slot,6,p.right?1:-1));
         if(p.down||p.up)row=1-row;
         if(p.a||p.menu){
-            if(row==1){if(!fs::exists(save_file())){tell("Empty save slot");return;}page=Page::Restore;}
+            if(row==1){if(!has_save()){tell("Empty save slot");return;}page=Page::Restore;}
             else {page=Page::Character;row=0;tab=0;}
             playback.cue(*state,"gui_button");
         }
@@ -443,7 +457,7 @@ struct Lab {
             }
             return false;
         };
-        game.flush_interface();
+        game.flush_interface();last_area=game.code;
         tick=Clock::now();
     }
     void pause_menu(const Buttons& p){
@@ -460,10 +474,10 @@ struct Lab {
             case 4:
                 if(!slot){tell("Select a manual save slot first");break;}
                 if(state->game->can_save()){
-                    state->game->save(save_file());tell("Game saved in slot "+to_string(slot));
+                    save_progress(save_file(),false);
                 }else tell("Wait for combat or the current scene to end.");
                 break;
-            case 5:if(fs::exists(save_file()))page=Page::Restore;else tell("Empty save slot");break;
+            case 5:if(has_save())page=Page::Restore;else tell("Empty save slot");break;
             case 6:to_title();break;
         }
     }
@@ -513,7 +527,7 @@ struct Lab {
         else if(play->panel==Panel::Dead){
             if(p.left||p.right)slot=static_cast<unsigned>(k1::Control::cycle(slot,6,p.right?1:-1));
             if(p.b)to_title();
-            else if(p.a&&fs::exists(save_file()))page=Page::Restore;
+            else if(p.a&&has_save())page=Page::Restore;
         }else if(play->panel==Panel::Journal){
             play->row=k1::Control::cycle(play->row,g.growth.journal(g).size(),int(p.down)-int(p.up));
             if(p.b||p.menu)play->open(Panel::Play);
@@ -524,8 +538,11 @@ struct Lab {
         if(page!=Page::Game)return;
         playback.pause(play->paused());
         if(!play->paused())playback.tick(*state,dt);
-        if(deferred_save&&g.can_save()){
-            deferred_save=false;g.save(local/"Saves"/"Autosave.k1save");
+        if(last_area!=g.code){
+            last_area=g.code;deferred_save=true;
+        }
+        if(deferred_save&&play->panel==Panel::Play&&!state->mini.active()&&g.can_save()){
+            deferred_save=false;save_progress(local/"Saves"/"Autosave.k1save",true);
         }
         const auto& v=play->camera;
         camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
@@ -533,6 +550,10 @@ struct Lab {
         if(state->mini.active())mini_camera(state->mini.view());
         if(g.talk.cursor.active&&g.talk.revision==shot){
             movie.camera(float(play->elapsed),camera);
+            auto speaker=g.get(g.talk.speaker);
+            auto& node=g.talk.data.entries.at(g.talk.cursor.entry);
+            auto listener=g.get(node.listener.empty()?g.leader:g.find(node.listener));
+            if(listener==speaker)listener=g.get(g.talk.owner);
             for(std::size_t i=0;i<state->actors.size();++i){
                 auto e=g.get(state->actors[i]);
                 if(!e)continue;
@@ -540,6 +561,16 @@ struct Lab {
                 movie.actor(e->id==k1::Campaign::player?"PLAYER":e->tag,float(play->elapsed),pose);
                 if(e->id==g.talk.owner)movie.actor("OWNER",float(play->elapsed),pose);
                 if(e->id==g.talk.speaker)movie.speak(float(play->elapsed),pose);
+                auto other=e==speaker?listener:e==listener?speaker:nullptr;
+                if(!other||other==e||pose.stunt||g.talk.data.animated_cut||e->dying||
+                   e->kind!=k1::ObjectKind::Creature||g.talk.paused)continue;
+                float dx=other->pose.x-e->pose.x,dy=other->pose.y-e->pose.y;
+                if(std::hypot(dx,dy)<.25f)continue;
+                float facing=std::atan2(dx,dy);
+                if(!play->orientation_lock.count(e->id))pose.yaw=facing;
+                float delta=facing-pose.yaw;
+                if(!play->head_lock.count(e->id))
+                    pose.headYaw=std::clamp(std::atan2(std::sin(delta),std::cos(delta)),-.75f,.75f);
             }
         }
         camera.effect=video_effect;
@@ -607,7 +638,7 @@ struct Lab {
                 if(pct>=0)g.meter(149,687,1050,pct,100,mint);
             }else{
                 g.label(149,540,36,paper,status.empty()?"PC game data required":status);
-                g.paragraph(149,624,29,dim,"Copy the KOTOR1_PC folder or the original numbered KOTOR1 packs to the app’s LocalState folder. You can also copy a complete KOTOR1 MSIX containing the packs here as a file.",1260,183);
+                g.paragraph(149,624,29,dim,"In Xbox Device Portal, open this app’s LocalState folder. Upload KOTOR1_PC.zip, the KOTOR1_PC folder, or all numbered KOTOR1 packs. You can also upload a complete KOTOR1 MSIX containing those packs as a data file.",1260,183);
                 g.label(149,864,29,mint,"A    Check again");
             }
         }else if(!state->full()){
@@ -618,8 +649,8 @@ struct Lab {
             g.label(149,638,44,mint,page==Page::Start?"Starting new game…":"Loading "+slot_name()+"…");
         }else{
             g.choice(149,589,585,"New Game",row==0);
-            g.choice(149,656,585,"Load Game       ‹  "+slot_name()+"  ›",row==1,fs::exists(save_file()));
-            g.label(149,736,24,dim,fs::exists(save_file())?"Save available":"Empty slot");
+            g.choice(149,656,585,"Load Game       ‹  "+slot_name()+"  ›",row==1,has_save());
+            g.label(149,736,24,dim,has_save()?"Save available":"Empty slot");
             g.label(149,916,26,mint,"A   Select             Left / Right   Change save slot");
         }
     }
@@ -717,14 +748,14 @@ struct Lab {
             heading(g,"PAUSED",state->location,"A    Select             Left / Right    Save slot             B    Return");
             string labels[]={"Resume","Inventory","Party","Journal","Save     "+slot_name(),"Load     "+slot_name(),"Main menu"};
             for(int i=0;i<7;++i)g.choice(148,292+68.f*i,730,labels[i],n==std::size_t(i),
-                i==5?fs::exists(save_file()):i!=4||(slot&&game.can_save()));
+                i==5?has_save():i!=4||(slot&&game.can_save()));
             g.label(1000,314,38,paper,pc->name);
             g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP");
             g.label(1000,462,27,dim,"Credits      "+to_string(game.get(game.player)->credits));
             g.paragraph(1000,635,26,dim,"Left stick    Move / Press for map\nRight stick    Look / Press for actions\nLB / RB    Change target\nLeft / Right    Switch party member\nView    Hide interface",720,215);
         }else if(p==Panel::Dead){
             heading(g,"CAMPAIGN","Game over","A    Load game          Left / Right    Save slot          B    Main menu");
-            g.label(150,340,35,paper,slot_name()+(fs::exists(save_file())?"":"    Empty"));
+            g.label(150,340,35,paper,slot_name()+(has_save()?"":"    Empty"));
         }else if(p==Panel::Cards||p==Panel::Training||p==Panel::Workshop||p==Panel::Galaxy){
             bool training=p==Panel::Training,cards=p==Panel::Cards,galaxy=p==Panel::Galaxy;
             auto& labels=training?play->levels.options:galaxy?play->galaxy.options:cards?play->cards.options:play->workshop.options;
@@ -789,17 +820,19 @@ struct Lab {
             bool roster=p==Panel::Roster,store=p==Panel::Store;
             bool loot=p==Panel::Container,party=p==Panel::Party||roster;
             heading(g,party?"TEAM":loot?"CONTENTS":"EQUIPMENT",store?string(play->buying?"Buy":"Sell")+"     /     "+to_string(game.get(game.player)->credits)+" credits":
-                 roster?"Choose companions":party?"Party":loot?"Take items":pc->name,
+                 roster?"Choose companions":party?"Party":loot?(play->depositing?"Give items":"Take items"):pc->name,
                  store?"A    Trade          LB / RB    Buy or sell          B    Close":
                  roster?"A    Add or remove          Menu    Confirm party":
                  party?"A    Switch leader          X    Level up          B    Return":
-                 loot?"A    Take          Y    Take all          B    Close":"A    Equip / remove          RB    Alternate slot          X    Use          B    Return");
+                 loot?(play->depositing?"A    Place one          LB / RB    Take items          B    Close":
+                 "A    Take          Y    Take all          LB / RB    Give items          B    Close"):"A    Equip / remove          RB    Alternate slot          X    Use          B    Return");
             auto& list=play->list;
             if(list.empty())g.label(152,296,30,dim,"Empty");
             auto start=first(n,list.size());
             for(std::size_t i=start;i<list.size()&&i<start+10;++i){
                 auto item=game.get(list[i]);if(!item)continue;
                 auto label=item->name;
+                if(!party&&item->item.stack>1)label+="  x"+to_string(item->item.stack);
                 if(store)label+="     "+to_string(play->quote(item->id))+" cr";
                 if(roster&&std::find(play->chosen.begin(),play->chosen.end(),item->id)!=play->chosen.end())label+="     [in party]";
                 if(item->item.stack>1)label+="    ×"+to_string(item->item.stack);

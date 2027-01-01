@@ -78,6 +78,13 @@ void test_navigation_pc(const std::filesystem::path& root){
         return game.dispatch(command);
     };
     auto subject=V::obj(companion),observer=V::obj(pc.id);
+    call("SetButtonMashCheck",{V::integer(1)});
+    check(call("GetButtonMashCheck",{}).i==1,"Tutorial button state");
+    call("SetButtonMashCheck",{V::integer(0)});
+    call("PlayRumblePattern",{V::integer(2)});
+    check(game.rumble==2,"Rumble start");
+    call("StopRumblePattern",{V::integer(2)});
+    check(game.rumble==-2,"Rumble stop");
     npc.faction=5;
     check(call("GetIsNeutral",{subject,observer}).i==1,"Neutral faction");
     call("AdjustReputation",{subject,observer,V::integer(-50)});
@@ -97,6 +104,7 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(npc.hp==10,"Premature cinematic impact");
     npc.min_one_hp=false;game.tick(.25f);
     check(npc.dying&&npc.killed_by==pc.id,"Cinematic attack during pause");
+    check(!call("GetIsDead",{subject}).i,"Incapacitated party member counted as dead");
     game.talk.cursor.active=game.talk.paused=false;
     game.story.party={pc.id};
     pc.hp=pc.max_hp=100;

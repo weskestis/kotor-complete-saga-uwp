@@ -70,6 +70,7 @@ try {
     } finally { Pop-Location }
     New-Item -Path $Output -ItemType Directory -Force | Out-Null
     Copy-Item -LiteralPath $msix,$dep.FullName,$public -Destination $Output -Force
+    Copy-Item -LiteralPath "$PSScriptRoot\..\XBOX.txt" -Destination $Output -Force
     Write-Host "K1 Native Lab $version packaged in $Output"
 } finally {
     if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey -Force }

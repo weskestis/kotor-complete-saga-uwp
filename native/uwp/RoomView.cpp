@@ -223,24 +223,26 @@ struct RoomView::Impl {
     ComPtr<ID3D11ShaderResourceView> surfaceInput;
     ComPtr<ID3D11DepthStencilView> depth;
     UINT count = 0, width = 0, height = 0;
+    std::weak_ptr<SceneCache> identity;
+    UINT roomVertices=0,roomIndices=0,vertexCapacity=0,indexCapacity=0;
 
-    void loadRigs(const Geometry& mesh) {
+    void loadRigs(const Geometry& mesh,UINT first,std::vector<Influence>& weights) {
         if(!mesh.rigs.empty() && mesh.rigs.size()!=mesh.instances.size())
             throw std::runtime_error("Actor rig count does not match models");
         rigs=mesh.rigs;
         playback.resize(rigs.size());
         offsets.resize(mesh.instances.size());
-        std::vector<Influence> weights(mesh.vertices.size());
+        weights.resize(mesh.vertices.size()-first);
         for(std::size_t i=0;i<rigs.size();++i) {
             const auto& rig=rigs[i];
             if(!rig.motion) continue;
             const auto& data=rig.motion->influences();
             const auto n=rig.motion->count();
-            if(!n || n>65536 || rows.size()+n>262144 || rig.first>weights.size() ||
-               data.size()>weights.size()-rig.first) throw std::runtime_error("Invalid model palette");
+            if(!n || n>65536 || rows.size()+n>262144 || rig.first<first || rig.first>mesh.vertices.size() ||
+               data.size()>mesh.vertices.size()-rig.first) throw std::runtime_error("Invalid model palette");
             for(const auto& w:data) for(auto joint:w.nodes)
                 if(joint>=n) throw std::runtime_error("Unknown model joint");
-            std::copy(data.begin(),data.end(),weights.begin()+rig.first);
+            std::copy(data.begin(),data.end(),weights.begin()+(rig.first-first));
             offsets[i]=static_cast<UINT>(rows.size()+1);
             rows.resize(rows.size()+n);
         }
@@ -251,8 +253,6 @@ struct RoomView::Impl {
             rooms.push_back({room,static_cast<UINT>(rows.size())});
             rows.resize(rows.size()+n);
         }
-        influences=buffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,
-            static_cast<UINT>(weights.size()*sizeof(Influence)),weights.data());
         if(rows.empty()) rows.resize(1);
         palette=buffer(device.Get(),D3D11_BIND_SHADER_RESOURCE,static_cast<UINT>(rows.size()*sizeof(Bone)),nullptr);
         D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
@@ -261,6 +261,57 @@ struct RoomView::Impl {
         desc.Buffer.NumElements=static_cast<UINT>(3*rows.size());
         check(device->CreateShaderResourceView(palette.Get(),&desc,paletteInput.GetAddressOf()),
               "Cannot create animated palette");
+    }
+
+    void streams(const Geometry& mesh,const Impl* previous) {
+        // Original room meshes are the immutable prefix. A weapon change
+        // updates the actor suffix, including indices and skin weights.
+        const auto n=static_cast<UINT>(mesh.vertices.size());
+        count=static_cast<UINT>(mesh.indices.size());
+        roomVertices=mesh.rigs.empty()?n:mesh.rigs.front().first;
+        if(roomVertices>n) throw std::runtime_error("Invalid scene split");
+        roomIndices=count;
+        for(const auto& section:mesh.sections) if(section.object>=0) {
+            roomIndices=section.start;
+            break;
+        }
+        const bool partial=previous && previous->roomVertices==roomVertices &&
+            previous->roomIndices==roomIndices && previous->vertexCapacity>=n && previous->indexCapacity>=count;
+        if(partial) {
+            vertexCapacity=previous->vertexCapacity;indexCapacity=previous->indexCapacity;
+            positions=previous->positions;surfaces=previous->surfaces;
+            influences=previous->influences;indices=previous->indices;
+        } else {
+            vertexCapacity=n+std::min(8192u,UINT32_MAX/static_cast<UINT>(sizeof(Surface))-n);
+            indexCapacity=count+std::min(32768u,UINT32_MAX/static_cast<UINT>(sizeof(UINT))-count);
+            positions=buffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,vertexCapacity*UINT(sizeof(Position)),nullptr);
+            surfaces=buffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,vertexCapacity*UINT(sizeof(Surface)),nullptr);
+            influences=buffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,vertexCapacity*UINT(sizeof(Influence)),nullptr);
+            indices=buffer(device.Get(),D3D11_BIND_INDEX_BUFFER,indexCapacity*UINT(sizeof(UINT)),nullptr);
+        }
+        const UINT first=partial?roomVertices:0,start=partial?roomIndices:0;
+        std::vector<Influence> weights;
+        loadRigs(mesh,first,weights);
+        if(previous) {
+            began=previous->began;
+            for(std::size_t i=0;i<rooms.size() && i<previous->rooms.size();++i)
+                if(rooms[i].source==previous->rooms[i].source) rooms[i].cursor=previous->rooms[i].cursor;
+            for(std::size_t i=0;i<rigs.size() && i<previous->rigs.size();++i)
+                if(rigs[i].motion==previous->rigs[i].motion) playback[i]=previous->playback[i];
+        }
+        std::vector<Surface> defaults;
+        if(mesh.surfaces.empty()) defaults.resize(n-first);
+        ComPtr<ID3D11DeviceContext> context;
+        device->GetImmediateContext(context.GetAddressOf());
+        auto write=[&](ID3D11Buffer* stream,UINT from,UINT to,UINT stride,const void* data) {
+            if(from>=to) return;
+            const D3D11_BOX box{from*stride,0,0,to*stride,1,1};
+            context->UpdateSubresource(stream,0,&box,data,0,0);
+        };
+        write(positions.Get(),first,n,sizeof(Position),mesh.vertices.data()+first);
+        write(surfaces.Get(),first,n,sizeof(Surface),mesh.surfaces.empty()?defaults.data():mesh.surfaces.data()+first);
+        write(influences.Get(),first,n,sizeof(Influence),weights.data());
+        write(indices.Get(),start,count,sizeof(UINT),mesh.indices.data()+start);
     }
 
     UINT row(RoomJoint joint) const {
@@ -478,42 +529,79 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
 
     auto next = std::make_unique<Impl>();
     next->device = device;
-    next->loadRigs(mesh);
-    next->count = static_cast<UINT>(mesh.indices.size());
-    next->positions = buffer(device, D3D11_BIND_VERTEX_BUFFER,
-        static_cast<UINT>(mesh.vertices.size() * sizeof(Position)), mesh.vertices.data());
-    std::vector<Surface> defaultSurfaces;
-    if(mesh.surfaces.empty()) defaultSurfaces.resize(mesh.vertices.size());
-    next->surfaces = buffer(device,D3D11_BIND_VERTEX_BUFFER,
-        static_cast<UINT>(mesh.vertices.size()*sizeof(Surface)),
-        mesh.surfaces.empty() ? defaultSurfaces.data() : mesh.surfaces.data());
-    next->indices = buffer(device, D3D11_BIND_INDEX_BUFFER, next->count * sizeof(uint32_t), mesh.indices.data());
-    next->frame = buffer(device, D3D11_BIND_CONSTANT_BUFFER, sizeof(Frame), nullptr);
-    next->material = buffer(device,D3D11_BIND_CONSTANT_BUFFER,sizeof(Material),nullptr);
-    const auto vs = shader(root / L"RoomMeshVS.cso");
-    const auto ps = shader(root / L"RoomMeshPS.cso");
-    const auto lightVS = shader(root / L"RoomLightVS.cso");
-    const auto lightPS = shader(root / L"RoomLightPS.cso");
-    check(device->CreateVertexShader(vs.data(), vs.size(), nullptr, next->meshVS.GetAddressOf()), "Cannot create room vertex shader");
-    check(device->CreatePixelShader(ps.data(), ps.size(), nullptr, next->meshPS.GetAddressOf()), "Cannot create room pixel shader");
-    check(device->CreateVertexShader(lightVS.data(), lightVS.size(), nullptr, next->lightVS.GetAddressOf()), "Cannot create lighting vertex shader");
-    check(device->CreatePixelShader(lightPS.data(), lightPS.size(), nullptr, next->lightPS.GetAddressOf()), "Cannot create lighting pixel shader");
-    const D3D11_INPUT_ELEMENT_DESC attrs[]={
-        {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,1,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,2,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-        {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,2,8,D3D11_INPUT_PER_VERTEX_DATA,0}
-    };
-    check(device->CreateInputLayout(attrs,5,vs.data(),vs.size(),next->layout.GetAddressOf()), "Cannot create room input layout");
-    D3D11_RASTERIZER_DESC raster{};
-    raster.FillMode = D3D11_FILL_SOLID;
-    raster.CullMode = D3D11_CULL_NONE;
-    raster.DepthClipEnable = TRUE;
-    check(device->CreateRasterizerState(&raster, next->twoSided.GetAddressOf()), "Cannot create two-sided room state");
-    raster.DepthBias=-2;
-    raster.SlopeScaledDepthBias=-.5f;
-    check(device->CreateRasterizerState(&raster,next->decal.GetAddressOf()),"Cannot create decal state");
+    const Impl* previous=impl_ && mesh.cache && impl_->identity.lock()==mesh.cache &&
+        impl_->device.Get()==device ? impl_.get() : nullptr;
+    next->identity=mesh.cache;
+    next->streams(mesh,previous);
+    if(previous) {
+        next->width=previous->width; next->height=previous->height;
+        next->depth=previous->depth; next->surface=previous->surface;
+        next->surfaceInput=previous->surfaceInput;
+    }
+    const bool particles=!mesh.emitters.empty() || mesh.textures.count("fx_spark");
+    if(previous && (!particles || previous->sprites)) {
+        next->frame=previous->frame;next->material=previous->material;
+        next->meshVS=previous->meshVS;next->meshPS=previous->meshPS;
+        next->lightVS=previous->lightVS;next->lightPS=previous->lightPS;
+        next->layout=previous->layout;next->spriteLayout=previous->spriteLayout;
+        next->sprites=previous->sprites;
+        next->twoSided=previous->twoSided;next->decal=previous->decal;
+        next->repeat=previous->repeat;next->clamp=previous->clamp;
+        next->alpha=previous->alpha;next->additive=previous->additive;
+        next->transparentDepth=previous->transparentDepth;
+    } else {
+        next->frame = buffer(device, D3D11_BIND_CONSTANT_BUFFER, sizeof(Frame), nullptr);
+        next->material = buffer(device,D3D11_BIND_CONSTANT_BUFFER,sizeof(Material),nullptr);
+        const auto vs = shader(root / L"RoomMeshVS.cso");
+        const auto ps = shader(root / L"RoomMeshPS.cso");
+        const auto lightVS = shader(root / L"RoomLightVS.cso");
+        const auto lightPS = shader(root / L"RoomLightPS.cso");
+        check(device->CreateVertexShader(vs.data(), vs.size(), nullptr, next->meshVS.GetAddressOf()), "Cannot create room vertex shader");
+        check(device->CreatePixelShader(ps.data(), ps.size(), nullptr, next->meshPS.GetAddressOf()), "Cannot create room pixel shader");
+        check(device->CreateVertexShader(lightVS.data(), lightVS.size(), nullptr, next->lightVS.GetAddressOf()), "Cannot create lighting vertex shader");
+        check(device->CreatePixelShader(lightPS.data(), lightPS.size(), nullptr, next->lightPS.GetAddressOf()), "Cannot create lighting pixel shader");
+        const D3D11_INPUT_ELEMENT_DESC attrs[]={
+            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,1,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,1,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,2,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+            {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,2,8,D3D11_INPUT_PER_VERTEX_DATA,0}
+        };
+        check(device->CreateInputLayout(attrs,5,vs.data(),vs.size(),next->layout.GetAddressOf()), "Cannot create room input layout");
+        D3D11_RASTERIZER_DESC raster{};
+        raster.FillMode = D3D11_FILL_SOLID;
+        raster.CullMode = D3D11_CULL_NONE;
+        raster.DepthClipEnable = TRUE;
+        check(device->CreateRasterizerState(&raster, next->twoSided.GetAddressOf()), "Cannot create two-sided room state");
+        raster.DepthBias=-2;
+        raster.SlopeScaledDepthBias=-.5f;
+        check(device->CreateRasterizerState(&raster,next->decal.GetAddressOf()),"Cannot create decal state");
+        if(particles) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth=static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex));
+            desc.Usage=D3D11_USAGE_DYNAMIC;
+            desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+            desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+            check(device->CreateBuffer(&desc,nullptr,next->sprites.GetAddressOf()),"Cannot create particle buffer");
+            // Sprite corners arrive as one interleaved stream.
+            D3D11_INPUT_ELEMENT_DESC vertices[]={
+                {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0},
+                {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,48,D3D11_INPUT_PER_VERTEX_DATA,0}
+            };
+            check(device->CreateInputLayout(vertices,5,vs.data(),vs.size(),next->spriteLayout.GetAddressOf()),
+                  "Cannot create particle input layout");
+        }
+        next->repeat=sampler(device,false); next->clamp=sampler(device,true);
+        next->alpha=blending(device,false); next->additive=blending(device,true);
+        D3D11_DEPTH_STENCIL_DESC ds{};
+        ds.DepthEnable=TRUE;
+        ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
+        ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
+        check(device->CreateDepthStencilState(&ds,next->transparentDepth.GetAddressOf()),"Cannot set transparent depth");
+    }
     next->instances=mesh.instances;
     next->environment=mesh.environment;
     next->areaLights=mesh.lights;
@@ -523,33 +611,17 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
         next->restLights=mesh.lights;
         next->restEmitters=mesh.emitters;
     }
-    if(!mesh.emitters.empty() || mesh.textures.count("fx_spark")) {
-        D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth=static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex));
-        desc.Usage=D3D11_USAGE_DYNAMIC;
-        desc.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
-        desc.BindFlags=D3D11_BIND_VERTEX_BUFFER;
-        check(device->CreateBuffer(&desc,nullptr,next->sprites.GetAddressOf()),"Cannot create particle buffer");
-        // Sprite corners arrive as one interleaved stream.
-        D3D11_INPUT_ELEMENT_DESC vertices[]={
-            {"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"NORMAL",0,DXGI_FORMAT_R32G32B32_FLOAT,0,12,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"TEXCOORD",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,24,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"BLENDINDICES",0,DXGI_FORMAT_R16G16B16A16_UINT,0,40,D3D11_INPUT_PER_VERTEX_DATA,0},
-            {"BLENDWEIGHT",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,48,D3D11_INPUT_PER_VERTEX_DATA,0}
-        };
-        check(device->CreateInputLayout(vertices,5,vs.data(),vs.size(),next->spriteLayout.GetAddressOf()),
-              "Cannot create particle input layout");
-    }
-    next->repeat=sampler(device,false); next->clamp=sampler(device,true);
     if(!mesh.textures.empty() || !mesh.instances.empty() || !mesh.roomMotions.empty()) {
-        next->alpha=blending(device,false); next->additive=blending(device,true);
-        D3D11_DEPTH_STENCIL_DESC ds{};
-        ds.DepthEnable=TRUE;
-        ds.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ZERO;
-        ds.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
-        check(device->CreateDepthStencilState(&ds,next->transparentDepth.GetAddressOf()),"Cannot set transparent depth");
-        for(const auto& pair:mesh.textures) next->textures.emplace(pair.first,upload(device,pair.second));
+        for(const auto& pair:mesh.textures) {
+            if(previous) {
+                const auto retained=previous->textures.find(pair.first);
+                if(retained!=previous->textures.end()) {
+                    next->textures.emplace(pair.first,retained->second);
+                    continue;
+                }
+            }
+            next->textures.emplace(pair.first,upload(device,pair.second));
+        }
         std::size_t at=0;
         for(const auto& part:mesh.sections) {
             if(part.start!=at || !part.count || part.count%3 || part.count>mesh.indices.size()-at ||

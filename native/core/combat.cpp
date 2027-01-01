@@ -21,9 +21,16 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
         if(auto pc=get(player))growth.grant_xp(*this,growth.kill_xp(*pc,*target));
     queues[victim].clear();
     target->animation=-2;target->anim_time=2;
-    run(target->on_death,victim,{by});
-    if(victim==player)run(module.on_player_death,module_id,{victim});
-    if(victim==leader)for(auto id:story.party)if(get(id)&&!get(id)->dying){leader=id;break;}
+    if(party_member(victim)){
+        // Party members with zero VP are incapacitated. Running the ordinary
+        // death handlers here can remove a recruit and drop their inventory.
+        peaceful=0;
+        if(victim==leader)for(auto id:story.party)
+            if(auto ally=get(id);ally&&ally->active&&!ally->dying){leader=id;break;}
+        if(victim==player&&!module.on_player_death.empty()&&
+           (module.on_player_death!="nw_o0_death"||module.has(module.on_player_death,2010,db.get())))
+            run(module.on_player_death,module_id,{player});
+    }else run(target->on_death,victim,{by});
     for(auto& [id,e]:entities)if(e.target==victim)e.target=0;
 }
 void Campaign::attack(Id source,Id target) {
@@ -40,6 +47,52 @@ void Campaign::tick_combat(float dt) {
     // A scripted conversation may pause until a nearby fight resolves.
     // Only opposing NPCs already in the same engagement can continue then.
     const bool staged=talk.cursor.active&&talk.paused;
+    if(!busy()&&!minigame_command&&!restricted){
+        // 0877 server party update. Only encounters involving this party
+        // count. Distant fights between NPCs should not disable recovery.
+        bool combat=false,down=false;
+        auto living=get(leader);
+        for(auto id:story.party){
+            auto member=get(id);
+            if(!member||!member->active)continue;
+            if(member->dying){down=true;continue;}
+            if(!living||living->dying||!living->active){living=member;leader=id;}
+            if(auto foe=get(member->target);foe&&foe->active&&!foe->dying)combat=true;
+        }
+        if(living&&!living->dying&&!combat)for(const auto& [id,e]:entities){
+            if(e.kind!=ObjectKind::Creature||e.removed||!e.active||e.dying||party_member(id))continue;
+            if(party_member(e.target)){combat=true;break;}
+            if(!down||peaceful<5||reputation(living,&e)>10)continue;
+            if(std::hypot(living->pose.x-e.pose.x,living->pose.y-e.pose.y)<12&&
+               (perception(living,&e)&1)){combat=true;break;}
+        }
+        peaceful=combat?0:std::min(6.f,peaceful+dt);
+        const auto pulse=std::floor(now)!=std::floor(now-dt);
+        const auto round=std::floor(now/3)!=std::floor((now-dt)/3);
+        unsigned recovered=0;
+        for(auto id:story.party){
+            auto ally=get(id);
+            if(!ally||!ally->active)continue;
+            if(ally->dying&&peaceful>5&&living&&!living->dying){
+                ally->dying=false;ally->hp=1;ally->killed_by=0;ally->last_enemy=0;
+                ally->target=0;ally->anim_time=ally->cooldown=0;ally->animation=-1;
+                if(std::hypot(ally->pose.x-living->pose.x,ally->pose.y-living->pose.y)>4){
+                    ally->pose=living->pose;
+                    auto nearby=living->pose;
+                    nearby.x+=++recovered==1?1.1f:-1.1f;
+                    if(navigate)advance(*ally,nearby,1.1f);
+                }
+                notification=ally->name+" regained consciousness";
+            }
+            if(ally->dying)continue;
+            if(pulse&&!combat&&ally->force<ally->max_force)++ally->force;
+            if(round){
+                auto worn=gear.stats(*this,*ally);
+                if(worn.regeneration>0)ally->hp=std::min(ally->max_hp,ally->hp+worn.regeneration);
+                if(worn.force_regeneration>0)ally->force=std::min(ally->max_force,ally->force+worn.force_regeneration);
+            }
+        }
+    }
     auto limit=next_id;
     for(auto& [id,e]:entities) {
         if(id>=limit||!movies.empty()||!transition.module.empty()||
@@ -79,6 +132,7 @@ void Campaign::tick_combat(float dt) {
         e.cooldown=3;e.anim_time=1.4f;e.animation=-3;
         const auto defense=gear.stats(*this,*t,&e);
         int dex=mod(t->abilities[Dex]+defense.abilities[Dex]+protection.abilities[Dex]);
+        if(protection.disabled)dex=std::min(0,dex);
         if(defense.dex_cap>=0)dex=std::min(dex,defense.dex_cap);
         const int ac=10+t->natural_ac+defense.armor+protection.armor+dex;
         int base=0;
@@ -90,8 +144,10 @@ void Campaign::tick_combat(float dt) {
         int sneak=0;
         if(distance<=10&&!defense.immune(30)&&(protection.disabled||
             e.stealth||buff.invisible||dx*t->pose.dir_x+dy*t->pose.dir_y>.5f*distance)){
-            for(auto feats:{static_cast<const std::vector<int>*>(&e.feats),&w.feats})
-                for(int feat:*feats)if(feat>=60&&feat<=69)sneak=std::max(sneak,feat-59);
+            auto trained=[&](const std::vector<int>& feats){
+                for(int feat:feats)if(feat>=60&&feat<=69)sneak=std::max(sneak,feat-59);
+            };
+            trained(e.feats);trained(w.feats);
         }
         auto strike=[&](const WeaponStats& weapon,bool offhand) {
             if(!get(t->id)||t->dying||e.dying||e.removed)return;
@@ -128,8 +184,10 @@ void Campaign::tick_combat(float dt) {
             }
             int amount=weapon.flat+buff.damage;
             for(int i=0;i<weapon.dice;++i)amount+=roll(weapon.die);
-            if(!weapon.ranged)amount+=offhand?str/2:str;
-            const int threat=std::max(2,21-(21-weapon.critical)*(1+buff.critical_tier));
+            if(str<0)amount+=str;
+            else if(!weapon.ranged)amount+=offhand?str/2:str;
+            const auto natural=21-gear.base(weapon.base_item).critical;
+            const int threat=std::max(2,weapon.critical-natural*buff.critical_tier);
             if(!defense.immune(31)&&d20>=threat&&roll(20)+bonus>=ac){
                 amount*=weapon.multiplier;e.last_attack_result=2;
                 for(auto [num,sides]:weapon.critical_dice)for(int i=0;i<num;++i)amount+=roll(sides);

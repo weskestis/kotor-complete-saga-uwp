@@ -13,6 +13,9 @@
 
 using Microsoft::WRL::ComPtr;
 using Pixel = std::uint32_t;
+// This standalone test has no game reader. The view needs only a stable
+// shared identity to recognize the same area after an equipment swap.
+struct k1::SceneCache {};
 
 static void need(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -166,6 +169,21 @@ int wmain(int argc, wchar_t** argv) try {
     need(changed[80*240+60]==redPixel && changed[80*240+180]==redPixel,"Room animation switch");
     mesh.roomMotions.clear();
     mesh.sections[1].joint={};
+    {
+        auto equipment=mesh;
+        std::rotate(equipment.vertices.begin(),equipment.vertices.begin()+4,equipment.vertices.end());
+        for(auto& i:equipment.indices) i^=4u;
+        equipment.sections[1].object=0;
+        equipment.rigs.push_back({4,{}});
+        equipment.cache=std::make_shared<k1::SceneCache>();
+        view.load(device.Get(),argv[1],equipment);
+        need(frame()==layered,"Equipment base scene");
+        for(UINT i=4;i<8;++i) equipment.vertices[i].x-=1.7f;
+        view.load(device.Get(),L"unused-on-update",equipment);
+        const auto replaced=frame();
+        need(replaced[80*240+60]==mixPixel && replaced[80*240+180]==redPixel,
+             "Actor buffer update over retained room geometry");
+    }
     mesh.sections[1].opacity=0;
     auto& green=mesh.textures["green"];
     green.width=green.height=1;
@@ -200,7 +218,7 @@ int wmain(int argc, wchar_t** argv) try {
     need(effect[80*240+60]==redPixel,"Invisible transition surface");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, room animations, particles and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, room animations, fog, monitor, actor updates, particles and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

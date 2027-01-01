@@ -17,7 +17,7 @@
 #include <set>
 #include <zlib.h>
 
-// Import only the private game data stream produced by make_bundle.py.
+// Read private installed game data, a plain ZIP or a make_bundle.py stream.
 // A volume is a fixed 28-byte LE header, the index (first volume only), then
 // a slice of a single stream. Each indexed file has its own raw DEFLATE stream.
 // No archives are loaded wholesale, executable code is not launched here.
@@ -113,6 +113,15 @@ struct Item {
     U64 length, compressed;
     U32 crc;
     std::string name;
+    bool stored=false;
+};
+bool resource(const std::string& ext) {
+    static const std::set<std::string> allowed={".tlk",".key",".bif",".rim",".mod",".erf",".wav",".bik",".tpc",".tga",".txi",".mdx",".mdl",".wok",".dlg",".2da",".ncs"};
+    return allowed.count(ext)!=0;
+}
+struct ZipEntry {
+    Item item;
+    U64 start;
 };
 struct Volume {
     fs::path path;
@@ -122,9 +131,10 @@ struct Volume {
 // uncompressed K1PACK01 volumes. All output names come from the checked inner
 // catalog, never from ZIP paths. No desktop code is extracted.
 using Source=std::map<std::string,Volume>;
-Source embedded(const fs::path& path) {
+Source embedded(const fs::path& path,std::vector<ZipEntry>* files=nullptr) {
     const auto length=fs::file_size(path);
-    const char* error="Expected an intact classic MSIX with stored KOTOR1 data volumes";
+    const char* error=files?"Use a single standard ZIP under 4 GiB with Store or Deflate compression":
+        "Expected an intact classic MSIX with stored KOTOR1 data volumes";
     require(length>=22 && length<=0xffffffffu,error);
     std::ifstream f(path,std::ios::binary);
     auto part=[&](U64 pos, size_t n){
@@ -140,7 +150,7 @@ Source embedded(const fs::path& path) {
     const auto count=tail.read(2);
     require(count && count<32768 && count==tail.read(2),error);
     const auto size=tail.read(4),start=tail.read(4);
-    require(start+size==length-22 && tail.read(2)==0,error);
+    require(start+size==length-22 && tail.read(2)==0 && size<=32*MiB,error);
     U64 at=start;
     Source src;
     for(U64 i=0;i<count;++i) {
@@ -150,19 +160,30 @@ Source embedded(const fs::path& path) {
         require(d.read(4)==0x02014b50,error);
         d.read(4);
         const auto flags=d.read(2), method=d.read(2);
-        d.read(8);
+        d.read(4);const auto crc=static_cast<U32>(d.read(4));
         const auto stored=d.read(4),plainLen=d.read(4),names=d.read(2);
         const auto extras=d.read(2),comments=d.read(2);
         require(!d.read(2),error);
         d.read(6);
         const auto local=d.read(4);
         auto nameBytes=part(at+46,static_cast<size_t>(names));
-        auto name=lower(std::string(nameBytes.begin(),nameBytes.end()));
+        auto name=std::string(nameBytes.begin(),nameBytes.end());
         at+=46+names+extras+comments;
-        auto slash=name.find_last_of("/\\");
-        if(slash!=std::string::npos) name.erase(0,slash+1);
-        if(name.size()<7 || name.substr(name.size()-7)!=".k1pack") continue;
-        require(!(flags&1) && !method && stored==plainLen && stored>=headSize && local+30<=start,error);
+        require(at<=length-22,error);
+        std::replace(name.begin(),name.end(),'\\','/');
+        if(files){
+            if(name.empty()||name.back()=='/')continue;
+            auto dot=name.find_last_of('.');
+            if(dot==std::string::npos||!resource(lower(name.substr(dot))))continue;
+            require(names<=512&&!(flags&1)&&(method==8||(!method&&stored==plainLen))&&
+                    plainLen<=2048*MiB&&local+30<=start,error);
+        }else{
+            name=lower(name);
+            auto slash=name.find_last_of('/');
+            if(slash!=std::string::npos) name.erase(0,slash+1);
+            if(name.size()<7 || name.substr(name.size()-7)!=".k1pack")continue;
+            require(!(flags&1)&&!method&&stored==plainLen&&stored>=headSize&&local+30<=start,error);
+        }
         const auto l=part(local,30);
         Cursor c{l.data(),l.size()};
         require(c.read(4)==0x04034b50,error);
@@ -171,9 +192,11 @@ Source embedded(const fs::path& path) {
         c.read(16);
         require(c.read(2)==names && part(local+30,static_cast<size_t>(names))==nameBytes,error);
         const auto first=local+30+names+c.read(2);
-        require(first+stored<=start && src.size()<64 && src.emplace(name,Volume{path,first,stored}).second,error);
+        require(first+stored<=start,error);
+        if(files)files->push_back({Item{plainLen,stored,crc,name,method==0},first});
+        else require(src.size()<64&&src.emplace(name,Volume{path,first,stored}).second,error);
     }
-    require(at==length-22 && !src.empty(),error);
+    require(at==length-22 && (files?!files->empty():!src.empty()),error);
     return src;
 }
 class Reader {
@@ -184,6 +207,52 @@ class Reader {
 public:
     std::vector<Item> items;
     U64 total = 0;
+
+    explicit Reader(const fs::path& zip) {
+        std::vector<ZipEntry> entries;
+        embedded(zip,&entries);
+        std::string prefix;
+        bool found=false;
+        for(const auto& entry:entries){
+            auto key=lower(entry.item.name);
+            auto slash=key.find_last_of('/');
+            if(key.substr(slash==std::string::npos?0:slash+1)!="chitin.key")continue;
+            require(!found,"Multiple installations inside ZIP.");
+            found=true;
+            if(slash!=std::string::npos)prefix=key.substr(0,slash+1);
+        }
+        require(found,"No chitin.key in game ZIP.");
+        std::map<std::string,U64> paths;
+        std::sort(entries.begin(),entries.end(),[](const auto& a,const auto& b){return a.start<b.start;});
+        U64 end=0;
+        for(auto& entry:entries){
+            auto& item=entry.item;
+            auto key=lower(item.name);
+            if(key.compare(0,prefix.size(),prefix)!=0)continue;
+            key.erase(0,prefix.size());
+            item.name.erase(0,prefix.size());
+            const auto slash=key.find('/');
+            if(slash==std::string::npos){
+                if(key!="chitin.key"&&key!="dialog.tlk"&&key!="patch.erf")continue;
+                item.name=key;
+            }else{
+                const auto folder=key.substr(0,slash);
+                static const std::set<std::string> folders={"data","modules","rims","lips","movies","streammusic",
+                    "streamsounds","streamwaves","texturepacks","override"};
+                if(!folders.count(folder))continue;
+                item.name=(folder=="texturepacks"?"TexturePacks":folder=="override"?"Override":folder)+item.name.substr(slash);
+            }
+            safeName(item.name);
+            require(paths.emplace(key,item.length).second,"Duplicate game entry in ZIP");
+            require(entry.start>=end&&item.length<=maxData-total,"Incorrect ZIP lengths");
+            end=entry.start+item.compressed;
+            if(item.compressed)volumes.push_back({zip,entry.start,item.compressed});
+            else require(item.stored&&item.length==0&&!item.crc,"Invalid empty ZIP entry");
+            total+=item.length;
+            items.push_back(std::move(item));
+        }
+        validate(paths);
+    }
 
     Reader(const fs::path& base, bool single, const Source& src) {
         U64 stored = 0;
@@ -243,6 +312,9 @@ public:
         }
         require(!stored && !c.left && total,
                 "Incomplete KOTOR1 index.");
+        validate(paths);
+    }
+    static void validate(const std::map<std::string,U64>& paths) {
         for (const char* s : {"dialog.tlk","chitin.key",
              "data/models.bif","data/scripts.bif","data/2da.bif","data/templates.bif",
              "modules/end_m01aa.rim","modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim",
@@ -265,7 +337,7 @@ public:
             if (!remaining) {
                 require(current < volumes.size(), "Unexpected end of game pack.");
                 const auto& v = volumes[current++];
-                in = std::ifstream(v.path,std::ios::binary);
+                if(current==1||volumes[current-2].path!=v.path)in=std::ifstream(v.path,std::ios::binary);
                 in.seekg(static_cast<std::streamoff>(v.start));
                 remaining = v.size;
             }
@@ -358,8 +430,7 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
             tick(static_cast<size_t>(item.length),item.name);
             continue;
         }
-        static const std::set<std::string> allowed={".tlk",".key",".bif",".rim",".mod",".erf",".wav",".bik",".tpc",".tga",".txi",".mdx",".mdl",".wok",".dlg",".2da",".ncs"};
-        require(allowed.count(ext)!=0,"Unsupported resource extension "+ext);
+        require(resource(ext),"Unsupported resource extension "+ext);
         fs::path relative(item.name), path = dest / relative;
         auto dir = dest;
         for (const auto& parent : relative.parent_path()) {
@@ -395,7 +466,17 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
         U64 left = item.compressed, written = 0;
         U32 sum = 0;
         const std::string corrupt = "Damaged game pack at " + item.name;
-        for (;;) {
+        if(item.stored){
+            while(left){
+                size_t n=static_cast<size_t>((std::min)(left,U64(block)));
+                reader.take(output.get(),n);
+                f.write(reinterpret_cast<const char*>(output.get()),static_cast<std::streamsize>(n));
+                require(bool(f),"Cannot write "+item.name+". Check free space.");
+                sum=update(sum,output.get(),n);
+                left-=n;written+=n;
+                tick(n,item.name);
+            }
+        }else for (;;) {
             if (!z.avail_in && left) {
                 auto n = static_cast<uInt>((std::min)(left,U64(block)));
                 reader.take(input.get(),n);
@@ -444,8 +525,9 @@ fs::path install_game(const fs::path& state,Progress progress) {
         fs::path package;
         for(const auto& file:fs::directory_iterator(state)) {
             auto name=lower(file.path().filename().string());
-            if (plain(file.path()) && name.rfind("kotor1",0)==0 && lower(file.path().extension().string())==".msix") {
-                require(package.empty(),"Keep only one KOTOR1 data MSIX in LocalState.");
+            auto ext=lower(file.path().extension().string());
+            if(plain(file.path())&&name.rfind("kotor1",0)==0&&(ext==".msix"||ext==".zip")){
+                require(package.empty(),"Keep only one KOTOR1 ZIP or data MSIX in LocalState.");
                 package=file.path();
             }
         }
@@ -454,6 +536,13 @@ fs::path install_game(const fs::path& state,Progress progress) {
                 require(!existsHere(state/partName(i,false)), "Missing KOTOR1_01.k1pack.");
             require(!existsHere(dest/".k1-importing"),"Restore the data archive to resume installation.");
             return {};
+        }
+        if(lower(package.extension().string())==".zip"){
+            if(progress)progress(0,"Reading game ZIP");
+            Reader zip(package);
+            std::ostringstream log;
+            install(zip,dest,log,progress);
+            return dest;
         }
         src=embedded(package);
         single=src.count(lower(partName(1,true)))!=0;

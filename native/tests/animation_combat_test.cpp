@@ -27,7 +27,7 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     append_models(scene,*db,{{specs[0],{}},{specs[1],{{0,1.6f,0},3.14159265f}},
                               {specs[2],{{0,-5,0}}}});
     CombatView combat;
-    combat.prepare(*db,scene,specs);
+    combat.prepare(*db,scene,specs,actors);
     require(scene.textures.count("w_lsabreblue01") && scene.textures.count("w_lsabrered01") &&
             scene.textures.count("fx_laser_01"),"Weapon and projectile textures");
     const auto reset=scene.instances;
@@ -66,6 +66,7 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     combat.strike(actors[0],actors[1],1,false,false,1);
     frame(1.1);
     require(p.weaponClip=="powerup" && p.clip=="c2a1" && !p.loop && bladeLength()<.3f,"Melee attack and activation");
+    combat.prepare(*db,scene,specs,actors);
     frame(2.28);
     require(p.weaponClip=="powered" && p.bursts.size()>=2 && victim.clip=="c2d1" &&
             bladeLength()>.95f,"Timed melee hit");

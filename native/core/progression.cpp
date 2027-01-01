@@ -46,13 +46,19 @@ bool prerequisites(const std::string& list,const std::set<int>& known) {
 }
 int mod(int score) {return ability_mod(static_cast<Byte>(std::clamp(score,0,255)));}
 int vitality(const Entity& e,int n) {
-    const int bonus=mod(e.abilities[Con])+int(knows(e.feats,84))+int(knows(e.feats,124));
+    const int bonus=mod(e.abilities[Con])+(knows(e.feats,124)?2:int(knows(e.feats,84)))+
+                    (knows(e.feats,95)?2:0);
     return n*bonus;
 }
 int force(const Entity& e) {
     int n=0;
     for(const auto& c:e.classes)if(c.id>=3 && c.id<=5)n+=c.level;
     return n*(mod(e.abilities[Wis])+mod(e.abilities[Cha]))+(knows(e.feats,116)?40:0);
+}
+bool permitted_skill(const Entity& actor,const Rules& rules,std::size_t id) {
+    if(id>=rules.skills.size())return false;
+    auto& row=rules.skills[id];
+    return (actor.id==Campaign::player || row.npc) && (actor.race!=5 || row.droid);
 }
 }
 
@@ -113,6 +119,15 @@ int Advancement::quest_xp(std::string category,int stage) const {
     auto entry=row->second.find(stage);
     return entry==row->second.end()?0:entry->second.xp;
 }
+void Advancement::recruit(Campaign& game,Entity& actor) const {
+    // UTC files specify class levels but no corresponding XP. Preserve any
+    // scripted XP and place new recruits on the party's shared XP track.
+    auto player=game.get(Campaign::player);
+    int level=actor.level();
+    if(!player || player==&actor || actor.kind!=ObjectKind::Creature || actor.removed ||
+       level<1 || level>20 || static_cast<std::size_t>(level)>xp_.rows())return;
+    actor.xp=std::max({actor.xp,xp_.integer(level-1,"xp",0),player->xp});
+}
 void Advancement::grant_xp(Campaign& game,int amount) const {
     if(amount<=0)return;
     std::set<Id> recipients(game.story.party.begin(),game.story.party.end());
@@ -150,6 +165,9 @@ std::vector<PowerChoice> Advancement::available(const Entity& e,int cls) const {
     std::vector<PowerChoice> result;
     for(std::size_t i=0;i<spells_.rows();++i) {
         int id=static_cast<int>(i);
+        // Only the protagonist may select either tier of Force Persuade.
+        // Existing NPC powers from the template are still preserved.
+        if(e.id!=Campaign::player && (id==6 || id==14))continue;
         if(spells_.integer(i,"usertype")!=1 || known.count(id) ||
            spells_.integer(i,col,255)>e.level() || !prerequisites(spells_.get(i,"prerequisites"),known))continue;
         result.push_back({id,db_.text(spells_.integer(i,"name")),db_.text(spells_.integer(i,"spelldesc")),
@@ -199,7 +217,7 @@ bool Advancement::advance(const Campaign& game,Entity& e,int cls,const LevelChoi
     hero.advance(rules,cls);
     ++advancing->level;
     for(int skill:chosen.skills)
-        if(skill<0 || !hero.increase(rules,skill))return false;
+        if(skill<0 || !permitted_skill(e,rules,skill) || !hero.increase(rules,skill))return false;
     if(chosen.auto_skills && !options)hero.recommend(rules,cls,e.id==Campaign::player);
     e.skill_points=hero.points;
     std::copy_n(hero.ranks.begin(),std::min(e.skills.size(),hero.ranks.size()),e.skills.begin());
@@ -362,7 +380,7 @@ void LevelScreen::refresh(Campaign& game) {
         text.clear();
         for(std::size_t i=0;i<hero.ranks.size();++i) {
             int id=static_cast<int>(i),cost=hero.skill_cost(rules,i);
-            if(!cost)continue;
+            if(!cost || !permitted_skill(*actor,rules,i))continue;
             std::string row=rules.skills[i].name+"   "+std::to_string(hero.ranks[i])+
                            "/"+std::to_string(hero.skill_cap(rules,i));
             if(cost<=hero.points && hero.ranks[i]<hero.skill_cap(rules,i))

@@ -64,7 +64,7 @@ void creature(const Gff& g,ObjectSpawn& o) {
     o.perception_range=val("PerceptionRange",11);
     o.base_hp=val("HitPoints");
     o.max_hp=val("MaxHitPoints",o.base_hp);
-    o.hp=val("CurrentHitPoints",o.max_hp);
+    o.hp=val("CurrentHitPoints",o.base_hp);
     o.max_force=val("ForcePoints");
     o.force=val("CurrentForce",o.max_force);
     o.sound_set=val("SoundSetFile");
@@ -101,6 +101,29 @@ void creature(const Gff& g,ObjectSpawn& o) {
         c.level=g.integer(r,"ClassLevel");
         for (auto spell:g.list("KnownList0",false,r)) c.powers.push_back(g.integer(spell,"Spell"));
         o.classes.push_back(std::move(c));
+    }
+    // 0968-creature_health, 0988-creature_stats_health. UTC stores the
+    // current points *before* ability and class bonuses. Preserve the
+    // authored deficit instead of starting every recruit already hurt.
+    int levels=0,caster_levels=0;
+    for(auto& c:o.classes) {
+        ensure(c.level>=0 && c.level<=255,"Invalid creature level");
+        levels+=c.level;
+        if(c.id>=3 && c.id<=5)caster_levels+=c.level;
+    }
+    auto knows=[&](int id){return std::find(o.feats.begin(),o.feats.end(),id)!=o.feats.end();};
+    auto modifier=[&](int slot){return std::clamp(o.abilities[slot],0,255)/2-5;};
+    if(levels && o.base_hp>0 && o.base_hp<=32767) {
+        int bonus=(knows(124)?2:knows(84)?1:0)+(knows(95)?2:0);
+        int deficit=o.base_hp-std::clamp(o.hp,0,o.base_hp);
+        o.max_hp=std::max(levels,o.base_hp+modifier(2)*levels)+bonus*levels;
+        o.hp=std::max(0,o.max_hp-deficit);
+    }
+    if(caster_levels && o.max_force>=0 && o.max_force<=32767) {
+        int deficit=o.max_force-std::clamp(o.force,0,o.max_force);
+        o.max_force=std::max(caster_levels,o.max_force+caster_levels*(modifier(4)+modifier(5)))+
+                    (knows(116)?40:0);
+        o.force=std::max(0,o.max_force-deficit);
     }
     items(g,o);
 }

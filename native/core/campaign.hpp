@@ -100,10 +100,11 @@ public:
     DialogueState talk;
     std::deque<std::string> movies;
     std::string notification;
-    Id leader=player, loot=0, focus=0;
+    Id leader=player, loot=0, focus=0, restore_leader=0;
     Departure transition;
     std::mt19937 rng{127};
     double now=0;
+    float peaceful=0;
     bool solo=false, restricted=false;
     int party_ai=0;
     std::vector<std::string> queued_movies;
@@ -112,6 +113,7 @@ public:
     std::deque<Fade> fades;
     std::deque<std::string> sound_queue;
     int rumble=-1, return_string=0, return_query=0;
+    int button_mash_check=0;
     int last_pazaak=0, selected_planet=-1, sub_screen=-1;
     std::vector<int> pazaak_deck;
     std::set<int> tutorials;
@@ -153,6 +155,7 @@ public:
     Id add_item(Id owner, const std::string& ref, int stack=0, std::uint32_t slot=0);
     Id owned(Id owner,const std::string& tag) const;
     void transfer(Id item,Id new_owner);
+    bool deposit(Id item,Id destination);
     void remove(Id id);
     void equip(Id owner,Id item,std::uint32_t slot);
     bool interact(Id id);

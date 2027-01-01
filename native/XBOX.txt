@@ -1,0 +1,56 @@
+K1 Native   |   Xbox Developer Mode   |   x64
+
+This is an in-development port for the English PC game. It requires your own
+game data. The installer and dependency contain no game files. Keep your
+original game and earlier saves in their original location.
+
+1. Download the K1NativeLab-x64 build artifact and extract it on your phone.
+   In Xbox Device Portal, add the K1NativeLab x64 MSIX and supply
+   Microsoft.VCLibs.x64.14.00.appx as its dependency. The .cer identifies
+   the development signer. Leave any older game installation in place.
+
+2. Open File explorer in Device Portal. Find the K1NativeLab package under
+   LocalAppData and open its LocalState folder. Use ONE of these sources.
+
+   - Upload your complete KOTOR1-0.2.1.0-x64.msix here as a DATA FILE.
+     This works for older KOTOR1 MSIX archives with stored K1PACK01 volumes.
+     Do not install the old package in place of the new one.
+   - Upload all numbered files, beginning with KOTOR1_01.k1pack, together.
+     Single-file KOTOR1.k1pack bundles also work.
+   - Upload KOTOR1_PC.zip, a standard ZIP under 4 GiB made from the English
+     PC installation. Store and Deflate are supported. chitin.key and
+     dialog.tlk must be next to the data and modules folders, either at
+     the root or in a common folder. Use an extracted installation.
+   - If you already have the installed files, put them under KOTOR1_PC
+     directly in LocalState.
+
+   Keep roughly 7 GB free for the supplied 2.5 GB package plus the installed
+   game. For transfer from a phone, keep the browser open until it finishes.
+
+3. Launch K1 Native or press A to check again. If interrupted, leave the
+   same archive in place and relaunch. Existing files are checked before
+   the import resumes. After a complete import, the app reads KOTOR1_PC.
+   A partial K1PC.k1pack opens the old room preview only.
+
+4. Pick New Game. The default choices are playable. Use LB/RB to switch
+   pages, the D-pad to edit, Y for recommendations and Menu to start.
+   On the Name row use A to type a name and Menu to accept it.
+
+5. Use the left stick to move and the right stick to look. Click the left
+   stick for the map and the right stick for actions. Select a target with
+   LB/RB. A interacts or attacks. X attempts security. B cancels an attack.
+   Left/right switch leader. Up opens the party and X starts level up.
+   Down opens the journal. Menu opens pause, save and load.
+
+6. Y opens inventory. A equips or removes, RB selects an alternate slot and
+   X uses an item. In containers, Y takes all, LB/RB switch between taking
+   and giving, A moves the selected item and B closes the container.
+   In conversations, up/down select a reply and A confirms.
+
+7. The five manual slots and autosave live in LocalState/Saves. Left/right
+   selects the slot on the title and pause screens. Keep backups of this
+   folder before uninstalling or changing builds. Native saves use an
+   evolving format. Retail PC saves and other ports use different formats.
+
+If testing a failure, record the area, action, last working slot, app version
+and exact message. Keep game files, keys, screenshots and saves private.

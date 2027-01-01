@@ -42,6 +42,7 @@ public:
     int absorb(Id victim,int amount,int damage_type=7,int damage_power=0);
     void on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& weapon);
     void clear(Id target);
+    int cost(const Campaign& game,const Entity& caster,int spell) const;
     bool cast(Campaign& game,Id caster,Id target,int spell,bool cheat=false,Id location=0,int meta=0,Id item=0);
     std::size_t count(Id target) const;
     bool has_spell(Id target,int spell) const;

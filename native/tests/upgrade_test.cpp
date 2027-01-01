@@ -70,4 +70,33 @@ void test_upgrade_pc(const std::filesystem::path& root) {
     choose(g.get(scope)->name);
     choose(db->text(42021));
     check(!g.get(scope) && g.get(blaster)->item.upgrades==(1<<16));
+    auto amulet=g.add_item(pc->id,"kas25_wookcrysta");
+    check(amulet && g.get(amulet)->plot);
+    auto crystal=g.get(amulet)->name;
+    call.args={ncs::Value::obj(id)};
+    check(bench.begin(g,call));
+    choose(crystal);
+    choose(db->text(42021));
+    check(!g.get(amulet) && g.get(id)->item.upgrades==(2u|(1u<<23)));
+    check(bench.begin(g,call));
+    choose(crystal);
+    choose(db->text(42021));
+    auto returned=g.owned(pc->id,"kas25_wookcrysta");
+    check(returned && g.get(returned)->plot && g.get(id)->item.upgrades==2);
+    // Solari enforces the active property on ordinary blades. On Yavin
+    // sabers the replacement template determines the crystal combination.
+    auto solari=g.add_item(pc->id,"g_w_sbrcrstl19");
+    auto heart=g.add_item(pc->id,"g1_w_sbrcrstl20");
+    check(solari && heart && bench.begin(g,call));
+    pc->alignment=40;
+    choose(g.get(solari)->name);
+    choose(db->text(42021));
+    check(!g.get(id)->equipped && !g.gear.allowed(*pc,*g.get(id)));
+    pc->alignment=60;
+    check(g.gear.allowed(*pc,*g.get(id)) && bench.begin(g,call));
+    choose(g.get(heart)->name);
+    choose(db->text(42021));
+    pc->alignment=40;
+    check(g.get(id)->item.resref=="g1_w_lghtsbr01" && g.gear.allowed(*pc,*g.get(id)) &&
+          g.get(id)->item.upgrades==(2u|(1u<<24)));
 }

@@ -92,5 +92,18 @@ void test_controller_pc(const std::filesystem::path& root){
     look(door);walk(53);wait(250);
     need(g.entities.at(g.leader).pose.x>21.2f,"Cannot walk through opened door");
     need(!g.busy()&&!g.faults.size()&&g.missing.empty(),"Conversation after door");
+    auto stack=g.add_item(g.player,"g_i_medeqpmnt01",3);
+    need(stack&&g.get(stack)->item.stack>=3,"Supply stack");
+    auto count=g.get(stack)->item.stack;
+    g.loot=locker;pad.open(Panel::Container);
+    press(&Buttons::rb);
+    need(pad.depositing,"Container deposit mode");
+    auto slot=std::find(pad.list.begin(),pad.list.end(),stack);
+    need(slot!=pad.list.end(),"Supply missing from deposit menu");
+    for(std::size_t i=0;i<static_cast<std::size_t>(slot-pad.list.begin());++i)press(&Buttons::down);
+    press(&Buttons::a);
+    need(g.get(stack)&&g.get(stack)->item.stack==count-1,"Deposit split");
+    press(&Buttons::lb);press(&Buttons::y);
+    need(g.get(stack)&&g.get(stack)->item.stack==count,"Take stack back");
     std::cout<<"Controller replay passed through character creation, locker, equipment, party, first door and corridor.\n";
 }

@@ -1,32 +1,27 @@
-# K1 Native Lab 0.3.0.0
+# K1 Native for Xbox Developer Mode
 
-The native target starts porting the English GOG 1.03 PC game to a separate x64 Xbox UWP AppContainer. All code in the executable is compiled for x64. The MSIX contains the test application, four compiled shaders, app resources and notices. It has no full-trust helper, Boxedwine, embedded PC executable or game data. Install it alongside the older app.
+This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## What you can test
+**Development status**  
+The current target supports character creation, scripted area changes, containers, party management, turn-based combat, equipment, level advancement, conversations, cinematics, journal, maps, stores, workbenches, Pazaak, swoop racing and turret sequences. These systems are still under test. The long controller regression plays the Endar Spire, crosses the bridge, uses the security terminal, takes the escape pod, enters the apartment complex on Taris and verifies the post-raid save. It skips movie playback and advances voice lines on a timer. Media and renderer tests run separately.
 
-- Cycle through the six starting class and gender choices. Allocate, refund and recommend skill ranks using the PC rules. Ability scores currently come from each class's recommended package.
-- Inspect the first Endar Spire area. The 15 room models use their original vertex positions and an untextured inspection shader. The walking camera follows the WOK floor and slides along static walls. A free camera can pass through geometry.
-- The importer reads the original module, including creature placement records. There are no active NPCs, animated doors or props in this build. The campaign, scripts, conversations, combat simulation, materials, audio, movies and saves are pending.
+The entire campaign has yet to be completed on this version. Script coverage, battle balance, NPC behavior, individual cutscenes, visual fidelity, timing and real Xbox performance still need verification. The gamepad interface uses custom layouts and original resource icons. Save compatibility can change during development.
 
-## Setup
+## Install
 
-1. Install the x64 MSIX in Xbox Developer Mode. Include the matching Microsoft.VCLibs.x64.14.00.appx dependency where required. The CER is the public development certificate. Every CI build creates a new signing key and removes it after use.
-2. Launch K1 Native Lab once. In Xbox Device Portal, open the new app's LocalState folder in File explorer. Upload your private K1PC.k1pack. The app checks for this exact filename. It does not read another app's private storage.
-3. Press A to retry or restart the application. A valid import opens the character rules test. The app verifies the length and CRC of each entry and unpacks only the fixed filenames into a fresh temporary directory. It never launches the original game executable. Keep the pack in LocalState for subsequent launches.
+Follow [XBOX.txt](XBOX.txt), also included in the build artifact. Install the MSIX and its one x64 VCLibs dependency. Supply your own game data to this package's LocalState. The imported files stay local. Keep a copy of your original game and save slots outside the app.
 
-| Control | Character rules | Area inspection |
-|---|---|---|
-| Menu | Open Endar Spire | Return to character |
-| LB / RB | Cycle starting choices and reset ranks | |
-| D-pad | Up/down select. Left/right refund or buy | |
-| A / B | Buy or refund one rank | A toggles walk/free. B goes back |
-| X / Y | Reset ranks or apply recommended skills | X hides overlay. Y resets view |
-| Sticks | | Move and look |
-| Triggers | | Lower or raise free camera |
+| Source in LocalState | Use |
+|---|---|
+| KOTOR1_PC.zip | Standard single ZIP under 4 GiB containing the installation, Store or Deflate |
+| KOTOR1*.msix | Earlier data-bearing package with stored K1PACK01 volumes |
+| KOTOR1.k1pack or KOTOR1_01.k1pack and remaining parts | Complete data bundle |
+| KOTOR1 or KOTOR1_PC directory | Extracted PC game with chitin.key and dialog.tlk at its root |
+| K1PC.k1pack | Legacy 51-file room preview only |
 
-For a fresh private pack, run `python native/tools/pack_pc.py GAME_DIR K1PC.k1pack` using an installed PC copy. The pack contains only the 51 original resources needed for this test including room and walk geometry. Do not publish it. Alternatively, put the installed game under LocalState/KOTOR1. A pack takes precedence. Configuration, saves, launcher executables and signing keys are excluded from the pack.
+The importer checks the catalog, streaming lengths and CRCs, and resumes interrupted imports. It excludes desktop code and private saves. It does not open RAR, 7z, disc images, encrypted ZIPs or ZIP64. The bundled game archive, if present, is only a private input. Never commit it or place it in a public build job.
 
-## Port and evidence
+## Engineering references
 
 The source reference is the [modern reconstruction](https://github.com/mattlgroff/swkotor1-reconstruction/tree/ac462c8c2cabd937fe97f918df8a4d317668b6fe) by mattlgroff and contributors. See NOTICE-reconstruction.txt. The port preserves byte-sized values and file offsets while replacing stored pointers and x86 calling conventions with typed C++ data. It does not rebuild or execute the complete 32-bit desktop target.
 
@@ -36,17 +31,21 @@ The source reference is the [modern reconstruction](https://github.com/mattlgrof
 | core/level.cpp | 0819-m15b-stats, 0820-m15b-rules-leaves | Skill costs, limits, modifiers, saves, attack counts, recommendations and two-class progression |
 | core/module.cpp | 0866, 0890, 0891, 0901, 0904, 0939, 0959 | Read-only RIM and GFF interpretation, starting transform and creature template resolution |
 | core/resources.cpp | Native PC resource reader | KEY, BIFF, 2DA V2.b, TLK V3.0, loose overrides |
-| core/geometry.cpp, core/walk.cpp | Earlier project room and floor code at 85cb0bb | MDL and MDX static transforms, LYT placement, WOK walking |
-| uwp | New Direct3D 11 host | CoreWindow, gamepad input, DirectWrite, normal/depth lighting and inspection camera |
+| core/geometry.cpp, core/walk.cpp, core/animation.cpp | Earlier project room and floor code at 85cb0bb, PC model data | MDL/MDX, skinning, room and character motions, LYT and WOK |
+| core/ncs.cpp, core/script_host.cpp, core/tasks.cpp | PC script command signatures and module events | Typed NCS interpreter, continuations, effects and story state |
+| core/combat.cpp, core/inventory.cpp | Party update 0877, equipment and attack helpers 1021–1024, 1049–1052 | Party recovery, proficiency, attack bonuses and equipment effects |
+| core/session.cpp, core/control.cpp | Native simulation and controller integration | Campaign, party, map, inventory, merchants, upgrades and minigames |
+| uwp, media | Direct3D 11, Direct2D, XAudio2 and offline FFmpeg | UWP lifecycle, input, lighting, video, voice and sound |
 
 ## Build and tests
 
-Use the K1 Native Lab x64 workflow or Visual Studio 2022 with UWP C++ tools, SDK 10.0.22621.0 and an x64 developer shell. Run `./native/test_windows.ps1` followed by `./native/uwp/build.ps1`. Build output is in native/uwp/dist. CI uses synthetic inputs. The renderer check runs the packaged shaders against a synthetic mesh with D3D11 WARP.
+Use the K1 Native Lab x64 workflow on this branch. It pins zlib and FFmpeg, builds the offline media libraries, runs the CPU and D3D11 WARP checks, compiles with Visual Studio 2022 and SDK 10.0.22621.0, signs an x64 development MSIX, verifies its payload and checks the packaged shaders. The ephemeral private key stays on the runner. The public artifact excludes game files. See [workflow](../.github/workflows/native-k1.yml) for the full dependency setup. Source and license details are in [NOTICE-media.txt](NOTICE-media.txt) and [NOTICE-reconstruction.txt](NOTICE-reconstruction.txt).
 
-On Linux with GCC and Python 3, run `bash native/test.sh` for synthetic and corruption tests. For private verification use the command below. Set K1_REFERENCE to an unmodified checkout at the linked commit. Omit the variable to skip comparisons. Set SANITIZE=1 to enable address and undefined-behavior checks.
+On Linux use GCC with C++20, zlib and Python 3. Run `bash native/test.sh` for the synthetic tests, including mixed stored and compressed ZIPs, path validation, interrupted imports and CRC failures. To run the optional private campaign tests and reconstruction comparison, supply the full install, the 51-file preview and the reference checkout. Omit the variable for a run without the differential tests. Set SANITIZE=1 for address and undefined-behavior checks.
 
 ```sh
-K1_REFERENCE=/path/to/reconstruction bash native/test.sh /path/to/game /path/to/K1PC.k1pack
+python3 native/tools/pack_pc.py /path/to/game /tmp/K1PC.k1pack
+K1_REFERENCE=/path/to/reconstruction bash native/test.sh /path/to/game /tmp/K1PC.k1pack --story
 ```
 
 The differential harness selects hash-checked function bodies into a temporary file and adapts pointer access for the reference fixture only. It compares the typed port against the reconstruction across 10,000 generated level and skill sequences using the PC tables. This does not establish equivalence to a complete retail playthrough. Xbox deployment, controller behavior and real hardware performance still require console testing.

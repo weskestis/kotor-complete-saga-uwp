@@ -105,9 +105,16 @@ bool valid_row(const TwoDA& table,int row) {
     return row>=0 && static_cast<std::size_t>(row)<table.rows();
 }
 struct Tables {
-    TwoDA spells, feats, skills, poison, shields;
+    TwoDA spells, feats, skills, poison, shields, force_adjust;
     explicit Tables(const Resources& db):spells(db.table("spells")),feats(db.table("feat")),
-        skills(db.table("skills")),poison(db.table("poison")),shields(db.table("forceshields")) {}
+        skills(db.table("skills")),poison(db.table("poison")),shields(db.table("forceshields")),
+        force_adjust(db.table("forceadjust")) {}
+    bool castable(int spell,std::uint32_t mask) const {
+        if(!valid_row(spells,spell) || !spells.get(spell,"forcepassive").empty())return false;
+        const auto required=static_cast<std::uint32_t>(hex_column(spells,spell,"requireitemmask"));
+        const auto forbidden=static_cast<std::uint32_t>(hex_column(spells,spell,"forbiditemmask"));
+        return (!required || (mask&required)) && !(mask&forbidden);
+    }
     Talent talent(int type,int id) const {
         const auto& tab=type==0?spells:type==1?feats:skills;
         if(type<0 || type>2 || !valid_row(tab,id)) return {};
@@ -540,6 +547,25 @@ void Effects::on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& wea
     }
 }
 
+int Effects::cost(const Campaign& game,const Entity& caster,int spell) const {
+    const auto& rules=state_->rules(game);
+    const auto& tab=rules.spells;
+    if(!valid_row(tab,spell))return 0;
+    const int base=std::clamp(tab.integer(spell,"forcepoints",0),0,10000);
+    const auto& side=tab.get(spell,"goodevil");
+    if(!base || (side!="G" && side!="E"))return base;
+    // ForceAdjust has the neutral row in the center. Count complete
+    // ten-point steps away from 50, treating both directions symmetrically.
+    int row=5+(std::clamp(caster.alignment,0,100)-50)/10;
+    if(!valid_row(rules.force_adjust,row))return base;
+    const auto& text=rules.force_adjust.get(row,side=="G"?"goodcost":"evilcost");
+    double factor=1;
+    auto parse=std::from_chars(text.data(),text.data()+text.size(),factor);
+    if(parse.ec!=std::errc{} || parse.ptr!=text.data()+text.size() ||
+       !std::isfinite(factor) || factor<=0 || factor>100)return base;
+    return std::max(1,static_cast<int>(factor*base));
+}
+
 bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id location,int meta,Id item) {
     auto& s=*state_;
     auto actor=game.get(caster);
@@ -550,12 +576,8 @@ bool Effects::cast(Campaign& game,Id caster,Id target,int spell,bool cheat,Id lo
     if(script.empty() || !game.module.has(script,2010,game.db.get()))return false;
     const auto bonus_stats=stats(caster);
     const auto gear=game.gear.stats(game,*actor);
-    if(!cheat && !item) {
-        const auto required=static_cast<std::uint32_t>(hex_column(tab,spell,"requireitemmask"));
-        const auto forbidden=static_cast<std::uint32_t>(hex_column(tab,spell,"forbiditemmask"));
-        if((required && !(gear.casting_mask&required)) || (gear.casting_mask&forbidden))return false;
-    }
-    const int cost=cheat || item?0:std::clamp(tab.integer(spell,"forcepoints",0),0,10000);
+    if(!cheat && !item && !s.rules(game).castable(spell,gear.casting_mask))return false;
+    const int cost=cheat || item?0:this->cost(game,*actor,spell);
     if(!cheat && !item && (bonus_stats.disabled || actor->force+bonus_stats.temporary_force<cost))return false;
     int still=cost;
     std::vector<Id> used;
@@ -887,6 +909,7 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         auto actor=game.get(obj(best?2:1));
         if(!actor)return handle(0);
         const auto& table=s.rules(game);
+        const auto gear=game.gear.stats(game,*actor);
         std::vector<Talent> candidates;
         auto include=[&](int kind,int id) {
             auto t=table.talent(kind,id);
@@ -896,13 +919,14 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
             if(inclusion && !(t.category&inclusion))return;
             if(best && ((num(1)>=0 && t.cr>num(1)) ||
                         (kind==num(4) && (id==num(5) || num(5)==-1))))return;
-            if(kind==0 && table.spells.integer(id,"forcepoints",0)>actor->force)return;
+            if(kind==0 && (!table.castable(id,gear.casting_mask) ||
+               cost(game,*actor,id)>actor->force+stats(actor->id).temporary_force))return;
             candidates.push_back(t);
         };
         for(const auto& cls:actor->classes) for(int id:cls.powers)include(0,id);
         for(int id:actor->special_powers)include(0,id);
         for(int id:actor->feats)include(1,id);
-        for(int id:game.gear.stats(game,*actor).feats)include(1,id);
+        for(int id:gear.feats)include(1,id);
         for(int j=0;j<8;++j)if(actor->skills[j]>0)include(2,j);
         if(candidates.empty())return handle(0);
         if(best) {

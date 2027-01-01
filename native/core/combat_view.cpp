@@ -268,6 +268,8 @@ void spell(const Effect& fx,Position center,float age,std::vector<CombatSprite>&
 
 struct CombatView::State {
     std::shared_ptr<const battle::Bank> bank;
+    std::weak_ptr<SceneCache> area;
+    std::vector<Id> actors;
     std::vector<battle::Equipped> equipment;
     std::vector<battle::Power> power;
     std::deque<battle::Strike> hits;
@@ -276,13 +278,32 @@ struct CombatView::State {
     std::map<Id,double> deaths;
 };
 
-void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<ModelSpec>& specs) {
+void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<ModelSpec>& specs,
+                         const std::vector<Id>& actors) {
     auto next=std::make_shared<State>();
     next->bank=state_ && state_->bank->root==db.root() ? state_->bank : std::make_shared<battle::Bank>(db);
-    for(const auto& image:next->bank->textures) area.textures.emplace(image);
+    for(const auto& image:next->bank->textures) area.textures.try_emplace(image.first,image.second);
     const auto count=std::min(specs.size(),area.rigs.size());
     for(std::size_t i=0;i<count;++i) next->equipment.push_back(next->bank->equip(specs[i],area.rigs[i]));
     next->power.resize(count);
+    next->area=area.cache;
+    next->actors=actors;
+    if(state_ && area.cache && state_->area.lock()==area.cache && actors.size()==count) {
+        next->hits=std::move(state_->hits);
+        next->effects=std::move(state_->effects);
+        next->counters=std::move(state_->counters);
+        next->deaths=std::move(state_->deaths);
+        std::map<Id,std::size_t> previous;
+        for(std::size_t i=0;i<state_->actors.size() && i<state_->power.size();++i)
+            previous[state_->actors[i]]=i;
+        for(std::size_t i=0;i<count;++i) if(auto it=previous.find(actors[i]);it!=previous.end())
+            next->power[i]=state_->power[it->second];
+    } else if(state_) {
+        for(auto it=blades_.begin();it!=blades_.end();) {
+            if(!it->second.pending) it=blades_.erase(it);
+            else ++it;
+        }
+    }
     state_=std::move(next);
 }
 void CombatView::strike(std::uint32_t a,std::uint32_t b,int result,bool ranged,bool off,double now) {

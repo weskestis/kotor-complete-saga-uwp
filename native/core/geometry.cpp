@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <locale>
 #include <set>
 #include <sstream>
@@ -379,12 +380,18 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
     return model.hooks;
 }
 
-void resolve(Geometry& scene,TextureSource& source,Size start) {
+void resolve(Geometry& scene,TextureSource& source,Size start,const Geometry* existing=nullptr,
+             std::set<std::string>* used=nullptr) {
     Size total=0;
     for(const auto& item:scene.textures) total+=item.second.pixels.size();
     std::set<std::string> missing;
     auto get=[&](const std::string& ref)->const Texture* {
         if(ref.empty() || missing.count(ref)) return nullptr;
+        if(used) used->insert(ref);
+        if(existing) {
+            auto it=existing->textures.find(ref);
+            if(it!=existing->textures.end()) return &it->second;
+        }
         if(auto entry=scene.textures.find(ref);entry!=scene.textures.end()) return &entry->second;
         auto image=source.find(ref);
         if(!image.width) { missing.insert(ref); return nullptr; }
@@ -429,6 +436,19 @@ std::vector<Emitter> load_emitters(const Resources& db,const std::string& model)
     return std::move(g.emitters);
 }
 
+struct SceneCache {
+    using Key=std::array<std::string,6>;
+    std::map<Key,std::shared_ptr<const Geometry>> models;
+    std::set<std::string> roomTextures,actorTextures;
+    TextureSource source;
+    Size vertices,indices,sections,emitters,modelBytes=0;
+    SceneCache(const Geometry& scene,const Resources& db)
+        :source(db),vertices(scene.vertices.size()),indices(scene.indices.size()),
+         sections(scene.sections.size()),emitters(scene.emitters.size()) {
+        for(const auto& item:scene.textures) roomTextures.insert(item.first);
+    }
+};
+
 Geometry load_geometry(const Resources& db, std::string layout) {
     const auto lyt=db.read(std::move(layout),3000);
     require(lyt.size()<=1024*1024,"Oversized PC layout");
@@ -460,8 +480,9 @@ Geometry load_geometry(const Resources& db, std::string layout) {
         }
     }
     require(!scene.indices.empty(),"No visible room triangles in this layout");
-    TextureSource source(db);
-    resolve(scene,source,0);
+    scene.cache=std::make_shared<SceneCache>(scene,db);
+    resolve(scene,scene.cache->source,0);
+    for(const auto& item:scene.textures) scene.cache->roomTextures.insert(item.first);
     return scene;
 }
 
@@ -482,46 +503,120 @@ bool play_room(Geometry& scene,const std::string& room,int animation,float speed
     return found;
 }
 
-void append_models(Geometry& scene,const Resources& db,
-                   const std::vector<std::pair<ModelSpec, Instance>>& models) {
-    if(models.empty()) return;
-    require(models.size()<=2048 && scene.instances.size()<=2048-models.size(),"Too many actor instances");
-    const auto start=scene.sections.size(), v=scene.vertices.size(), i=scene.indices.size();
-    const auto objects=scene.instances.size();
-    const auto emitters=scene.emitters.size();
-    require(v==scene.surfaces.size(),"Incomplete vertex attributes");
-    try {
-        for(const auto& pair:models) {
-            const auto& spec=pair.first;
-            const int id=static_cast<int>(scene.instances.size());
-            const auto first=scene.indices.size();
-            const auto base=scene.vertices.size();
-            const auto hook=decode(scene,db.read(spec.body,2002),db.read(spec.body,3008),{},id,spec.skin);
-            if(!spec.head.empty()) decode(scene,db.read(spec.head,2002),db.read(spec.head,3008),hook.head,id,spec.face);
-            // Use the head and body before attachments. A raised blade, a
-            // shoulder weapon, or a wing must not reset camera framing.
-            float height=0;
-            for(auto n=base;n<scene.vertices.size();++n) height=std::max(height,scene.vertices[n].z);
-            if(hook.hasRight && !spec.rightHand.empty())
-                decode(scene,db.read(spec.rightHand,2002),db.read(spec.rightHand,3008),hook.right,id);
-            if(hook.hasLeft && !spec.leftHand.empty())
-                decode(scene,db.read(spec.leftHand,2002),db.read(spec.leftHand,3008),hook.left,id);
-            // An emitter-only placeable still has a script and an instance.
-            // Preserve that slot even though it has no triangles to submit.
-            auto motion=scene.indices.size()>first ?
-                load_motion(scene.animations,db,spec) : std::shared_ptr<const Motion>{};
-            require(!motion || motion->influences().size()==scene.vertices.size()-base,"Rig does not match model");
-            scene.rigs.push_back({static_cast<std::uint32_t>(base),std::move(motion),spec.body,height});
-            scene.instances.push_back(pair.second);
-        }
-        TextureSource source(db);
-        resolve(scene,source,start);
-    } catch(...) {
-        scene.vertices.resize(v); scene.surfaces.resize(v); scene.indices.resize(i);
-        scene.sections.resize(start); scene.instances.resize(objects); scene.rigs.resize(objects);
-        scene.emitters.resize(emitters);
-        throw;
+
+namespace {
+using Models=std::vector<std::pair<ModelSpec,Instance>>;
+std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,const ModelSpec& spec) {
+    auto& cache=*scene.cache;
+    const SceneCache::Key key{spec.body,spec.skin,spec.head,spec.face,spec.rightHand,spec.leftHand};
+    if(auto it=cache.models.find(key);it!=cache.models.end()) return it->second;
+    auto g=std::make_shared<Geometry>();
+    const auto hook=decode(*g,db.read(spec.body,2002),db.read(spec.body,3008),{},0,spec.skin);
+    if(!spec.head.empty()) decode(*g,db.read(spec.head,2002),db.read(spec.head,3008),hook.head,0,spec.face);
+    // Use body and head height before attaching weapons.
+    float height=0;
+    for(const auto& p:g->vertices) height=std::max(height,p.z);
+    if(hook.hasRight && !spec.rightHand.empty())
+        decode(*g,db.read(spec.rightHand,2002),db.read(spec.rightHand,3008),hook.right,0);
+    if(hook.hasLeft && !spec.leftHand.empty())
+        decode(*g,db.read(spec.leftHand,2002),db.read(spec.leftHand,3008),hook.left,0);
+    auto motion=g->indices.empty()?std::shared_ptr<const Motion>{}:load_motion(scene.animations,db,spec);
+    require(!motion || motion->influences().size()==g->vertices.size(),"Rig does not match model");
+    g->rigs.push_back({0,std::move(motion),spec.body,height});
+    const auto size=g->vertices.size()*(sizeof(Position)+sizeof(Surface))+
+        g->indices.size()*sizeof(std::uint32_t)+g->sections.size()*sizeof(Section)+g->emitters.size()*sizeof(Emitter);
+    if(cache.models.size()<2048 && cache.modelBytes+size<=64*1024*1024) {
+        cache.models.emplace(key,g);
+        cache.modelBytes+=size;
     }
+    return g;
+}
+template<class T> void reserve(std::vector<T>& dst,Size start,Size count) {
+    if(start+count>dst.capacity()) dst.reserve(start+count+std::min(count,Size(8192)));
+}
+template<class T> void join(std::vector<T>& dst,Size start,std::vector<T>& src) {
+    dst.resize(start);
+    dst.insert(dst.end(),std::make_move_iterator(src.begin()),std::make_move_iterator(src.end()));
+}
+void assemble(Geometry& scene,const Resources& db,const Models& models,bool replace) {
+    require(scene.vertices.size()==scene.surfaces.size(),"Incomplete vertex attributes");
+    if(!scene.cache) scene.cache=std::make_shared<SceneCache>(scene,db);
+    auto& cache=*scene.cache;
+    const Size vertices=replace?cache.vertices:scene.vertices.size();
+    const Size indices=replace?cache.indices:scene.indices.size();
+    const Size sections=replace?cache.sections:scene.sections.size();
+    const Size emitters=replace?cache.emitters:scene.emitters.size();
+    const Size objects=replace?0:scene.instances.size();
+    require(models.size()<=2048 && objects<=2048-models.size(),"Too many actor instances");
+
+    // Stage the actor suffix separately. An invalid equipment override cannot
+    // remove the working scene or reset the current room/cinematic animation.
+    Geometry next;
+    std::vector<std::shared_ptr<const Geometry>> parts;
+    Size nv=0,ni=0,ns=0,ne=0;
+    for(const auto& entry:models) {
+        auto g=prototype(scene,db,entry.first);
+        nv+=g->vertices.size(); ni+=g->indices.size(); ns+=g->sections.size(); ne+=g->emitters.size();
+        require(vertices+nv<=3000000 && indices+ni<=12000000 && sections+ns<=65536,
+                "Scene geometry exceeds limits");
+        parts.push_back(std::move(g));
+    }
+    next.vertices.reserve(nv);next.surfaces.reserve(nv);next.indices.reserve(ni);
+    next.sections.reserve(ns);next.emitters.reserve(std::min(ne,Size(2048)));
+    for(Size i=0;i<parts.size();++i) {
+        const auto& part=*parts[i];
+        const int id=static_cast<int>(objects+i);
+        const auto base=static_cast<std::uint32_t>(vertices+next.vertices.size());
+        const auto start=static_cast<std::uint32_t>(indices+next.indices.size());
+        next.vertices.insert(next.vertices.end(),part.vertices.begin(),part.vertices.end());
+        next.surfaces.insert(next.surfaces.end(),part.surfaces.begin(),part.surfaces.end());
+        for(auto token:part.indices) next.indices.push_back(base+token);
+        for(auto s:part.sections) {
+            s.object=id;s.start+=start;
+            next.sections.push_back(std::move(s));
+        }
+        for(auto e:part.emitters) {
+            if(emitters+next.emitters.size()>=2048) break;
+            e.object=id;
+            next.emitters.push_back(std::move(e));
+        }
+        // Emitter-only placeables still occupy one script-addressable slot.
+        auto rig=part.rigs.front();
+        rig.first=base;
+        next.rigs.push_back(std::move(rig));
+        next.instances.push_back(models[i].second);
+    }
+    std::set<std::string> used;
+    resolve(next,cache.source,0,&scene,&used);
+    if(!replace) used.insert(cache.actorTextures.begin(),cache.actorTextures.end());
+    for(const auto& key:cache.roomTextures) used.erase(key);
+    Size bytes=0,count=0;
+    for(const auto& tex:scene.textures) {
+        if(cache.actorTextures.count(tex.first) && !used.count(tex.first)) continue;
+        bytes+=tex.second.pixels.size();++count;
+    }
+    for(const auto& tex:next.textures) {bytes+=tex.second.pixels.size();++count;}
+    require(bytes<=384*1024*1024 && count<=8192,"Area texture limit exceeded");
+
+    reserve(scene.vertices,vertices,nv);reserve(scene.surfaces,vertices,nv);
+    reserve(scene.indices,indices,ni);reserve(scene.sections,sections,ns);
+    reserve(scene.emitters,emitters,next.emitters.size());
+    reserve(scene.rigs,objects,models.size());reserve(scene.instances,objects,models.size());
+    join(scene.vertices,vertices,next.vertices);join(scene.surfaces,vertices,next.surfaces);
+    join(scene.indices,indices,next.indices);join(scene.sections,sections,next.sections);
+    join(scene.emitters,emitters,next.emitters);join(scene.rigs,objects,next.rigs);
+    join(scene.instances,objects,next.instances);
+    for(const auto& key:cache.actorTextures) if(!used.count(key)) scene.textures.erase(key);
+    scene.textures.merge(next.textures);
+    cache.actorTextures=std::move(used);
+}
+} // namespace
+
+void append_models(Geometry& scene,const Resources& db,const Models& models) {
+    if(!models.empty()) assemble(scene,db,models,false);
+}
+void replace_models(Geometry& scene,const Resources& db,const Models& models) {
+    assemble(scene,db,models,true);
 }
 
 void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance) {

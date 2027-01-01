@@ -6,7 +6,8 @@ namespace k1 {
 class Campaign;
 class CombatView {
 public:
-    void prepare(const Resources& db,Geometry& area,const std::vector<ModelSpec>& specs);
+    void prepare(const Resources& db,Geometry& area,const std::vector<ModelSpec>& specs,
+                 const std::vector<std::uint32_t>& actors={});
     void strike(std::uint32_t attacker,std::uint32_t target,int result,bool ranged,bool offhand,double now);
     void visual(std::uint32_t target,int effect,float duration,double now);
     void visual_at(Position point,int effect,float duration,double now);

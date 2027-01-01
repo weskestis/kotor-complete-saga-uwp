@@ -95,23 +95,24 @@ void Session::refresh(bool change_area) {
         for(std::size_t i=0;i<models.size();++i)if(!same(specs[i],models[i].first)){match=false;break;}
         if(match){drawn=game->model_revision;return;}
     }
-    auto updated=load_geometry(*database,current.area);
-    apply_environment(updated,*database,current);
-    for(const auto& [name,clip]:room_clips)play_room(updated,name,clip);
-    if(mini.active())mini.append(updated);
-    else append_models(updated,*database,models);
     if(change_area){
+        auto updated=load_geometry(*database,current.area);
+        apply_environment(updated,*database,current);
+        for(const auto& [name,clip]:room_clips)play_room(updated,name,clip);
+        if(mini.active())mini.append(updated);
+        else append_models(updated,*database,models);
         auto floors=load_walk(*database,current.area);
         walk=std::move(floors);layout=current.area;
         location=database->text(current.name_ref);
-    }
-    movement.rebuild(updated,database.get());
+        geometry=std::move(updated);
+    }else if(!mini.active())replace_models(geometry,*database,models);
+    movement.rebuild(geometry,database.get());
     if(!mini.active())navigator.attach(*game,walk,movement);
     game->line_of_sight=[this](const Pose& a,const Pose& b) {return movement.visible({a.x,a.y,a.z+1.4f},{b.x,b.y,b.z+1.4f});};
-    geometry=std::move(updated);actors=std::move(ids);
+    actors=std::move(ids);
     specs.clear();for(auto& m:models)specs.push_back(std::move(m.first));
     if(!mini.active()){
-        combat.prepare(*database,geometry,specs);
+        combat.prepare(*database,geometry,specs,actors);
         game->magic.visual=[this](Id id,int effect,float duration){combat.visual(id,effect,duration,game->now);};
         game->magic.visual_at=[this](const Pose& p,int effect,float duration){combat.visual_at({p.x,p.y,p.z},effect,duration,game->now);};
         game->attack_event=[this](Id a,Id b,int result,bool ranged,bool offhand){

@@ -81,6 +81,7 @@ jobs:
             native/uwp/dist/K1NativeLab_*_x64.msix
             native/uwp/dist/K1NativeLabDev.cer
             native/uwp/dist/Microsoft.VCLibs.x64.14.00.appx
+            native/uwp/dist/XBOX.txt
           if-no-files-found: error
           retention-days: 14
 

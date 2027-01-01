@@ -218,11 +218,10 @@ struct Trace {
 };
 } // namespace
 
-struct Movement::Index {
+struct RoomIndex {
     struct Node {Box box; Size first=0,count=0,next=0;};
     std::vector<Node> tree;
     std::vector<Triangle> tris;
-    std::vector<Shape> shapes;
 
     void build(Size first,Size end) {
         Box box;
@@ -254,13 +253,29 @@ struct Movement::Index {
     }
 };
 
+struct Movement::Index {
+    std::weak_ptr<SceneCache> layout;
+    std::shared_ptr<const RoomIndex> room;
+    std::vector<Shape> shapes;
+    std::map<std::string,Shape> barriers;
+    void test(Trace& trace) const {room->test(trace);}
+};
+
 void Movement::rebuild(const Geometry& scene,const Resources* db) {
     auto index=std::make_shared<Index>();
+    const bool same=scene.cache && index_ && index_->layout.lock()==scene.cache;
+    index->layout=scene.cache;
+    auto room=same ? nullptr : std::make_shared<RoomIndex>();
+    if(same) {
+        index->room=index_->room;
+        index->barriers=index_->barriers;
+    } else index->room=room;
     require(scene.indices.size()<=12000000 && scene.indices.size()%3==0,"Invalid collision geometry");
     index->shapes.resize(scene.instances.size());
     auto add=[&](Size start,Size count,int object) {
         require(start<=scene.indices.size() && count<=scene.indices.size()-start &&
                 count%3==0 && (object<0 || Size(object)<scene.instances.size()),"Invalid collision section");
+        if(object<0 && same) return;
         for(Size i=start;i<start+count;i+=3) {
             const auto a=scene.vertices.at(scene.indices[i]),b=scene.vertices.at(scene.indices[i+1]),
                        c=scene.vertices.at(scene.indices[i+2]);
@@ -272,24 +287,32 @@ void Movement::rebuild(const Geometry& scene,const Resources* db) {
             }
             const auto normal=cross(b-a,c-a);
             const float size=length(normal);
-            if(size>1.e-8f) index->tris.push_back({a,b,c,normal*(1/size)});
+            if(size>1.e-8f) room->tris.push_back({a,b,c,normal*(1/size)});
         }
     };
     if(scene.sections.empty()) add(0,scene.indices.size(),-1);
     for(const auto& part:scene.sections) {
+        if(same && part.object<0) continue;
         if(part.opacity<=0 || (part.object<0 && part.background)) continue;
         const auto it=scene.textures.find(part.base);
         if(part.object<0 && it!=scene.textures.end() &&
            (it->second.blend==Blend::Add || it->second.decal)) continue;
         add(part.start,part.count,part.object);
     }
-    if(!index->tris.empty()) index->build(0,index->tris.size());
+    if(room && !room->tris.empty()) room->build(0,room->tris.size());
     if(db) for(Size i=0;i<scene.rigs.size() && i<index->shapes.size();++i) {
         const auto& name=scene.rigs[i].body;
         auto& shape=index->shapes[i];
+        auto found=index->barriers.find(name);
+        if(found!=index->barriers.end()) {
+            shape=found->second;
+            continue;
+        }
         if(!name.empty() && name.size()<16 && db->has(name+"0",2052))
             shape=from_bwm(db->read(name+"0",2052),shape.box,true);
         else if(db->has(name,2053)) shape=from_bwm(db->read(name,2053),shape.box,false);
+        else continue;
+        index->barriers.emplace(name,shape);
     }
     index_=std::move(index);
     blockers.clear();

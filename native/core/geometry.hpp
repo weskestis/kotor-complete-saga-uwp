@@ -13,6 +13,7 @@ class Resources;
 class Motion;
 struct Module;
 struct AnimationCache;
+struct SceneCache;
 namespace motion { struct Library; }
 struct Position { float x = 0, y = 0, z = 0; };
 struct Surface {
@@ -44,6 +45,7 @@ struct Instance {
     std::string weaponClip{};
     float weaponTime=0;
     std::vector<CombatSprite> bursts{};
+    float headYaw=0; // Positive turns to the actor's right.
 };
 struct ModelSpec {
     std::string body, skin, head, face;
@@ -125,6 +127,7 @@ struct Geometry {
     std::shared_ptr<AnimationCache> animations{};
     std::vector<std::shared_ptr<RoomMotion>> roomMotions;
     AreaEnvironment environment{};
+    std::shared_ptr<SceneCache> cache{};
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
@@ -138,4 +141,7 @@ std::vector<Emitter> load_emitters(const Resources& db,const std::string& model)
 void append_model(Geometry& scene,const Resources& db,const ModelSpec& model,Instance instance);
 void append_models(Geometry& scene,const Resources& db,
                    const std::vector<std::pair<ModelSpec, Instance>>& models);
+// Keeps the loaded layout, model cache, environment and room cursors intact.
+void replace_models(Geometry& scene,const Resources& db,
+                    const std::vector<std::pair<ModelSpec, Instance>>& models);
 } // namespace k1

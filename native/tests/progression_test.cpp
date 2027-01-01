@@ -1,6 +1,7 @@
 #include "campaign.hpp"
 #include "progression.hpp"
 #include <algorithm>
+#include <set>
 #include <stdexcept>
 
 namespace {
@@ -109,6 +110,79 @@ void test_progression_pc(const std::filesystem::path& root) {
     check(screen.begin(g,pc.id));
     select(36812);
     check(screen.committed && !screen.active() && pc.level()==5);
+
+    // All PC starts and all Jedi branches at a typical point of transition.
+    // Exercise both alignment recommendations and prerequisite chains.
+    for(std::size_t origin=0;origin<rules.choices.size();++origin) {
+        menu.choose(origin);
+        for(int cls:{3,4,5}) {
+            Entity candidate;
+            candidate.id=Campaign::player;
+            menu.apply(candidate);
+            candidate.xp=190000;
+            candidate.alignment=origin%2?5:95;
+            while(candidate.level()<8)check(progress.level_up(g,candidate));
+            check(progress.grant_jedi(g,candidate,cls));
+            auto plan=progress.options(g,candidate);
+            auto offers=[&](int spell) {
+                return std::any_of(plan.powers.begin(),plan.powers.end(),
+                                   [&](const auto& opt){return opt.id==spell;});
+            };
+            check(offers(6) && !offers(14) && offers(23) && !offers(27) && !offers(26));
+            LevelChoice illegal;
+            illegal.powers={14,6};
+            check(!progress.level_up(g,candidate,-1,illegal) && candidate.level()==8);
+            LevelChoice persuade;
+            persuade.powers={6,14};
+            check(progress.level_up(g,candidate,-1,persuade));
+            while(candidate.level()<20)check(progress.level_up(g,candidate));
+            auto& powers=candidate.classes.back().powers;
+            check(std::set<int>(powers.begin(),powers.end()).size()==powers.size());
+            check(candidate.classes.back().level==12 && candidate.max_force>=40);
+        }
+    }
+
+    // The authored UTCs cover the three non-Jedi classes, both droids
+    // and all three Jedi classes. None may buy player-only persuasion.
+    if(db->has("p_carth",2027)) {
+        const auto xp=db->table("exptable");
+        pc.xp=0;
+        for(auto ref:{"p_carth","p_bastilla","p_mission","p_zaalbar","p_cand",
+                      "p_juhani","p_hk47","p_t3m4","p_jolee"}) {
+            auto id=g.add(g.module.spawn(ObjectKind::Creature,ref,db.get()));
+            auto& ally=g.entities.at(id);
+            g.story.party={pc.id,id};
+            progress.recruit(g,ally);
+            check(ally.xp==xp.integer(ally.level()-1,"xp") && ally.hp==ally.max_hp);
+            if(ally.resref=="p_zaalbar")check(ally.hp==60);
+            if(ally.resref=="p_jolee")check(ally.force==72);
+            pc.xp=190000;
+            progress.recruit(g,ally);
+            check(ally.xp==pc.xp);
+            LevelChoice invalid;
+            invalid.skills={4};
+            check(!progress.level_up(g,ally,-1,invalid));
+            if(ally.race==5) {
+                invalid.skills={7};
+                check(!progress.level_up(g,ally,-1,invalid));
+            }
+            while(ally.level()<20) {
+                auto plan=progress.options(g,ally);
+                check(plan.hero.count==1);
+                for(auto& power:plan.powers)check(power.id!=6 && power.id!=14);
+                check(screen.begin(g,id));
+                select(36812);
+                check(screen.committed && !screen.active());
+            }
+            check(!screen.begin(g,id) && !progress.level_up(g,ally));
+            auto knows=[&](int feat){return std::find(ally.feats.begin(),ally.feats.end(),feat)!=ally.feats.end();};
+            if(ally.race==5)check(knows(78) && knows(79) && knows(80));
+            if(ally.classes[0].id==4)check(g.gear.stats(g,ally).force_focus==4 && !knows(116));
+            if(ally.classes[0].id==5)check(g.gear.stats(g,ally).immune(12) && g.gear.stats(g,ally).immune(6));
+            pc.xp=0;
+        }
+        g.story.party={pc.id};
+    }
 
     if(!std::filesystem::exists(root/"modules"/"danm13.rim"))return;
     Campaign training(db,load_module(root,"danm13",db.get()),menu.hero,rules.choices[menu.choice],menu.name,menu.appearance());

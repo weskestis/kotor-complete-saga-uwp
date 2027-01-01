@@ -124,11 +124,90 @@ void test_save_pc(const fs::path& root) {
         if(g.talk.cursor.active&&!g.talk.paused)g.reply(0);
     }
     require(g.can_save(),"No save point in second module");
+    // Simulate the state of a late-game party using original recruit UTCs,
+    // including a stowed companion, a partially consumed pool and a timed
+    // modifier. Verify this independently of the opening controller test.
+    auto add_member=[&](const char* ref,int slot,bool active) {
+        auto src=g.module.spawn(ObjectKind::Creature,ref,g.db.get());
+        src.active=active;
+        auto id=g.add(std::move(src));
+        auto& ally=g.entities.at(id);
+        ally.slot=slot;
+        ally.xp=190000;
+        ally.faction=0;
+        ally.pose=player.pose;
+        g.story.available[slot]=id;
+        g.story.selectable[slot]=active;
+        while(ally.level()<20)require(g.growth.level_up(g,ally),"Cannot prepare saved companion");
+        return id;
+    };
+    Id jolee=add_member("p_jolee",4,true),hk=add_member("p_hk47",3,true),t3=add_member("p_t3m4",7,false);
+    g.story.party={Campaign::player,hk,jolee};
+    g.leader=jolee;
+    auto& knight=g.entities.at(jolee);
+    auto& robot=g.entities.at(hk);
+    robot.stealth=true;
+    robot.flags[8]=1;
+    robot.numbers[15]=70;
+    robot.reputation[3]=25;
+    knight.skill_points=5;
+    auto blade=g.owned(jolee,"g_w_lghtsbr03");
+    require(blade && g.entities.at(blade).equipped==16,"Missing saved Jedi weapon");
+    g.entities.at(blade).item.upgrades=3;
+    g.story.flags["dan_juhani_fight"]=0;
+    g.story.numbers["k_kotor_master"]=15;
+    g.planet_available[4]=true;
+    g.planet_selectable[4]=true;
+    g.button_mash_check=2;
+    g.peaceful=3.25f;
+    g.automap.reveal(g,g.module.map.wx2,g.module.map.wy2,3);
+    using V=ncs::Value;
+    auto cmd=[&](const std::string& name,std::vector<V> args) {
+        ncs::Call call;
+        call.id=static_cast<std::uint16_t>(g.actions.find(name));
+        call.self=jolee;
+        call.name=name;
+        call.result=g.actions.at(call.id).result;
+        call.args=std::move(args);
+        call.supplied=call.args.size();
+        return g.dispatch(call);
+    };
+    auto vital=cmd("EffectTemporaryHitpoints",{V::integer(12)});
+    auto boost=cmd("EffectAbilityIncrease",{V::integer(Wis),V::integer(3)});
+    for(auto effect:{vital,boost})
+        cmd("ApplyEffectToObject",{V::integer(1),effect,V::obj(jolee),V::real(5.f)});
+    require(g.magic.absorb(jolee,5)==0 && g.magic.stats(jolee).temporary_hp==7,"Temporary pool setup");
+    g.magic.tick(g,2.f);
     g.save(slot);
     restored=Campaign::restore(db,slot);
     require(restored->code=="end_m01ab","Wrong restored area");
+    require(restored->leader==jolee && restored->story.party==g.story.party &&
+            restored->story.available==g.story.available && restored->story.selectable==g.story.selectable &&
+            restored->story.flags==g.story.flags && restored->story.numbers==g.story.numbers &&
+            restored->planet_available==g.planet_available && restored->planet_selectable==g.planet_selectable &&
+            restored->button_mash_check==2 && restored->peaceful==3.25f &&
+            restored->automap.discovered(*restored,g.module.map.wx2,g.module.map.wy2),
+            "Late party, global or discovery state changed");
+    auto& loaded=restored->entities.at(jolee);
+    require(loaded.level()==20 && loaded.feats==knight.feats && loaded.skill_points==5 &&
+            loaded.classes[0].powers==knight.classes[0].powers && loaded.inventory==knight.inventory &&
+            restored->entities.at(blade).item.upgrades==3 && restored->get(hk)->stealth &&
+            restored->get(hk)->reputation==robot.reputation && !restored->get(t3)->active,
+            "Saved recruit equipment or level data changed");
+    require(restored->magic.serialize()==g.magic.serialize() &&
+            restored->magic.stats(jolee).temporary_hp==7 && restored->magic.stats(jolee).abilities[Wis]==3,
+            "Restored temporary effect mismatch");
+    restored->magic.tick(*restored,2.9f);
+    require(restored->magic.stats(jolee).temporary_hp==7,"Temporary effect expired early");
+    restored->magic.tick(*restored,.2f);
+    require(!restored->magic.stats(jolee).temporary_hp && !restored->magic.stats(jolee).abilities[Wis],
+            "Temporary effect did not expire");
     restored->enter_module(load_module(root,"end_m01aa",db.get()),"end_m01aa","");
     require(restored->get(locker) && restored->get(locker)->open &&
             restored->get(sword) && restored->get(sword)->owner==Campaign::player &&
             !restored->owned(locker,"g_w_shortswrd01"),"Area cache lost container state or duplicated loot");
+    require(restored->automap.discovered(*restored,restored->module.map.wx2,restored->module.map.wy2) &&
+            restored->get(t3) && restored->get(hk) && restored->get(jolee) &&
+            restored->get(blade) && restored->get(blade)->owner==jolee,
+            "Cached area re-entry lost exploration or party equipment");
 }

@@ -305,7 +305,7 @@ struct CampaignArchive {
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,
           g.spatial_cursor,g.perceived,g.next_notice,g.next_heartbeat,g.began,g.magic,
-          g.sound_variance,g.automap.fog_);
+          g.sound_variance,g.automap.fog_,g.peaceful,g.button_mash_check);
     }
     static void validate(const Campaign& g) {
         check(g.now>=0 && g.next_id>Campaign::module_id && g.next_handle &&

@@ -354,6 +354,8 @@ struct Program final:Motion {
     std::vector<Influence> bindings;
     std::vector<Part> parts;
     std::map<std::string,Size,std::less<>> anchors;
+    Size head=absent;
+    int headPriority=0;
     struct RoomNode {
         bool active=false;
         const Clip* loop=nullptr;
@@ -442,6 +444,17 @@ struct Program final:Motion {
                 }
                 const Bone local=matrix(current);
                 state.absolute[i]=joint.parent==absent ? local : compose(state.absolute[joint.parent],local);
+                if(i==head && !pose.stunt && pose.headYaw!=0 && std::isfinite(pose.headYaw)) {
+                    // Rotate around the actor's up axis at the evaluated
+                    // neck pivot. Facial channels inherit this rotation.
+                    const auto c=std::cos(pose.headYaw),s=std::sin(pose.headYaw);
+                    auto& m=state.absolute[i].m;
+                    for(int k=0;k<3;++k) {
+                        const auto x=m[0][k],y=m[1][k];
+                        m[0][k]=c*x+s*y;
+                        m[1][k]=c*y-s*x;
+                    }
+                }
                 output[i]=compose(state.absolute[i],joint.inverse);
             }
         }
@@ -608,15 +621,24 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
         j.inverse=inverseBind(transform);
         p.joints.push_back(j);
         const Size label=mdl.word(node+4);
-        if((hooks || weapon) && label<names) {
+        if(label<names) {
             const auto tag=mdl.name(mdl.d(labels+label*4));
+            if(!weapon) {
+                int priority=tag=="hturn_g" ? 4 : tag=="head_g" ? 3 :
+                    tag=="head" && !(mdl.word(node)&64u) ? 2 : tag=="headhook" ? 1 : 0;
+                if(priority>p.headPriority) {
+                    p.head=index;
+                    p.headPriority=priority;
+                    p.anchors["headturn"]=index;
+                }
+            }
             if(hooks) {
                 if(tag=="headhook") hooks->head=index;
                 else if(tag=="rhand") hooks->right=index;
                 else if(tag=="lhand") hooks->left=index;
                 if(tag=="rhand" || tag=="lhand" || tag=="impact" || tag=="headhook" || tag=="bullethook")
                     p.anchors[tag]=index;
-            } else if(tag=="bullethook" || tag=="muzzlehook") p.anchors[left ? "left"+tag : tag]=index;
+            } else if(weapon && (tag=="bullethook" || tag=="muzzlehook")) p.anchors[left ? "left"+tag : tag]=index;
         }
         const auto flags=mdl.word(node);
         if((flags&32) && !(flags&0x0280)) weights(p,mdl,mdx,node,index,first);

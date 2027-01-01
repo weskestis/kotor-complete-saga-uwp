@@ -79,6 +79,71 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ if(std::filesystem::exists(root/"modules"/"tar_m02ad.rim")) {
+  Campaign g(db,load_module(root,"tar_m02ad",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto& pc=g.entities.at(Campaign::player);
+  // Taris provides two routes to this disguise, a backpack and a fallen
+  // officer. Check the actual stock template and its unsellable plot flag.
+  auto pack=g.find("tar02_sithbp");
+  if(!pack)pack=g.add(g.module.spawn(ObjectKind::Placeable,"backpack001",db.get()));
+  auto armor=g.owned(pack,"ptar_sitharmor");
+  require(armor && g.get(armor)->item.plot);
+  g.transfer(armor,pc.id);
+  const auto before=looks.model(g,pc).body;
+  g.equip(pc.id,armor,g.gear.slot(g,pc,*g.get(armor)));
+  require(g.get(armor)->equipped==2 && before!=looks.model(g,pc).body);
+  require(g.gear.stats(g,pc).armor>=2);
+  g.equip(pc.id,armor,0);
+  require(before==looks.model(g,pc).body);
+  auto add=[&](const std::string& ref) {
+   auto id=g.add(g.module.spawn(ObjectKind::Creature,ref,db.get()));
+   g.story.party={pc.id,id};
+   return id;
+  };
+  auto& zaalbar=g.entities.at(add("p_zaalbar"));
+  require(!g.gear.allowed(g,zaalbar,*g.get(armor)));
+  auto& t3=g.entities.at(add("p_t3m4"));
+  require(!g.gear.allowed(g,t3,*g.get(armor)));
+  auto droid=g.gear.stats(g,t3);
+  require(droid.immune(1) && droid.immune(2) && droid.immune(6) && !droid.immune(31));
+  auto plating=g.add_item(pc.id,"g_i_drdhvplat001");
+  require(plating && !g.gear.slot(g,pc,*g.get(plating)));
+  g.equip(t3.id,plating,g.gear.slot(g,t3,*g.get(plating)));
+  require(g.get(plating)->owner==t3.id && g.get(plating)->equipped==2);
+  auto wrists=[&](const std::string& ref) {
+   auto id=g.add_item(pc.id,ref);
+   require(id);
+   g.equip(pc.id,id,g.gear.slot(g,pc,*g.get(id)));
+   return g.get(id)->equipped;
+  };
+  require(wrists("g_i_frarmbnds01")==128 && wrists("g_i_frarmbnds01")==256);
+  require(wrists("g_w_ionblstr01")==16 && wrists("g_w_blstrpstl001")==32);
+  auto vs_droid=g.gear.stats(g,pc,&t3),vs_human=g.gear.stats(g,pc,&zaalbar);
+  require(vs_droid.dual && vs_droid.main.damage_type==2048 &&
+          vs_droid.main.max_damage==vs_human.main.max_damage+10);
+  auto& carth=g.entities.at(add("p_carth"));
+  auto coat=g.add_item(pc.id,"g_a_class4003");
+  g.equip(carth.id,coat,g.gear.slot(g,carth,*g.get(coat)));
+  auto gear=g.gear.stats(g,carth);
+  require(gear.resist(19,256)==4 && gear.resist(19,1024)==19 && gear.casting_mask==1);
+  auto& mission=g.entities.at(add("p_mission"));
+  auto cannon=g.add_item(pc.id,"g_w_hvrptbltr002");
+  require(!g.gear.slot(g,mission,*g.get(cannon)));
+  mission.feats.push_back(16);
+  auto implant=g.add_item(pc.id,"g1_i_implant303");
+  require(implant);
+  g.equip(mission.id,implant,g.gear.slot(g,mission,*g.get(implant)));
+  require(g.gear.slot(g,mission,*g.get(cannon))==16);
+  g.equip(mission.id,cannon,16);
+  require(g.get(cannon)->equipped==16);
+  auto& jolee=g.entities.at(add("p_jolee"));
+  require(g.gear.stats(g,jolee).can_deflect && g.gear.stats(g,jolee).force_focus==2);
+  auto saber=g.owned(jolee.id,"g_w_lghtsbr03");
+  require(saber);
+  g.equip(jolee.id,saber,0);
+  int available=jolee.force;
+  require(!g.magic.cast(g,jolee.id,pc.id,49) && jolee.force==available);
+ }
  if(db->has("k_trp_generic",2010)) {
   Campaign field(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
   field.begin();

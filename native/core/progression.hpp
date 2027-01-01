@@ -38,6 +38,7 @@ public:
     int kill_xp(const Entity& player,const Entity& foe) const;
     int plot_xp(std::string name,int percentage=100) const;
     int quest_xp(std::string category,int stage=-1) const;
+    void recruit(Campaign&,Entity&) const;
     void grant_xp(Campaign&,int amount) const;
     std::vector<JournalItem> journal(const Campaign&) const;
     LevelOptions options(const Campaign&,const Entity&,int class_id=-1,const LevelChoice& picks={}) const;

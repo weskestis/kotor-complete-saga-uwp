@@ -30,7 +30,12 @@ std::vector<Id> inventory(const Campaign& g) {
 Id locate(const Campaign& g,const std::string& ref) {
     for(auto id:inventory(g)) {
         auto e=g.get(id);
-        if(e->item.resref==ref && !e->equipped && !e->item.plot && !e->plot)return id;
+        if(e->item.resref!=ref || e->equipped)continue;
+        // Upgrade.2da explicitly includes the plot-marked Wookiee amulet.
+        // Its template (including Plot) is restored on removal. A script-
+        // protected instance of a normally tradable part stays unavailable.
+        if((!e->plot && !e->item.plot) ||
+           (g.module.has(ref,2025,g.db.get()) && g.module.item(ref,g.db.get()).plot))return id;
     }
     return 0;
 }
@@ -187,7 +192,7 @@ bool UpgradeScreen::assemble(Campaign& g) {
     item.local_name=item.item.local_name;
     item.name=item.name_ref==archive::absent?item.local_name:g.db->text(item.name_ref);
     auto owner=g.get(item.owner);
-    if(item.equipped && owner && !g.gear.allowed(*owner,item))g.equip(owner->id,item.id,0);
+    if(item.equipped && owner && !g.gear.allowed(g,*owner,item))g.equip(owner->id,item.id,0);
     ++g.model_revision;
     for(auto& ref:give)g.add_item(Campaign::player,ref,1);
     return true;

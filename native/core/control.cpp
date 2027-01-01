@@ -18,7 +18,7 @@ std::size_t Control::cycle(std::size_t i,std::size_t n,int delta){
 void Control::message(std::string what){toast=std::move(what);timeout=3;}
 void Control::open(Panel page) {
     if(panel==Panel::Container && page!=panel)s.game->loot=0;
-    panel=page;row=0;
+    panel=page;row=0;depositing=false;
     s.game->sub_screen=page==Panel::Inventory?2:page==Panel::Party?3:page==Panel::Abilities?4:
                         page==Panel::Map?5:page==Panel::Journal?6:page==Panel::Pause?7:0;
     if(page==Panel::Map)transit.begin(*s.game);
@@ -43,7 +43,11 @@ void Control::refresh_list(){
     }
     if(panel==Panel::Inventory)for(auto ally:g.story.party)if(ally!=g.leader)
         if(auto member=g.get(ally))for(auto id:member->inventory)if(auto e=g.get(id);e&&!e->equipped)list.push_back(id);
-    if(panel==Panel::Inventory||panel==Panel::Container){
+    if(panel==Panel::Container&&depositing){
+        for(auto ally:g.story.party)if(auto member=g.get(ally))
+            for(auto id:member->inventory)
+                if(auto item=g.get(id);item&&!item->equipped&&!item->plot&&!item->item.plot)list.push_back(id);
+    }else if(panel==Panel::Inventory||panel==Panel::Container){
         auto owner=g.get(panel==Panel::Inventory?g.leader:g.loot);
         if(owner)for(auto id:owner->inventory){
             auto e=g.get(id);
@@ -55,7 +59,14 @@ void Control::refresh_list(){
 void Control::items(const Buttons& p){
     auto& g=*s.game;
     if(p.b||p.menu){open(Panel::Play);return;}
-    if(panel==Panel::Container&&p.y){
+    if(panel==Panel::Container&&(p.lb||p.rb)){
+        auto container=g.get(g.loot);
+        if(!container||container->kind!=ObjectKind::Placeable||!container->has_inventory){
+            message("Cannot place items here");return;
+        }
+        depositing=!depositing;row=0;refresh_list();return;
+    }
+    if(panel==Panel::Container&&p.y&&!depositing){
         for(auto id:list)g.transfer(id,g.player);
         g.sound_queue.push_back("gui_invadd");open(Panel::Play);return;
     }
@@ -71,7 +82,14 @@ void Control::items(const Buttons& p){
     }
     if(p.a||(p.rb&&panel==Panel::Inventory)){
         if(panel==Panel::Container){
-            g.transfer(id,g.player);g.sound_queue.push_back("gui_invadd");
+            if(depositing){
+                if(!g.deposit(id,g.loot)){message("Cannot place this item here");return;}
+                if(g.busy()||!g.get(g.loot)){
+                    if(panel==Panel::Container)open(Panel::Play);
+                    return;
+                }
+            }else g.transfer(id,g.player);
+            g.sound_queue.push_back("gui_invadd");
         }else{
             auto player=g.get(g.leader);
             const auto mask=item->equipped&&!p.rb?0:g.gear.slot(g,*player,*item,p.rb);
@@ -81,7 +99,10 @@ void Control::items(const Buttons& p){
             g.sound_queue.push_back("gui_invselect");
         }
         refresh_list();s.refresh();
-        if(list.empty()&&panel==Panel::Container)open(Panel::Play);
+        if(list.empty()&&panel==Panel::Container&&!depositing){
+            auto e=g.get(g.loot);
+            if(!e||e->kind!=ObjectKind::Placeable||g.busy())open(Panel::Play);
+        }
     }
 }
 int Control::quote(Id id) const{
@@ -102,6 +123,21 @@ void Control::shop_input(const Buttons& p){
 }
 bool Control::handle(const ncs::Call& c){
     auto& g=*s.game;
+    if(c.name=="SetLockOrientationInDialog"||c.name=="SetLockHeadFollowInDialog"){
+        auto& lock=c.name=="SetLockOrientationInDialog"?orientation_lock:head_lock;
+        auto id=c.args.at(0).object;
+        if(c.args.at(1).i)lock.insert(id);
+        else lock.erase(id);
+        return true;
+    }
+    if(c.name=="HoldWorldFadeInForDialog"){
+        hold_fade=true;fade_wait=g.now;
+        return true;
+    }
+    if(c.name=="CancelPostDialogCharacterSwitch"){
+        g.restore_leader=0;
+        return true;
+    }
     if(c.name=="PlayRoomAnimation"){
         const auto& room=c.args.at(0).s;
         auto clip=c.args.at(1).i;
@@ -235,7 +271,7 @@ void Control::update_camera(){
         if(auto e=g.get(g.talk.speaker)){
             auto& t=e->pose;
             float a=std::atan2(t.dir_x,t.dir_y);
-            if(distance(t,p)>.4f)a=std::atan2(p.x-t.x,p.y-t.y);
+            if(!orientation_lock.count(e->id)&&distance(t,p)>.4f)a=std::atan2(p.x-t.x,p.y-t.y);
             const auto h=model_height(s.geometry,s.actors,e->id);
             auto view=s.movement.portrait({t.x,t.y,t.z},h,a);
             camera={view.eye,view.yaw,view.pitch};
@@ -259,7 +295,7 @@ void Control::select(int direction) {
         bool hostile_target=creature&&!e.dying&&hostile(g.reputation(pc,&e));
         bool door=e.kind==ObjectKind::Door;
         if(creature){
-            if(e.dying&&e.inventory.empty())continue;
+            if(e.dying&&(e.inventory.empty()||g.party_member(id)))continue;
             if(!e.dying&&g.party_member(id)&&e.conversation.empty())continue;
         }else if(!door&&e.kind!=ObjectKind::Item&&!(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known)&&
                  !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty())))continue;
@@ -469,6 +505,9 @@ void Control::step(const Buttons& p,float dt) {
     if(panel==Panel::Party||panel==Panel::Roster){party(p);return;}
     if(paused())return;
     if(g.movies.empty()&&!g.transition.module.empty()){
+        if(g.transition.movies.empty()){
+            orientation_lock.clear();head_lock.clear();hold_fade=false;
+        }
         s.travel();
         if(!g.movies.empty())return;
         reset_view();
@@ -497,6 +536,10 @@ void Control::step(const Buttons& p,float dt) {
         fade=f.fade_out?a:1.f-a;
         color={f.r,f.g,f.b};
     }else fade=0;
+    if(hold_fade){
+        if(g.talk.cursor.active||g.now-fade_wait>12)hold_fade=false;
+        else {color={};fade=1;}
+    }
     auto pc=g.get(g.leader);
     if(pc&&pc->dying&&!g.busy())open(Panel::Dead);
     s.refresh();s.pose(dt);update_camera();

@@ -369,7 +369,7 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner,co
         const bool balanced=base(s.off.base_item).size<=2 || base(s.main.base_item).wield==3;
         s.main.attack+=-6+std::max(0,(level-1)*2)+(balanced?2:0);
         s.off.attack+=-10+level*2+(level?2:0);
-    } else if(!s.main.two_handed) {
+    } else if(base(s.main.base_item).wield==2 || base(s.main.base_item).wield==4) {
         const int dueling=trained(115)?3:trained(114)?2:trained(113)?1:0;
         s.main.attack+=dueling;
         s.armor+=dueling;

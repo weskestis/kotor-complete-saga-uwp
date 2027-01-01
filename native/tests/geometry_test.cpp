@@ -174,6 +174,16 @@ void textures() {
     check(a.normal.y==1 && a.u==-.5f && a.v==2 && a.lightU==.25f && a.lightV==.75f);
     k1::append_model(scene,db,{"left","","",""},{{2,3,4}});
     check(scene.instances.size()==1 && scene.vertices.size()==6 && scene.sections.back().object==0);
+    const auto roomPixel=scene.textures.at("test").pixels.data();
+    auto revision=scene.cache;
+    k1::replace_models(scene,db,{{{"left","","",""},{{1,2,3}}},{{"left","","",""},{{8,9,10}}}});
+    check(scene.vertices.size()==9 && scene.sections.back().object==1 && scene.indices.at(6)>=6 &&
+          scene.instances.size()==2 && scene.cache==revision && scene.textures.at("test").pixels.data()==roomPixel);
+    bool missing=false;
+    try {k1::replace_models(scene,db,{{{"wrong","","",""},{}}});}
+    catch(const std::runtime_error&) {missing=true;}
+    check(missing && scene.vertices.size()==9 && scene.instances.at(1).origin.z==10);
+    k1::replace_models(scene,db,{{{"left","","",""},{{2,3,4}}}});
     invalid=false;
     try { k1::append_model(scene,db,{"left","","absent",""},{}); }
     catch(const std::runtime_error&) { invalid=true; }
@@ -468,6 +478,22 @@ void test_geometry_pc(const std::filesystem::path& root) {
               std::abs(rig.motion->duration("run")-.73333f)<.001f);
         k1::MotionState state;
         std::vector<k1::Bone> rows(rig.motion->count());
+        {
+            k1::Instance pose;
+            pose.clip="pause1";pose.clipTime=.5f;
+            rig.motion->sample(pose,.5f,state,rows.data());
+            const auto straight=rows;
+            k1::Position before,after;
+            check(rig.motion->anchor("headturn",state,before));
+            pose.headYaw=.56f;
+            rig.motion->sample(pose,.5f,state,rows.data());
+            check(rig.motion->anchor("headturn",state,after));
+            check(std::abs(before.z-after.z)<.0001f && before.z>1.3f);
+            unsigned changed=0;
+            for(std::size_t i=0;i<rows.size();++i)
+                if(std::memcmp(&straight[i],&rows[i],sizeof(k1::Bone))) ++changed;
+            check(changed>=5 && changed<30);
+        }
         for(const auto clip:{"pause1","walk","run","b5a1","dead"}) {
             k1::Instance pose;
             pose.clip=clip;

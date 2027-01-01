@@ -209,7 +209,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
        n=="OpenStore" || n=="PlayPazaak" || n=="ShowUpgradeScreen" || n=="ShowTutorialWindow" ||
        n=="ShowGalaxyMap" || n=="ShowLevelUpGUI" || n=="PauseGame" || n=="DoSinglePlayerAutoSave" ||
        n=="EnableVideoEffect" || n=="DisableVideoEffect" ||
-       n=="SetLightsaberPowered" || n=="SetButtonMashCheck" || n=="HoldWorldFadeInForDialog" ||
+       n=="SetLightsaberPowered" || n=="HoldWorldFadeInForDialog" ||
        n=="SetMusicVolume" || n=="MusicBackgroundPlay" || n=="MusicBackgroundStop" ||
        n=="MusicBattlePlay" || n=="MusicBattleStop" || n=="AmbientSoundPlay" || n=="AmbientSoundStop" ||
        n=="CancelPostDialogCharacterSwitch") {
@@ -298,6 +298,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         can_return=num(0)!=0;return_string=num(1);return_query=num(2);return done;
     }
     if(n=="PlayRumblePattern"){rumble=num(0);return answer(1);}
+    if(n=="StopRumblePattern"){rumble=-2;return answer(1);}
+    if(n=="SetButtonMashCheck"){button_mash_check=num(0);return done;}
+    if(n=="GetButtonMashCheck")return answer(button_mash_check);
     if(n=="SoundObjectPlay"){
         if(auto e=who(0)){
             e->active=true;
@@ -391,13 +394,20 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="SetNPCSelectability"){story.selectable[num(0)]=num(1)!=0;return done;}
     if(n=="GetNPCSelectability")return answer(!story.selectable.count(num(0))||story.selectable.at(num(0)));
     if(n=="AddAvailableNPCByObject"||n=="SetAvailableNPCId"){
-        if(who(1))story.available[num(0)]=obj(1);
+        if(auto e=who(1)){
+            growth.recruit(*this,*e);
+            story.available[num(0)]=obj(1);
+        }
         return answer(who(1)!=nullptr);
     }
     if(n=="AddAvailableNPCByTemplate") {
         if(!module.has(str(1),2027,db.get()))return answer(0);
         auto actor=module.spawn(ObjectKind::Creature,str(1),db.get());
-        actor.active=false;story.available[num(0)]=add(std::move(actor));return answer(1);
+        actor.active=false;
+        auto id=add(std::move(actor));
+        growth.recruit(*this,entities.at(id));
+        story.available[num(0)]=id;
+        return answer(1);
     }
     if(n=="SpawnAvailableNPC"){
         auto it=story.available.find(num(0));
@@ -420,6 +430,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             ids.erase(std::remove(ids.begin(),ids.end(),e->id),ids.end());
             if(leader==e->id)leader=player;
         }else if(!party_member(e->id)&&party_member(obj(1))&&ids.size()<3){
+            growth.recruit(*this,*e);
             ids.push_back(e->id);
             e->active=true;e->faction=0;
         }
@@ -432,6 +443,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         auto e=get(id);if(!e)return answer(0);
         if(!party_member(id)){
             if(story.party.size()>=3)return answer(0);
+            growth.recruit(*this,*e);
             story.party.push_back(id);
         }
         if(!e->active)e->pose=entities.at(leader).pose;
@@ -509,7 +521,8 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="SetStealthXPDecrement"){stealth_decrement=std::max(0,num(0));return done;}
     if(n=="AwardStealthXP"){
         if(auto e=who(0);e&&stealth_enabled){
-            e->xp=credit(e->xp,stealth_xp);
+            if(e->id==player)growth.grant_xp(*this,stealth_xp);
+            else e->xp=credit(e->xp,stealth_xp);
             stealth_xp=0;
         }
         return done;
@@ -522,7 +535,8 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         return done;
     }
     if(n=="SetXP"||n=="GiveXPToCreature"){
-        if(auto e=who(0))e->xp=static_cast<int>(std::clamp<long long>((n=="SetXP"?0LL:e->xp)+static_cast<long long>(num(1)),0,2147483647));
+        if(n=="GiveXPToCreature"&&obj(0)==player&&num(1)>0)growth.grant_xp(*this,num(1));
+        else if(auto e=who(0))e->xp=static_cast<int>(std::clamp<long long>((n=="SetXP"?0LL:e->xp)+static_cast<long long>(num(1)),0,2147483647));
         return done;
     }
     if(n=="GetGlobalNumber")return answer(story.numbers[s0()]);
@@ -685,7 +699,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetMinOneHP")return answer(who(0)&&who(0)->min_one_hp);
     if(n=="GetCurrentHitPoints")return answer(who(0)?who(0)->hp:0);
     if(n=="GetMaxHitPoints")return answer(who(0)?std::max(1,who(0)->max_hp):0);
-    if(n=="GetIsDead")return answer(!who(0)||who(0)->dying);
+    if(n=="GetIsDead")return answer(!who(0)||(who(0)->dying&&!party_member(obj(0))));
     if(n=="GetIsInCombat")return answer(who(0)&&who(0)->target);
     if(n=="GetReputation"||n=="GetFactionAverageReputation")return answer(reputation(who(0),who(1)));
     if(n=="GetIsEnemy"||n=="GetIsFriend"||n=="GetIsNeutral"){
