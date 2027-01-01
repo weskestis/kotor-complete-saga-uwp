@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <deque>
+#include <optional>
 #include <set>
 
 namespace k1 {
@@ -21,21 +22,34 @@ std::string lower(std::string s) {
     if(s=="****") s.clear();
     return s;
 }
-struct Weapon { int wield=0,ammo=0;bool blade=false; };
-struct Equipped { int stance=1,main=0,off=0;bool saber=false; };
+struct Weapon {
+    int wield=0,ammo=0,material=0;
+    std::string powerUp,powerDown;
+};
+struct Equipped {
+    int stance=1;
+    Weapon main,off;
+    bool saber=false;
+};
 struct Action {
     float hit=.5f;
     std::array<std::string,9> damage,parry,dodge;
 };
 struct Ammo {
     Emitter bolt,flash;
+    std::string shot,impact;
 };
 struct Effect {
     std::vector<Emitter> parts;
     float height=0;
 };
+struct Shield {
+    int effect=-1;
+    std::map<int,int> appearances;
+};
 struct Stride {
     float walk=1.813f,run=3.96f;
+    int sound=0;
 };
 struct Gait {
     Position last{};
@@ -47,6 +61,11 @@ struct Bank {
     std::map<std::string,Action> actions;
     std::map<int,Ammo> shots;
     std::map<int,std::vector<Effect>> spells;
+    std::map<int,int> programs;
+    std::map<int,std::string> sounds;
+    std::optional<TwoDA> footsteps,impacts;
+    std::vector<std::string> surfaces,armors;
+    std::vector<Shield> shields;
     std::map<std::string,Texture> textures;
     std::vector<Stride> strides;
     std::filesystem::path root;
@@ -65,13 +84,31 @@ struct Bank {
                 };
                 read("walkdist",strides[i].walk);
                 read("rundist",strides[i].run);
+                if(actors.has("footsteptype")) strides[i].sound=actors.integer(i,"footsteptype",0);
             }
         }
+        if(db.has("footstepsounds",2017) && db.has("surfacemat",2017)) {
+            footsteps=db.table("footstepsounds");
+            const auto terrain=db.table("surfacemat");
+            for(Size i=0;i<terrain.rows();++i) {
+                auto name=lower(terrain.get(i,"name"));
+                if(name.empty()) name=terrain.get(i,"sound")=="WT"?"water":"metal";
+                if(!footsteps->has(name+"0")) name="stone";
+                surfaces.push_back(std::move(name));
+            }
+        }
+        if(db.has("weaponsounds",2017)) impacts=db.table("weaponsounds");
         const auto gear=db.table("baseitems");
         for(Size i=0;i<gear.rows();++i) {
             const auto prefix=lower(gear.get(i,"itemclass"));
-            if(!prefix.empty()) weapons[prefix]={gear.integer(i,"weaponwield",0),gear.integer(i,"ammunitiontype",0),
-                                                   prefix.find("sbr")!=std::string::npos};
+            armors.push_back(gear.has("armortype")?lower(gear.get(i,"armortype")):"");
+            if(prefix.empty()) continue;
+            auto& item=weapons[prefix];
+            item.wield=gear.integer(i,"weaponwield",0);
+            item.ammo=gear.integer(i,"ammunitiontype",0);
+            if(gear.has("weaponmattype")) item.material=gear.integer(i,"weaponmattype",0);
+            if(gear.has("powerupsnd")) item.powerUp=lower(gear.get(i,"powerupsnd"));
+            if(gear.has("powerdownsnd")) item.powerDown=lower(gear.get(i,"powerdownsnd"));
         }
         if(db.has("combatanimations",2017)) {
             const auto animation=db.table("animations"),combat=db.table("combatanimations");
@@ -93,11 +130,29 @@ struct Bank {
                 }
             }
         }
-        std::set<std::string> refs{"fx_spark","fx_flare01"};
+        std::set<std::string> refs{"fx_spark","fx_flare01","fx_lightning","fx_beam01","fx_beam02",
+            "fx_beam03","fx_drain","fx_fire","fx_laser_01","fx_tex_13","fx_tex_23","fx_tex_stealth",
+            "fx_tex_04","fx_tex_07","fx_tex_22","fx_tex_25","fx_flame"};
+        if(db.has("forceshields",2017)) {
+            const auto table=db.table("forceshields");
+            for(Size i=0;i<table.rows() && i<1024;++i) {
+                Shield shield;
+                shield.effect=table.integer(i,"visualeffectdef",-1);
+                for(int j=1;j<=4;++j) {
+                    const auto suffix="_0"+std::to_string(j);
+                    const int appearance=table.integer(i,"appearance"+suffix,-1);
+                    const int alternate=table.integer(i,"visualeffect"+suffix,-1);
+                    if(appearance>=0 && alternate>=0) shield.appearances[appearance]=alternate;
+                }
+                shields.push_back(std::move(shield));
+            }
+        }
         if(db.has("ammunitiontypes",2017)) {
             const auto ammo=db.table("ammunitiontypes");
             for(Size i=1;i<ammo.rows() && i<128;++i) {
                 Ammo def;
+                if(ammo.has("shotsound0")) def.shot=lower(ammo.get(i,"shotsound0"));
+                if(ammo.has("impactsound0")) def.impact=lower(ammo.get(i,"impactsound0"));
                 for(const auto& e:load_emitters(db,ammo.get(i,"model")))
                     if(def.bolt.texture.empty() || e.texture=="fx_laser_01") def.bolt=e;
                 const auto flash=load_emitters(db,ammo.get(i,"muzzleflash"));
@@ -110,6 +165,17 @@ struct Bank {
             const auto vfx=db.table("visualeffects");
             std::map<std::string,std::vector<Emitter>> cache;
             for(Size i=0;i<vfx.rows() && i<1024;++i) {
+                // NWScript constants are numeric row *labels* in this
+                // table. They are sparse and begin at 1001, not zero.
+                int id=-1;
+                const auto& title=vfx.label(i);
+                auto parsed=std::from_chars(title.data(),title.data()+title.size(),id);
+                if(parsed.ec!=std::errc{} || id<0) continue;
+                auto program=vfx.integer(i,"progfx_duration",0);
+                if(!program) program=vfx.integer(i,"progfx_impact",0);
+                programs[id]=program;
+                if(vfx.has("soundimpact")) sounds[id]=lower(vfx.get(i,"soundimpact"));
+                spells.try_emplace(id);
                 for(const auto* key:{"imp_headcon_node","imp_impact_node","imp_root_m_node","imp_root_s_node",
                                      "imp_root_l_node","imp_root_h_node"}) {
                     auto model=lower(vfx.get(i,key));
@@ -120,7 +186,7 @@ struct Bank {
                     if(emitters.empty()) continue;
                     for(const auto& e:emitters) refs.insert(e.texture);
                     const float height=key[4]=='h'?1.68f:key[4]=='i'?1.f:0.f;
-                    spells[static_cast<int>(i)].push_back({emitters,height});
+                    spells[id].push_back({emitters,height});
                     if(height==0) break; // Choose one body-size variant.
                 }
             }
@@ -139,11 +205,25 @@ struct Bank {
         auto it=weapons.find(lower(name.substr(0,name.rfind('_'))));
         return it!=weapons.end() ? it->second : Weapon{};
     }
+    std::string armor(const Campaign& game,Id target) const {
+        if(const auto* victim=game.get(target)) for(const auto id:victim->inventory) {
+            const auto* gear=game.get(id);
+            if(!gear || gear->equipped!=2) continue;
+            const auto index=Size(gear->item.base_item);
+            if(index<armors.size() && !armors[index].empty()) return armors[index];
+        }
+        return "cloth";
+    }
+    std::string sound(int material,const std::string& name,unsigned choice) const {
+        const auto column=name+std::to_string(choice);
+        if(!impacts || Size(material)>=impacts->rows() || !impacts->has(column)) return {};
+        return lower(impacts->get(Size(material),column));
+    }
     Equipped equip(const ModelSpec& spec,const Geometry::Rig& rig) const {
         auto w=identify(spec.rightHand),l=identify(spec.leftHand);
         Equipped out;
-        out.saber=w.blade||l.blade;
-        out.main=w.ammo;out.off=l.ammo;
+        out.saber=w.material==1 || l.material==1;
+        out.main=w;out.off=l;
         if(rig.motion && rig.motion->duration("cpause1")>=0) out.stance=0;
         else if(w.wield>=5) out.stance=6;
         else if(w.wield==4) out.stance=l.wield==4?7:5;
@@ -182,10 +262,11 @@ struct Strike {
     bool ranged=false,off=false;
     double began=0;
     unsigned sequence=0;
+    double reported=0;
     std::string attack{},reaction{};
     float release=0,impact=0,length=0;
-    Position muzzle{},aim{};
-    bool launched=false;
+    Position muzzle{},aim{},returnAim{};
+    bool launched=false,swung=false,impacted=false,reflected=false,returned=false;
 };
 struct Visual {
     Id target;
@@ -193,6 +274,8 @@ struct Visual {
     int effect;
     float duration;
     double began;
+    Id source=0;
+    bool heard=false;
 };
 struct Power {
     bool powered=false;
@@ -237,6 +320,13 @@ void launch(Strike& hit,Size source,Size target,const Geometry& area) {
     hit.muzzle=locate(area.rigs[source],pose,hit.off?"leftbullethook":"bullethook",
                       {hit.off?-.2f:.2f,.6f,1.25f});
     hit.aim=locate(area.rigs[target],area.instances[target],"impact",{0,0,1.f});
+    if(hit.result==9) {
+        if(hit.reflected) hit.returnAim=locate(area.rigs[source],pose,"impact",{0,0,1.f});
+        else {
+            const auto back=sub(hit.muzzle,hit.aim);
+            hit.returnAim=add(hit.aim,add(mul(back,.32f),{-back.y*.45f,back.x*.45f,3.f}));
+        }
+    }
     const auto v=sub(hit.aim,hit.muzzle);
     if(!landed(hit.result) && hit.result!=9) {
         const auto side=unit({-v.y,v.x,0});
@@ -261,7 +351,7 @@ void sparks(std::vector<CombatSprite>& out,Position p,float age,unsigned seed,Po
 }
 void projectile(const Bank& bank,const Equipped& gear,const Strike& hit,float t,std::vector<CombatSprite>& out) {
     if(!hit.ranged) return;
-    const auto type=hit.off ? gear.off : gear.main;
+    const auto type=(hit.off ? gear.off : gear.main).ammo;
     auto it=bank.shots.find(type>0 ? type : 1);
     if(it==bank.shots.end()) return;
     const auto& def=it->second;
@@ -271,10 +361,13 @@ void projectile(const Bank& bank,const Equipped& gear,const Strike& hit,float t,
         out.push_back({def.flash.texture,hit.muzzle,hit.muzzle,def.flash.start.color,
                        std::max(.15f,def.flash.start.size),1-age/.06f});
     }
-    if(!def.bolt.texture.empty() && t<hit.impact) {
-        const float fraction=age/(hit.impact-hit.release);
-        const auto motion=sub(hit.aim,hit.muzzle);
-        const auto head=add(hit.muzzle,mul(motion,fraction));
+    const bool returning=t>=hit.impact && hit.result==9;
+    const float travel=hit.impact-hit.release;
+    if(!def.bolt.texture.empty() && t<hit.impact+(returning?travel:0.f)) {
+        const float fraction=(returning?t-hit.impact:age)/travel;
+        const auto start=returning?hit.aim:hit.muzzle;
+        const auto motion=sub(returning?hit.returnAim:hit.aim,start);
+        const auto head=add(start,mul(motion,fraction));
         const auto tail=sub(head,mul(unit(motion),std::min(.7f,fraction*std::sqrt(dot(motion,motion)))));
         out.push_back({def.bolt.texture,tail,head,def.bolt.start.color,
                        std::clamp(def.bolt.start.size,.04f,.25f),1});
@@ -311,6 +404,79 @@ void spell(const Effect& fx,Position center,float age,std::vector<CombatSprite>&
         }
     }
 }
+
+void skinEffect(Instance& pose,int id,int program,float age,bool sustained) {
+    // Programmed effects have no standalone MDL. The energy layer follows
+    // the equipped skinned surfaces, including moving arms and headgear.
+    if(program==2001 || program==1426 || id==2000) {
+        pose.field={"fx_tex_stealth",{.22f,.32f,.56f},.34f,age};
+        return;
+    }
+    Position tint;
+    std::string texture="fx_tex_13";
+    if((id>=2032 && id<=2035) || id==2063) program=1415;
+    if((id>=2056 && id<=2059) || id==2064) program=1413;
+    switch(program) {
+        case 1413: case 1416: case 1419: case 1420: tint={.18f,.53f,1};break;
+        case 1414:tint={.15f,1,.38f};break;
+        case 1415: case 1421:tint={1,.21f,.08f};break;
+        case 1417: case 1418:tint={.92f,.94f,1};texture="fx_tex_23";break;
+        case 1401: case 1410:tint={.54f,.91f,.32f};texture="fx_tex_04";break;
+        case 1402: case 1403:tint={1,.34f,.1f};texture="fx_tex_22";break;
+        case 1404: case 1405: case 1409: case 1412:tint={.44f,.7f,1};break;
+        case 1406: case 1407: case 1411:tint={.6f,.64f,1};texture="fx_tex_07";break;
+        case 1422:tint={.6f,.85f,1};texture="fx_tex_23";break;
+        case 1424:tint={1,.7f,.44f};texture="fx_tex_25";break;
+        case 1201: case 1202:tint={.8f,.45f,1};texture="fx_tex_04";break;
+        default:return;
+    }
+    const float amount=sustained ? .72f+.14f*std::sin(age*5.6f) :
+                       std::clamp(1.25f-age*1.75f,0.f,1.f);
+    if(amount>0) pose.field={std::move(texture),mul(tint,amount),pose.field.opacity,age};
+}
+
+void beam(const Geometry& area,Size source,Size target,int program,float age,std::vector<CombatSprite>& out) {
+    if(source==absent || source==target || !area.instances[source].visible || out.size()>=192) return;
+    const auto& src=area.rigs[source];
+    const auto& dst=area.rigs[target];
+    auto a=locate(src,area.instances[source],"rhand",{.2f,.36f,src.height*.68f});
+    const auto b=locate(dst,area.instances[target],"impact",{0,0,dst.height*.56f});
+    const auto delta=sub(b,a);
+    const auto distance=std::sqrt(dot(delta,delta));
+    if(distance<.2f || distance>100.f) return;
+    const bool lightning=program==608 || program==609 || program==619 || program==621 ||
+                         program==1406 || program==1407 || program==1411;
+    const bool drain=program==612 || program==613 || program==1402 || program==1403;
+    const bool fire=program==614;
+    const auto texture=lightning?"fx_lightning":drain?"fx_drain":fire?"fx_laser_01":
+                       program==615?"fx_beam03":program==617?"fx_beam02":"fx_beam01";
+    const auto tint=lightning ? Position{.63f,.7f,1}:drain || fire ? Position{1,.35f,.1f} :
+                    program==615 ? Position{.92f,.4f,1}:Position{.5f,.85f,1};
+    const auto color=fire ? tint : Position{1,1,1};
+    const auto side=unit({-delta.y,delta.x,0});
+    const unsigned pieces=lightning?static_cast<unsigned>(std::clamp(distance*1.25f,4.f,12.f)):1;
+    const unsigned strands=lightning?2u:1u;
+    const auto tick=std::floor(age*22.f);
+    for(unsigned strand=0;strand<strands;++strand) {
+        Position from=a;
+        for(unsigned j=1;j<=pieces;++j) {
+            const auto fraction=float(j)/float(pieces);
+            Position to=b;
+            if(j!=pieces) {
+                const float phase=tick*23.7f+float(j)*11.31f+float(strand)*4.67f;
+                const float magnitude=std::min(distance*.055f,.26f)*std::sin(fraction*3.14159265f);
+                to=add(mix(a,b,fraction),mul(side,magnitude*std::sin(phase)));
+                to.z+=magnitude*std::cos(phase*1.85f);
+            }
+            const float width=lightning?(strand?.18f:.32f):fire?.3f:.16f;
+            out.push_back({texture,from,to,color,width,strand?.62f:1.f,
+                           lightning||drain||fire?1u:2u,1,0,true});
+            from=to;
+        }
+    }
+    out.push_back({"fx_flare01",a,a,tint,.33f,.88f});
+    out.push_back({"fx_flare01",b,b,tint,.46f,.8f});
+}
 } // namespace battle
 
 struct CombatView::State {
@@ -322,6 +488,8 @@ struct CombatView::State {
     std::vector<battle::Gait> gait;
     std::deque<battle::Strike> hits;
     std::deque<battle::Visual> effects;
+    std::vector<Effects::ActiveVisual> applied;
+    std::map<Id,double> starts;
     std::map<Id,unsigned> counters;
     std::map<Id,double> deaths;
 };
@@ -340,6 +508,7 @@ void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<Mo
     if(state_ && area.cache && state_->area.lock()==area.cache && actors.size()==count) {
         next->hits=std::move(state_->hits);
         next->effects=std::move(state_->effects);
+        next->starts=std::move(state_->starts);
         next->counters=std::move(state_->counters);
         next->deaths=std::move(state_->deaths);
         std::map<Id,std::size_t> previous;
@@ -359,18 +528,29 @@ void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<Mo
 }
 void CombatView::strike(std::uint32_t a,std::uint32_t b,int result,bool ranged,bool off,double now) {
     if(!state_ || !a || !b) return;
+    // A reflected bolt reports two results in succession: the block and
+    // the damage returned to its shooter. Keep the original ammunition,
+    // trajectory and muzzle. The defender never fires a second weapon.
+    if(!state_->hits.empty() && ranged && result==1 && !off) {
+        auto& prior=state_->hits.back();
+        if(prior.ranged && prior.result==9 && !prior.reflected && prior.reported==now &&
+           prior.source==b && prior.target==a) {
+            prior.reflected=true;
+            return;
+        }
+    }
     if(state_->hits.size()>=128) state_->hits.pop_front();
     // A dual-wield or extra-attack round can deliver multiple combat
     // results at one simulation instant. Stagger the visible impacts.
     float delay=0;
     for(const auto& queued:state_->hits)
         if(queued.source==a && queued.began>=now-.0001) delay+=ranged?.18f:.28f;
-    state_->hits.push_back({a,b,result,ranged,off,now+std::min(delay,1.25f),state_->counters[a]++});
+    state_->hits.push_back({a,b,result,ranged,off,now+std::min(delay,1.25f),state_->counters[a]++,now});
 }
-void CombatView::visual(std::uint32_t actor,int effect,float seconds,double now) {
+void CombatView::visual(std::uint32_t actor,int effect,float seconds,double now,std::uint32_t source) {
     if(!state_ || !state_->bank->spells.count(effect)) return;
     if(state_->effects.size()>=128) state_->effects.pop_front();
-    state_->effects.push_back({actor,{},effect,seconds,now});
+    state_->effects.push_back({actor,{},effect,seconds,now,source});
 }
 void CombatView::visual_at(Position point,int effect,float seconds,double now) {
     if(!state_ || !state_->bank->spells.count(effect)) return;
@@ -382,7 +562,22 @@ void CombatView::lightsaber(std::uint32_t actor,bool overrideActive,bool powered
     if(actor) blades_[actor]={overrideActive,powered,transition,true};
 }
 
-void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>& actors,
+std::string CombatView::footstep(int appearance,int surface,unsigned step) const {
+    using battle::Size;
+    if(!state_) return {};
+    const auto& bank=*state_->bank;
+    if(!bank.footsteps || Size(surface)>=bank.surfaces.size()) return {};
+    const auto row=Size(appearance)<bank.strides.size()?Size(bank.strides[Size(appearance)].sound):0;
+    const auto& table=*bank.footsteps;
+    if(row>=table.rows()) return {};
+    const auto column=bank.surfaces[Size(surface)]+std::to_string(step%3);
+    std::string ref;
+    if(table.has(column)) ref=battle::lower(table.get(row,column));
+    if(ref.empty() && table.has("rolling")) ref=battle::lower(table.get(row,"rolling"));
+    return ref;
+}
+
+void CombatView::pose(Campaign& game,Geometry& area,const std::vector<Id>& actors,
                       const std::vector<ModelSpec>& specs) {
     using namespace battle;
     if(!state_ || actors.empty() || actors.size()!=specs.size() ||
@@ -394,9 +589,20 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
         auto it=std::find(actors.begin(),actors.end(),id);
         return it==actors.end()?absent:Size(it-actors.begin());
     };
+    const auto* listener=game.get(game.leader);
+    const auto cue=[&](const std::string& ref,Position at) {
+        if(ref.empty() || game.sound_queue.size()>=32) return;
+        if(listener && std::hypot(listener->pose.x-at.x,listener->pose.y-at.y)>24.f) return;
+        game.sound_queue.push_back(ref);
+    };
+    const auto effectCue=[&](int effect,Position at) {
+        const auto sound=bank.sounds.find(effect);
+        if(sound!=bank.sounds.end()) cue(sound->second,at);
+    };
     for(Size i=0;i<actors.size();++i) {
         auto& p=area.instances[i];
         p.bursts.clear();
+        p.field={};
         const auto& equip=s.equipment[i];
         if(!p.visible || !area.rigs[i].motion) continue;
         auto found=game.entities.find(actors[i]);
@@ -422,6 +628,8 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
             if(power.powered!=powered) {
                 power.powered=powered;
                 power.since=transition ? now : now-10;
+                const auto& saber=equip.main.material==1?equip.main:equip.off;
+                if(transition) cue(powered?saber.powerUp:saber.powerDown,p.origin);
             }
             p.weaponTime=std::max(0.f,float(now-power.since));
             p.weaponClip=powered ? (p.weaponTime<.8f?"powerup":"powered") :
@@ -461,13 +669,57 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
         if(t<hit.length && actor.clip!="die") {
             actor.clip=hit.attack;actor.clipTime=t;actor.loop=false;
         }
-        if(t>=hit.release && !hit.launched) launch(hit,src,dst,area);
+        const auto& equip=s.equipment[src];
+        const auto& weapon=hit.off?equip.off:equip.main;
+        const auto shot=bank.shots.find(weapon.ammo>0?weapon.ammo:1);
+        if(!hit.swung && t>=hit.release-(hit.ranged?0.f:.2f)) {
+            hit.swung=true;
+            if(hit.ranged) {
+                if(shot!=bank.shots.end()) cue(shot->second.shot,actor.origin);
+            } else {
+                const auto swing=hit.sequence%4==3?"swingtwirl":hit.sequence%2?"swinglong":"swingshort";
+                cue(bank.sound(weapon.material,swing,hit.sequence%3),actor.origin);
+            }
+        }
+        if(t>=hit.release && !hit.launched) {
+            launch(hit,src,dst,area);
+            if(hit.reflected) {
+                auto death=s.deaths.find(hit.source);
+                if(death!=s.deaths.end()) death->second=hit.began+hit.impact*2-hit.release;
+            }
+        }
         if(!hit.launched) continue;
         projectile(bank,s.equipment[src],hit,t,actor.bursts);
         const auto age=t-hit.impact;
         if(age<0) continue;
+        if(!hit.impacted) {
+            hit.impacted=true;
+            if(hit.result==9) {
+                cue(bank.sound(s.equipment[dst].main.material,"parry",hit.sequence%2),hit.aim);
+            } else if(hit.ranged) {
+                if(landed(hit.result) && shot!=bank.shots.end()) cue(shot->second.impact,hit.aim);
+            } else if(landed(hit.result)) {
+                cue(bank.sound(weapon.material,bank.armor(game,hit.target),hit.sequence%2),hit.aim);
+            } else if(hit.reaction.size()>2 && hit.reaction[2]=='p') {
+                cue(bank.sound(weapon.material,"clash",hit.sequence%2),hit.aim);
+            }
+        }
         if(landed(hit.result) || hit.result==9)
             sparks(actor.bursts,hit.aim,age,hit.sequence,{1,.77f,.36f});
+        if(hit.reflected) {
+            const float returned=age-(hit.impact-hit.release);
+            if(returned>=0) {
+                if(!hit.returned && shot!=bank.shots.end()) cue(shot->second.impact,hit.returnAim);
+                hit.returned=true;
+                sparks(actor.bursts,hit.returnAim,returned,hit.sequence+1,{1,.65f,.25f});
+                if(actor.clip!="die" && returned<.65f) {
+                    const auto stagger=stance(equip.stance,"d1");
+                    if(attack.duration(stagger)>returned) {
+                        actor.clip=stagger;actor.clipTime=returned;actor.loop=false;
+                    }
+                }
+            }
+        }
         if(victim.clip=="die" || !area.rigs[dst].motion || age>.65f) continue;
         auto& defend=*area.rigs[dst].motion;
         if(hit.reaction.empty() || defend.duration(hit.reaction)<0)
@@ -476,8 +728,43 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
             victim.clip=hit.reaction;victim.clipTime=age;victim.loop=false;
         }
     }
+    const auto renderVisual=[&](Size who,Id source,int effect,Position point,float age,bool sustained,bool onActor) {
+        const auto def=bank.spells.find(effect);
+        if(def==bank.spells.end()) return;
+        auto& out=area.instances[who];
+        if(onActor && !out.visible) return;
+        for(const auto& entry:def->second) spell(entry,point,sustained?std::fmod(age,1.5f):age,out.bursts);
+        if(!onActor) return;
+        const auto program=bank.programs.at(effect);
+        skinEffect(out,effect,program,age,sustained);
+        if((sustained || age<.65f) && ((program>=608 && program<=621) || program==1402 ||
+             program==1403 || program==1406 || program==1407 || program==1411))
+            beam(area,slot(source),who,program,age,out.bursts);
+    };
+    game.magic.active_visuals(s.applied);
+    std::map<Id,double> running;
+    for(const auto& fx:s.applied) {
+        const auto who=slot(fx.target);
+        if(who==absent) continue;
+        int effect=fx.effect;
+        if(fx.shield>=0 && Size(fx.shield)<bank.shields.size()) {
+            const auto& shield=bank.shields[Size(fx.shield)];
+            effect=shield.effect;
+            if(const auto* entity=game.get(fx.target)) {
+                const auto found=shield.appearances.find(entity->appearance);
+                if(found!=shield.appearances.end()) effect=found->second;
+            }
+        }
+        const auto onset=s.starts.try_emplace(fx.key,now);
+        if(onset.second) effectCue(effect,area.instances[who].origin);
+        const auto started=onset.first->second;
+        running.emplace(fx.key,started);
+        const float age=std::max(0.f,static_cast<float>(now-started));
+        renderVisual(who,fx.source,effect,area.instances[who].origin,age,true,true);
+    }
+    s.starts.swap(running);
     for(auto it=s.effects.begin();it!=s.effects.end();) {
-        const auto& fx=*it;
+        auto& fx=*it;
         const auto who=fx.target?slot(fx.target):0;
         const auto age=float(now-fx.began);
         if(who==absent || (fx.duration>=0 && age>(fx.duration>0?fx.duration:3.f))) {
@@ -486,8 +773,10 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
         ++it;
         auto& out=area.instances[who];
         const auto point=fx.target?out.origin:fx.point;
-        for(const auto& entry:bank.spells.at(fx.effect))
-            spell(entry,point,fx.duration==0?age:std::fmod(age,1.5f),out.bursts);
+        if(age>=0) {
+            if(!fx.heard) {effectCue(fx.effect,point);fx.heard=true;}
+            renderVisual(who,fx.source,fx.effect,point,age,fx.duration!=0,fx.target!=0);
+        }
     }
 }
 } // namespace k1

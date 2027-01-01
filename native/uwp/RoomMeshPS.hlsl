@@ -5,6 +5,7 @@ Texture2DArray<float4> bakedTexture : register(t1);
 TextureCube<float4> environment : register(t2);
 Texture2DArray<float4> normalTexture : register(t3);
 Texture2D<float> shadowMap : register(t4);
+Texture2DArray<float4> fieldTexture : register(t5);
 SamplerState repeatSampler : register(s0);
 SamplerState clampSampler : register(s1);
 SamplerComparisonState shadowSampler : register(s2);
@@ -87,6 +88,13 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     // A zero self-illumination controller leaves the normal light response
     // intact. This is common on status indicators and animated traffic.
     float3 result = base.rgb * tint.rgb * max(light,emission.xyz);
+    [branch] if (field.w >= 0)
+    {
+        float2 energyUV = uv.xy * fieldUV.xy + fieldUV.zw;
+        float3 pattern = fieldTexture.Sample(repeatSampler, float3(energyUV,field.w)).rgb;
+        float rim = 1 - saturate(abs(dot(n,viewer)) * rsqrt(max(.0001,dot(viewer,viewer))));
+        result += field.rgb * (.065 + .54 * rim * rim + .58 * pattern);
+    }
     if (features.z > 0)
     {
         // On reflective surfaces alpha is the inverse reflection weight.

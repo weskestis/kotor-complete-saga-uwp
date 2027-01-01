@@ -168,6 +168,10 @@ public:
     bool unlock(Id id);
     void move_to(float x,float y,float z,float yaw);
     Id nearest_usable(float radius=3.2f) const;
+    // Gameplay preference, applied by the host even after a slot restore.
+    int difficulty=1;
+    int adjusted_damage(Id victim,int amount) const;
+    int base_attack(const Entity& actor) const;
     void damage(Id victim,int amount,Id by,int type=7);
     void attack(Id source,Id target);
     void add_quest(const std::string& category,int value,bool force=false);

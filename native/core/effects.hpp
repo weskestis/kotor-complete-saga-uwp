@@ -36,8 +36,15 @@ public:
     // Call once at the start of the queued action, before generic movement.
     bool task(Campaign& game,const Task& task);
     EffectStats stats(Id target) const;
-    std::function<void(Id,int,float)> visual;
+    // An applied beam also carries its originating actor. Ongoing effects
+    // are read from the same ledger used for expiry, dispels and saves.
+    std::function<void(Id,int,float,Id)> visual;
     std::function<void(const Pose&,int,float)> visual_at;
+    struct ActiveVisual {
+        Id key=0,target=0,source=0;
+        int effect=-1,shield=-1;
+    };
+    void active_visuals(std::vector<ActiveVisual>& out) const;
     // Returns damage remaining after immunities, resistance pools and temporary HP.
     int absorb(Id victim,int amount,int damage_type=7,int damage_power=0);
     void on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& weapon);

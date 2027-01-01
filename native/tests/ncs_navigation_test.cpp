@@ -252,6 +252,22 @@ void test_navigation_pc(const std::filesystem::path& root){
     visit.begin();
     for(int i=0;i<20&&!visit.talk.cursor.active;++i)visit.tick(.05f);
     check(visit.talk.cursor.active&&visit.talk.data.resref=="tar02_preraid","Apartment arrival scene");
+    // This trigger's authored Z is 7.5 m above the only floor. Crossing
+    // its footprint on the actual walkmesh must run the map script.
+    {
+        auto ruins=load_module(root,"danm15",db.get());
+        auto ground=load_walk(*db,ruins.area);
+        auto zone=ruins.find("dan15_trig05");
+        Position feet{147,184,0};
+        check(zone&&ground.snap(feet)&&zone->contains(feet.x,feet.y)&&
+              zone->pose.z-feet.z>7,"Ruins trigger geometry");
+        Campaign tomb(db,std::move(ruins),hero,origin,"Test",130);
+        tomb.code="danm15";
+        tomb.begin();
+        tomb.move_to(feet.x,feet.y,feet.z,0);
+        check(tomb.story.quests["dan_ruins"]==20&&tomb.story.numbers["dan_bastila_zone"]==4,
+              "Ruins map trigger above walkmesh");
+    }
     // A race announcer has both a personal dialogue and a post-race
     // sequence owned by the stage. The latter takes priority on the stage.
     Campaign race(db,load_module(root,"tar_m03af",db.get()),hero,origin,"Test",130);

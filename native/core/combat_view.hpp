@@ -9,10 +9,11 @@ public:
     void prepare(const Resources& db,Geometry& area,const std::vector<ModelSpec>& specs,
                  const std::vector<std::uint32_t>& actors={});
     void strike(std::uint32_t attacker,std::uint32_t target,int result,bool ranged,bool offhand,double now);
-    void visual(std::uint32_t target,int effect,float duration,double now);
+    void visual(std::uint32_t target,int effect,float duration,double now,std::uint32_t source=0);
     void visual_at(Position point,int effect,float duration,double now);
     void lightsaber(std::uint32_t actor,bool overrideActive,bool powered=true,bool transition=false);
-    void pose(const Campaign& game,Geometry& area,const std::vector<std::uint32_t>& actors,
+    std::string footstep(int appearance,int surface,unsigned step) const;
+    void pose(Campaign& game,Geometry& area,const std::vector<std::uint32_t>& actors,
               const std::vector<ModelSpec>& specs);
 private:
     struct BladeOverride {

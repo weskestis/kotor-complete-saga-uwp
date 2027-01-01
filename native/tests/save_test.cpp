@@ -117,7 +117,12 @@ void test_save_pc(const fs::path& root) {
     // again. This exercises ownership transfer across module boundaries.
     if(!fs::exists(root/"modules"/"end_m01ab.rim"))return;
     auto next=load_module(root,"end_m01ab",db.get());
+    g.get(Campaign::area)->flags[97]=1;
+    g.get(Campaign::module_id)->numbers[73]=27;
     g.enter_module(std::move(next),"end_m01ab","");
+    require(!g.get(Campaign::area)->flags.count(97) && !g.get(Campaign::module_id)->numbers.count(73),
+            "Previous area or module local variables leaked across a transition");
+    g.get(Campaign::module_id)->numbers[73]=45;
     for(int i=0;i<600&&!g.can_save();++i){
         g.movies.clear();
         g.tick(.1f);
@@ -186,6 +191,7 @@ void test_save_pc(const fs::path& root) {
     g.save(slot);
     restored=Campaign::restore(db,slot);
     require(restored->code=="end_m01ab","Wrong restored area");
+    require(restored->get(Campaign::module_id)->numbers.at(73)==45,"Active module locals changed");
     require(restored->leader==jolee && restored->story.party==g.story.party &&
             restored->story.available==g.story.available && restored->story.selectable==g.story.selectable &&
             restored->story.flags==g.story.flags && restored->story.numbers==g.story.numbers &&
@@ -211,6 +217,9 @@ void test_save_pc(const fs::path& root) {
     require(!restored->magic.stats(jolee).temporary_hp && !restored->magic.stats(jolee).abilities[Wis],
             "Temporary effect did not expire");
     restored->enter_module(load_module(root,"end_m01aa",db.get()),"end_m01aa","");
+    require(restored->get(Campaign::area)->flags.at(97)==1 &&
+            restored->get(Campaign::module_id)->numbers.at(73)==27,
+            "Cached area or module locals lost across save and re-entry");
     require(restored->get(t3)->active && restored->get(t3)->staged_area.empty() &&
             restored->find(restored->get(t3)->tag)==t3,"Stored scene actor did not return");
     require(restored->get(locker) && restored->get(locker)->open &&

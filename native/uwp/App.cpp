@@ -481,6 +481,7 @@ struct Lab {
     void configure(const Buttons& p){
         if(p.menu||p.b){
             save_preferences();
+            if(play)state->game->difficulty=profile.value(k1::Profile::Challenge);
             page=play?Page::Game:Page::Title;
             row=3;return;
         }
@@ -539,6 +540,7 @@ struct Lab {
         play=std::make_unique<k1::Control>(*state);
         page=Page::Game;row=0;notice=0;deferred_save=false;
         auto& game=*state->game;
+        game.difficulty=profile.value(k1::Profile::Challenge);
         game.interface_command=[this](const k1::ncs::Call& c){
             if(c.name=="DoSinglePlayerAutoSave"){deferred_save=true;return true;}
             if(play->handle(c)||playback.command(c))return true;
@@ -786,15 +788,19 @@ struct Lab {
     }
     void settings_menu(Screen& g){
         g.d2->Clear(D2D1::ColorF(bg));
-        heading(g,"OPTIONS","Sound and controller","Left / Right    Adjust          Y    Restore defaults          B    Save and return");
+        heading(g,"OPTIONS","Gameplay, sound and controller","Left / Right    Adjust          Y    Restore defaults          B    Save and return");
         const char* labels[]={"Music","Dialogue","Sound effects","Movie sound","Horizontal sensitivity",
-                              "Vertical sensitivity","Invert vertical look","Controller vibration"};
+                              "Vertical sensitivity","Invert vertical look","Controller vibration","Combat difficulty"};
         for(int i=0;i<k1::Profile::Count;++i){
             auto opt=static_cast<k1::Profile::Option>(i);
-            float y=274+75.f*i;
+            float y=264+70.f*i;
             int value=profile.value(opt);
             bool toggle=i>=k1::Profile::Invert;
             g.choice(152,y,710,labels[i],row==std::size_t(i));
+            if(i==k1::Profile::Challenge){
+                const char* difficulty[]={"Easy","Normal","Difficult"};
+                g.label(1410,y+4,30,paper,difficulty[value]);continue;
+            }
             if(!toggle)g.meter(915,y+19,542,value,i<k1::Profile::Turn?10:20,mint);
             g.label(1516,y+4,30,paper,toggle?string(value?"On":"Off"):to_string(value*10)+"%");
         }
@@ -1046,8 +1052,9 @@ struct Lab {
             heading(g,party?"TEAM":loot?"CONTENTS":"EQUIPMENT",store?string(play->buying?"Buy":"Sell")+"     /     "+to_string(game.get(game.player)->credits)+" credits":
                  roster?"Choose companions":party?"Party":loot?(play->depositing?"Give items":"Take items"):pc->name,
                  store?"A    Trade          LB / RB    Buy or sell          B    Close":
-                 roster?"A    Add or remove          Menu    Confirm party":
-                 party?"A    Switch leader          X    Level up          B    Return":
+                 roster?(play->editing_party?"A    Add or remove          Menu    Confirm party          B    Cancel":
+                          "A    Add or remove          Menu    Confirm party"):
+                 party?"A    Switch leader          X    Level up          Y    Change party          B    Return":
                  loot?(play->depositing?"A    Place one          LB / RB    Take items          B    Close":
                  "A    Take          Y    Take all          LB / RB    Give items          B    Close"):"A    Equip / remove          RB    Alternate slot          X    Use          B    Return");
             auto& list=play->list;

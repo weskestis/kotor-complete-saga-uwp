@@ -131,6 +131,10 @@ int wmain(int argc, wchar_t** argv) try {
     need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
+    mesh.instances.front().field={"lm",{0,1,0},1,.2f};
+    const auto shield=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
+    need((shield[80*240+180]&0x00ff00u)>0 && shield[80*240+60]==redPixel,"Shield layer");
+    mesh.instances.front().field={};
     k1::RoomCamera preview;
     preview.offsetX=-.5f;
     const auto recentered=frame(preview);
@@ -249,7 +253,7 @@ int wmain(int argc, wchar_t** argv) try {
     need(effect[80*240+60]==redPixel,"Invisible transition surface");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, animations, shadows, self-illumination, fog, monitor, actor updates, particles and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, shield, transform, visibility, skinning, animations, shadows, self-illumination, fog, monitor, actor updates, particles and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

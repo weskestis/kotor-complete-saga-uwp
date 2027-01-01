@@ -327,7 +327,12 @@ struct CampaignArchive {
         auto verify=[&](const std::map<Id,Entity>& entities) {
             std::set<Id> held;
             for(const auto& [id,e]:entities) {
-                check(id && e.id==id && id<g.next_id && ids.insert(id).second,"Duplicate saved object");
+                // Each cached module has its own local variables. Area and
+                // module are the only handles reused across module tables.
+                const bool local=id==Campaign::area || id==Campaign::module_id;
+                check(id && e.id==id && id<g.next_id && (local||ids.insert(id).second),"Duplicate saved object");
+                if(local)check(static_cast<int>(e.kind)==16 && !e.removed && !e.owner &&
+                               e.inventory.empty(),"Invalid saved area or module");
                 if(e.removed)continue;
                 check(e.kind!=ObjectKind::Item || e.inventory.empty(),"Invalid nested inventory");
                 for(auto item:e.inventory) {

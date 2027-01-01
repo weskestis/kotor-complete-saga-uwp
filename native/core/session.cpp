@@ -120,7 +120,9 @@ void Session::refresh(bool change_area) {
                 motion=geometry.rigs.at(static_cast<std::size_t>(it-actors.begin())).motion.get();
             return script_duration(motion,animation,rate,requested);
         };
-        game->magic.visual=[this](Id id,int effect,float duration){combat.visual(id,effect,duration,game->now);};
+        game->magic.visual=[this](Id id,int effect,float duration,Id source){
+            if(duration==0)combat.visual(id,effect,duration,game->now,source);
+        };
         game->magic.visual_at=[this](const Pose& p,int effect,float duration){combat.visual_at({p.x,p.y,p.z},effect,duration,game->now);};
         game->attack_event=[this](Id a,Id b,int result,bool ranged,bool offhand){
             combat.strike(a,b,result,ranged,offhand,game->now);

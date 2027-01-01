@@ -6,8 +6,11 @@
 #include <xaudio2.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <deque>
+#include <list>
+#include <map>
 #include <memory>
 #include <stdexcept>
 
@@ -15,9 +18,46 @@ namespace k1 {
 namespace {
 void check(HRESULT h){if(FAILED(h))throw std::runtime_error("Xbox audio device unavailable");}
 using media::Sound;
+using Clip=std::shared_ptr<const Sound>;
+
+// Each queued source buffer owns its samples until XAudio2 consumes it.
+// An eviction can therefore never free a cue the mixer is still reading.
+class CueCache {
+    struct Entry {std::string key;Clip pcm;};
+    std::list<Entry> recent;
+    std::map<std::string,std::list<Entry>::iterator> byName;
+    std::weak_ptr<const Resources> source;
+    std::size_t bytes=0;
+    static constexpr std::size_t limit=12*1024*1024;
+    static std::size_t size(const Clip& pcm){return pcm->samples.capacity()*sizeof(std::int16_t);}
+public:
+    void clear(){
+        byName.clear();recent.clear();source.reset();bytes=0;
+    }
+    Clip get(Session& session,const std::string& ref){
+        if(source.lock()!=session.database){clear();source=session.database;}
+        if(auto i=byName.find(ref);i!=byName.end()){
+            recent.splice(recent.begin(),recent,i->second);
+            return i->second->pcm;
+        }
+        auto raw=session.media->sound(*session.database,ref);
+        if(raw.empty())return {};
+        auto pcm=std::make_shared<const Sound>(media::decode_sound(std::move(raw)));
+        const auto weight=size(pcm);
+        if(weight>limit/4)return pcm;
+        while(!recent.empty()&&(bytes+weight>limit||recent.size()>=256)){
+            const auto& oldest=recent.back();
+            byName.erase(oldest.key);bytes-=size(oldest.pcm);recent.pop_back();
+        }
+        recent.push_front({ref,pcm});bytes+=weight;
+        byName.emplace(ref,recent.begin());
+        return pcm;
+    }
+};
+
 class Track {
     IXAudio2SourceVoice* voice=nullptr;
-    std::deque<Sound> buffers;
+    std::deque<Clip> buffers;
     unsigned hz=0,nch=0;
 public:
     Track()=default;
@@ -40,14 +80,23 @@ public:
         voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
         return state.BuffersQueued>0;
     }
+    double position() const {
+        if(!voice||!hz)return -1;
+        XAUDIO2_VOICE_STATE state{};
+        voice->GetState(&state,0);
+        return double(state.SamplesPlayed)/hz;
+    }
     void pitch(float factor){if(voice)voice->SetFrequencyRatio(std::clamp(factor,.05f,4.f));}
     void volume(float gain){if(voice)voice->SetVolume(gain);}
     void submit(IXAudio2* engine,Sound pcm,float gain,bool loop=false) {
-        if(!engine||!pcm.channels||pcm.samples.empty())return;
+        submit(engine,std::make_shared<const Sound>(std::move(pcm)),gain,loop);
+    }
+    void submit(IXAudio2* engine,Clip pcm,float gain,bool loop=false) {
+        if(!engine||!pcm||!pcm->channels||pcm->samples.empty())return;
         collect();
-        if(voice&&(hz!=pcm.rate||nch!=pcm.channels))clear();
+        if(voice&&(hz!=pcm->rate||nch!=pcm->channels))clear();
         if(!voice){
-            hz=pcm.rate;nch=pcm.channels;
+            hz=pcm->rate;nch=pcm->channels;
             WAVEFORMATEX f{};
             f.wFormatTag=WAVE_FORMAT_PCM;f.nChannels=static_cast<WORD>(nch);
             f.nSamplesPerSec=hz;f.wBitsPerSample=16;
@@ -57,7 +106,7 @@ public:
         }
         if(buffers.size()>=XAUDIO2_MAX_QUEUED_BUFFERS)throw std::runtime_error("Audio queue full");
         buffers.push_back(std::move(pcm));
-        const auto& sample=buffers.back().samples;
+        const auto& sample=buffers.back()->samples;
         XAUDIO2_BUFFER b{};
         b.AudioBytes=static_cast<UINT32>(sample.size()*sizeof(std::int16_t));
         b.pAudioData=reinterpret_cast<const BYTE*>(sample.data());
@@ -71,6 +120,7 @@ struct Playback::Impl {
     IXAudio2MasteringVoice* master=nullptr;
     Track track,ambient,voice,movie_audio;
     std::array<Track,10> fx;
+    CueCache cues;
     std::size_t next_fx=0;
     std::map<Id,std::unique_ptr<Track>> loops;
     bool battle_override=false,background=true,environment=true;
@@ -80,6 +130,8 @@ struct Playback::Impl {
     std::unique_ptr<media::Movie> film;
     media::Picture image;
     std::deque<media::Picture> waiting;
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point last{};
     double time=0, speech=0;
     bool eof=false,paused=false;
     std::uint64_t line=0;
@@ -99,6 +151,7 @@ struct Playback::Impl {
     }
     void stop() {
         end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
+        cues.clear();
         playing.clear();area.clear();line=0;speech=0;
         loops.clear();battle_override=false;background=environment=true;volume=1;
     }
@@ -107,16 +160,35 @@ struct Playback::Impl {
             loops.clear();
             film=std::make_unique<media::Movie>(name);voice.clear();track.volume(0);ambient.volume(0);
             for(auto& f:fx)f.clear();
-        }else time+=dt;
+        }else{
+            // The game loop caps dt for simulation stability. The mixer
+            // continues to consume PCM at the device rate during long frames.
+            const auto played=movie_audio.position();
+            const auto elapsed=std::chrono::duration<double>(Clock::now()-last).count();
+            if(played>=0 && (!eof||movie_audio.active()))time=std::max(time,played);
+            else time=std::max(played,time+std::min(1.,std::max(double(dt),elapsed)));
+        }
+        last=Clock::now();
         movie_audio.collect();
-        while(!eof&&(waiting.empty()||waiting.back().at<time+.12)&&waiting.size()<12) {
+        auto present=[&](){
+            while(!waiting.empty()&&waiting.front().at<=time){
+                image=std::move(waiting.front());waiting.pop_front();
+            }
+        };
+        // Bink pictures depend on earlier frames. Decode all of them but
+        // retain only the most recent elapsed picture and a short lookahead.
+        present();
+        unsigned decoded=0;
+        while(!eof&&(waiting.empty()||waiting.back().at<time+.15)&&waiting.size()<12&&decoded++<60) {
             media::Picture frame;
             eof=!film->next(frame,[&](Sound chunk){movie_audio.submit(engine.Get(),std::move(chunk),.9f*video_gain);});
-            if(!eof)waiting.push_back(std::move(frame));
+            if(!eof){
+                if(frame.at<=time)image=std::move(frame);
+                else waiting.push_back(std::move(frame));
+            }
         }
-        while(!waiting.empty()&&waiting.front().at<=time){
-            image=std::move(waiting.front());waiting.pop_front();
-        }
+        time=std::max(time,movie_audio.position());
+        present();
         return eof&&waiting.empty()&&time>=film->duration()&&!movie_audio.active();
     }
     void music(Session& session) {
@@ -154,8 +226,7 @@ struct Playback::Impl {
             if(!e.active||e.removed||gain<=.005f){loops.erase(id);continue;}
             if(!loops.count(id)&&loops.size()<24){
                 auto sound=std::make_unique<Track>();
-                auto raw=session.media->sound(*session.database,e.sounds.front());
-                if(!raw.empty())sound->submit(engine.Get(),media::decode_sound(std::move(raw)),gain,true);
+                sound->submit(engine.Get(),cues.get(session,e.sounds.front()),gain,true);
                 loops.emplace(id,std::move(sound));
             }
             if(auto it=loops.find(id);it!=loops.end()){
@@ -226,6 +297,7 @@ bool Playback::replay(Session& s,const std::string& ref,float dt,bool skip){
 void Playback::pause(bool pause){
     if(p->paused==pause)return;
     p->paused=pause;
+    p->last=Impl::Clock::now();
     if(p->engine){if(pause)p->engine->StopEngine();else p->engine->StartEngine();}
 }
 bool Playback::speaking()const{return p->voice.active();}
@@ -235,10 +307,12 @@ const std::string& Playback::warning()const{return p->warning;}
 void Playback::cue(Session& s,const std::string& ref){
     if(!s.media||!p->engine||ref.empty())return;
     try {
-        auto raw=s.media->sound(*s.database,ref);
-        if(raw.empty())return;
+        auto clip=p->cues.get(s,ref);
+        if(!clip)return;
         auto& sound=p->fx[p->next_fx++%p->fx.size()];
-        sound.clear();sound.submit(p->engine.Get(),media::decode_sound(std::move(raw)),.72f*p->effects_gain);
+        if(sound.active())sound.clear();
+        sound.submit(p->engine.Get(),std::move(clip),.72f*p->effects_gain);
+        sound.volume(.72f*p->effects_gain);
     }catch(const std::exception& e){p->warning=e.what();}
 }
 void Playback::tick(Session& s,float dt,bool skip){
@@ -254,6 +328,7 @@ void Playback::tick(Session& s,float dt,bool skip){
     try{p->say(s);}catch(const std::exception& e){p->warning=e.what();}
     try{p->environmental(s);}catch(const std::exception& e){p->warning=e.what();}
     p->track.volume(p->music_gain*p->volume*(p->voice.active()?.19f:.35f));
+    for(auto& sound:p->fx)sound.collect();
     while(!s.game->sound_queue.empty()){
         cue(s,s.game->sound_queue.front());s.game->sound_queue.pop_front();
     }

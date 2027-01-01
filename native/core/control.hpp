@@ -57,6 +57,7 @@ public:
     int markup=0,markdown=0;
     int quote(Id id) const;
     std::vector<Id> chosen,forced;
+    bool editing_party=false;
     std::string leave_script;
     bool handle(const ncs::Call& c);
     void finish_party();

@@ -20,6 +20,12 @@ void test_campaign_pc(const std::filesystem::path& root) {
         g.begin();
         ObjectSpawn actor;actor.kind=ObjectKind::Creature;actor.hp=actor.max_hp=20;
         auto id=g.add(actor);g.story.party.push_back(id);
+        require(g.adjusted_damage(g.player,11)==11,"Normal damage");
+        g.difficulty=0;
+        require(g.adjusted_damage(id,11)==5&&g.adjusted_damage(g.player,1)==0,"Easy damage");
+        g.difficulty=2;
+        require(g.adjusted_damage(g.player,11)==16&&g.adjusted_damage(g.area,11)==11,"Difficult damage");
+        g.difficulty=1;
         auto& pc=g.entities.at(g.player);
         auto& ally=g.entities.at(id);ally.pose.x=32;ally.max_force=20;ally.force=0;
         g.damage(g.player,1000,0);

@@ -3,6 +3,7 @@
 #include "campaign.hpp"
 #include "combat_view.hpp"
 #include "materials.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -28,6 +29,12 @@ void test_combat_view_pc(const std::filesystem::path& root) {
                               {specs[2],{{0,-5,0}}}});
     CombatView combat;
     combat.prepare(*db,scene,specs,actors);
+    require(combat.footstep(4,10,0)=="fs_metal_soft1" && combat.footstep(3,10,0)=="fs_metal_droid1" &&
+            combat.footstep(4,3,4)=="fs_grass2" && combat.footstep(4,13,2)=="fs_puddle3" &&
+            combat.footstep(4,-1,0).empty(),"Floor material and appearance select the footstep");
+    auto heard=[&](const char* ref) {
+        return std::count(game.sound_queue.begin(),game.sound_queue.end(),ref);
+    };
     require(scene.textures.count("w_lsabreblue01") && scene.textures.count("w_lsabrered01") &&
             scene.textures.count("fx_laser_01"),"Weapon and projectile textures");
     const auto reset=scene.instances;
@@ -68,6 +75,8 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     require(p.weaponClip=="powerup" && p.clip=="c2a1" && !p.loop && bladeLength()<.3f,"Melee attack and activation");
     combat.prepare(*db,scene,specs,actors);
     frame(2.28);
+    require(heard("cb_ls_powerup")==1 && heard("cb_ls_swingshrt1")==1 && heard("cb_ls_hitsoft1")==1,
+            "Saber cues survive equipment refresh");
     require(p.weaponClip=="powered" && p.bursts.size()>=2 && victim.clip=="c2d1" &&
             bladeLength()>.95f,"Timed melee hit");
     combat.strike(actors[0],actors[1],4,false,false,4);
@@ -87,11 +96,42 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     require(particles.vertices.size()>=12 && particles.draws.size()>=2,"Ranged sprite geometry");
     for(auto& v:particles.vertices)
         require(std::isfinite(v.position.x+v.position.y+v.position.z),"Invalid projectile vertex");
-    combat.visual(actors[1],16,0,8);
+    combat.visual(actors[1],1019,0,8);
     frame(8.14);
+    require(heard("cb_ls_powerdown")==1 && heard("cb_sh_blast1")==1 && heard("cb_ht_blastleth1")==1 &&
+            heard("v_imp_heal")==1,"Ranged and spell sounds trigger once");
     require(!victim.bursts.empty() && victim.bursts.front().texture=="fx_white","Healing effect");
     frame(12);
     require(victim.bursts.empty() && gun.bursts.empty() && p.bursts.empty(),"Expired effects");
+    combat.visual(actors[1],1021,0,12,actors[0]);
+    frame(12.17);
+    require(victim.bursts.size()>=10 && victim.bursts.front().texture=="fx_lightning" &&
+            victim.field.texture=="fx_tex_07" && scene.textures.count("fx_lightning"),
+            "Force lightning visual using the script constant");
+    using V=ncs::Value;
+    const auto call=[&](std::string_view name,std::vector<V> args) {
+        const auto id=game.actions.find(name);
+        require(id>=0,"Missing scripted visual test command");
+        const auto& meta=game.actions.at(static_cast<std::size_t>(id));
+        ncs::Call c;
+        c.id=static_cast<std::uint16_t>(id);c.name=meta.name;c.result=meta.result;
+        c.self=actors[0];c.args=std::move(args);c.supplied=c.args.size();
+        return game.dispatch(c);
+    };
+    const auto beam=call("EffectBeam",{V::integer(2038),V::obj(actors[2]),V::integer(0),V::integer(0)});
+    call("ApplyEffectToObject",{V::integer(1),beam,V::obj(actors[0]),V::real(.5f)});
+    frame(12.26);
+    require(!p.bursts.empty() && p.bursts.front().texture=="fx_lightning" &&
+            p.bursts.front().start.y<-3,"Beam starts at its scripted effector");
+    game.magic.tick(game,.6f);
+    const auto shield=call("EffectForceShield",{V::integer(6)});
+    call("ApplyEffectToObject",{V::integer(1),shield,V::obj(actors[0]),V::real(4.f)});
+    frame(12.9);
+    require(p.bursts.empty() && p.field.texture=="fx_tex_13" && p.field.color.z>p.field.color.x &&
+            scene.textures.count(p.field.texture),"Shield remains after beam expiration");
+    game.magic.clear(actors[0]);
+    frame(12.95);
+    require(p.field.texture.empty(),"Dispel removed the active field");
     combat.lightsaber(actors[0],true);
     frame(13);
     require(p.weaponClip=="powered" && bladeLength()>.95f,"Scripted activation without transition");
@@ -117,6 +157,15 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     p.clip="run";
     combat.pose(game,scene,actors,specs);
     require(p.clipTime==phase,"No locomotion advance while stopped");
+    combat.strike(actors[2],actors[1],9,true,false,17);
+    combat.strike(actors[1],actors[2],1,true,false,17);
+    frame(17.52);
+    require(!gun.bursts.empty() && gun.bursts.front().texture=="fx_laser_01" &&
+            gun.bursts.front().end.y<gun.bursts.front().start.y && victim.bursts.empty(),
+            "A reflected shot travels back along the original line of fire");
+    frame(17.71);
+    require(heard("cb_sh_blast1")==2 && heard("cb_ht_blastleth1")==2 &&
+            heard("cb_pa_saber1")==1,"Reflection reuses the projectile and does not fire again");
     // The long turquoise blade uses only the specialized blade node type.
     Geometry blades;
     append_model(blades,*db,{"pmbam","","pmhc01","","w_lghtsbr_008"},{});

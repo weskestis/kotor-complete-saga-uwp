@@ -13,13 +13,13 @@ std::string canonical(std::string ref){
     if(ref=="5_9")return "05_9";
     return ref;
 }
-int maximum(int n){return n<Profile::Turn?10:n<Profile::Invert?20:1;}
+int maximum(int n){return n<Profile::Turn?10:n<Profile::Invert?20:n==Profile::Challenge?2:1;}
 int minimum(int n){return n==Profile::Turn||n==Profile::Tilt?2:0;}
 }
 void Profile::adjust(Option n,int direction){
     if(!direction)return;
     auto& v=levels.at(n);
-    v=n>=Invert?!v:std::clamp(v+(direction>0?1:-1),minimum(n),maximum(n));
+    v=(n==Invert||n==Rumble)?!v:std::clamp(v+(direction>0?1:-1),minimum(n),maximum(n));
 }
 void Profile::defaults(){levels=Profile{}.levels;}
 void Profile::load(const fs::path& path){
@@ -27,9 +27,9 @@ void Profile::load(const fs::path& path){
     if(!fs::is_regular_file(fs::symlink_status(path,ec))||ec||fs::file_size(path,ec)>16384||ec)return;
     std::ifstream f(path);
     std::string tag;
-    if(!(f>>tag)||tag!="K1PROFILE1")return;
+    if(!(f>>tag)||(tag!="K1PROFILE1"&&tag!="K1PROFILE2"))return;
     auto settings=levels;
-    for(int i=0;i<Count;++i)
+    for(int i=0;i<(tag=="K1PROFILE1"?Challenge:Count);++i)
         if(!(f>>settings[i])||settings[i]<minimum(i)||settings[i]>maximum(i))return;
     std::set<std::string> unlocked;
     while(f>>tag){
@@ -49,7 +49,7 @@ bool Profile::save(const fs::path& path) const {
     }
     if(ec||fs::is_symlink(fs::symlink_status(tmp,ec)))return false;
     std::ofstream f(tmp,std::ios::trunc);
-    f<<"K1PROFILE1\n";
+    f<<"K1PROFILE2\n";
     for(auto x:levels)f<<x<<" ";
     f<<"\n";
     for(auto& ref:seen)f<<ref<<"\n";

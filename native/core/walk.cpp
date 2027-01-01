@@ -15,7 +15,7 @@
 namespace k1 {
 namespace {
 using Vec3 = Position;
-struct WalkTriangle { Vec3 a,b,c; };
+struct WalkTriangle { Vec3 a,b,c; int material; };
 constexpr float radius=0.23f, stepHeight=0.32f;
 constexpr std::size_t maxFaces=131072;
 constexpr double seam=0.0005; // half a millimetre, well below the collision radius
@@ -94,8 +94,10 @@ std::vector<WalkTriangle> decodeWalkmesh(const std::vector<std::uint8_t>& wok) {
         const auto off=faces+12*i;
         const auto a=word(off),b=word(off+4),c=word(off+8);
         if(a>=nv || b>=nv || c>=nv)throw std::runtime_error("Invalid WOK face index");
-        const WalkTriangle face{points[a],points[b],points[c]};
-        if(walkable(word(materials+4*i)) && floorSlope(face))result.push_back(face);
+        const auto material=word(materials+4*i);
+        if(!walkable(material))continue;
+        const WalkTriangle face{points[a],points[b],points[c],static_cast<int>(material)};
+        if(floorSlope(face))result.push_back(face);
     }
     return result;
 }
@@ -199,7 +201,7 @@ struct WalkMesh::Mesh {
         emit(1);
     }
 
-    bool ground(Vec3& p,float best=stepHeight+0.001f) const {
+    bool ground(Vec3& p,float best=stepHeight+0.001f,int* material=nullptr) const {
         float height=p.z;
         bool found=false;
         query(around(p,0.0001f),[&](const Face& f) {
@@ -209,7 +211,10 @@ struct WalkMesh::Mesh {
             if(u< -1e-6 || w< -1e-6 || u+w>1.000001)return;
             const float z=float(t.a.z+ab.z*u+ac.z*w);
             const float dz=std::abs(z-p.z);
-            if(dz<=best){best=dz;height=z;found=true;}
+            if(dz<=best){
+                best=dz;height=z;found=true;
+                if(material)*material=t.material;
+            }
         });
         p.z=height;
         return found;
@@ -292,6 +297,12 @@ bool WalkMesh::snap(Position& feet) const {
         if(!mesh_->ground(p))return false;
     }
     return false;
+}
+
+int WalkMesh::surface(Position feet) const {
+    int result=-1;
+    if(mesh_ && valid(feet))mesh_->ground(feet,stepHeight+0.001f,&result);
+    return result;
 }
 
 bool WalkMesh::move(Position& feet,float dx,float dy) const {

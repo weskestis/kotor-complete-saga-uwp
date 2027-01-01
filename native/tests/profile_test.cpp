@@ -11,6 +11,7 @@ void test_profile(const std::filesystem::path& scratch){
     for(int i=0;i<30;++i){a.adjust(Profile::Speech,-1);a.adjust(Profile::Tilt,1);}
     check(!a.value(Profile::Speech)&&a.value(Profile::Tilt)==20);
     a.adjust(Profile::Invert,1);
+    a.adjust(Profile::Challenge,1);
     a.movies.push_back({"01a","Title","",1,false});
     check(a.unlock("01A")&&!a.unlock("01a")&&!a.unlock("../01a"));
     auto path=scratch/"profile-test.txt";
@@ -19,7 +20,9 @@ void test_profile(const std::filesystem::path& scratch){
     b.movies.push_back({"01a","Title","",1,false});
     b.load(path);
     check(b.movies.front().available&&b.value(Profile::Invert)&&!b.value(Profile::Speech));
+    check(b.value(Profile::Challenge)==2);
     b.defaults();
+    check(b.value(Profile::Challenge)==1);
     check(!b.value(Profile::Invert)&&b.movies.front().available&&b.value(Profile::Speech)==10);
     std::ofstream(path)<<"K1PROFILE1 3 5 7 4 0 -1 2";
     b.load(path);check(b.value(Profile::Music)==10&&b.movies.front().available);

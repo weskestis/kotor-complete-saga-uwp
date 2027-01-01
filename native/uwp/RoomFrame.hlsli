@@ -25,6 +25,8 @@ cbuffer Material : register(b1)
     float4 bump;        // Water opacity, normal slice, normal scale, normal texture present
     float4 offsetUV;
     float4 emission;  // MDL self-illumination, cockpit flag
+    float4 field;     // Skin effect color and texture frame, negative if absent
+    float4 fieldUV;   // Scale and animated offsets
 };
 
 float3 shadowClip(float3 world)

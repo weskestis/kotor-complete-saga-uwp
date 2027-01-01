@@ -20,6 +20,10 @@ void change_open_state(Campaign& game,Entity& e,bool open){
 }
 bool overlaps(const ObjectSpawn& area,const Pose& p){
     if(!area.contains(p.x,p.y))return false;
+    // GIT trigger polygons describe a footprint. Their edit-plane height
+    // can be well above the walkmesh (7.5 m in the Dantooine ruins).
+    // Keep a floor check for mines, including those placed by the party.
+    if(!area.trap)return true;
     auto lower=area.pose.z,upper=lower;
     for(const auto& v:area.polygon){lower=std::min(lower,v.z);upper=std::max(upper,v.z);}
     return p.z>=lower-3&&p.z<=upper+3;
@@ -27,7 +31,7 @@ bool overlaps(const ObjectSpawn& area,const Pose& p){
 bool crossed(const ObjectSpawn& area,const Pose& a,const Pose& b){
     // A single frame of movement can span an entire narrow trigger.
     // Locate the first two distinct boundary intersections and check
-    // their midpoint to reject tangencies and crossings on another floor.
+    // their midpoint to reject tangencies.
     if(area.polygon.size()<3)return false;
     const float dx=b.x-a.x,dy=b.y-a.y;
     float first=2,second=2;

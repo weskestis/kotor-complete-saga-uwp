@@ -484,6 +484,17 @@ void test_geometry_pc(const std::filesystem::path& root) {
             check(scene.visibility->actor(seen,{17,20,-1.3f}) &&
                   scene.visibility->camera({-10000,0,0},{}).all());
         }
+        if(db.has("cgbody_light",2002) && db.has("appearance",2017)) {
+            for(const auto appearance:{91,92,93,136,137,138}) {
+                const auto preview=k1::load_chargen_scene(db,appearance);
+                const auto view=k1::chargen_camera(preview,16.f/9.f);
+                check(preview.rigs.size()==1 && preview.lights.size()==3 && preview.emitters.size()==2);
+                check(std::abs(view.offsetX-.66f)<.001f && view.fov>=20 && view.fov<=30);
+                check(preview.rigs.front().motion && preview.rigs.front().motion->duration("pause1")>0);
+                for(const auto& section:preview.sections)
+                    check(section.base.empty() || preview.textures.count(section.base));
+            }
+        }
         std::size_t lit=0,casters=0;
         for(const auto& section:scene.sections) if(section.emission.x>.1f) ++lit;
         for(const auto& lamp:scene.lights) if(lamp.shadow) ++casters;
@@ -550,6 +561,25 @@ void test_geometry_pc(const std::filesystem::path& root) {
         k1::Geometry actor;
         k1::append_model(actor,db,{"pmbam","","pmhc01",""},{});
         check(actor.rigs.front().castsShadow);
+        if(db.has("i_mask_012",2002)) {
+            k1::Geometry wearing;
+            const k1::ModelSpec mask{"pmbam","","pmhc01","","","","i_mask_012"};
+            k1::append_model(wearing,db,mask,{});
+            const auto& motion=*wearing.rigs.front().motion;
+            check(wearing.vertices.size()>actor.vertices.size() && motion.influences().size()==wearing.vertices.size());
+            std::vector<k1::Bone> skin(motion.count());
+            k1::MotionState state;
+            k1::Instance instance;
+            instance.clip="pause1";
+            motion.sample(instance,0,state,skin.data());
+            const auto vertex=actor.vertices.size();
+            const auto joint=motion.influences().at(vertex).nodes[0];
+            const auto before=skin[joint].point(wearing.vertices.at(vertex));
+            instance.headYaw=.4f;
+            motion.sample(instance,0,state,skin.data());
+            const auto after=skin[joint].point(wearing.vertices.at(vertex));
+            check(before.z>1.3f && before.z<2.f && std::hypot(after.x-before.x,after.y-before.y)>.002f);
+        }
         check(actor.vertices.size()==1920 && actor.indices.size()==2703*3 && actor.instances.size()==1);
         float high=0;
         for(auto point:actor.vertices) high=std::max(point.z,high);
@@ -685,6 +715,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
         k1::Movement movement;
         movement.rebuild(props,&db);
         const k1::Position start{15.4248f,20.1215f,-1.275f};
+        check(walk.surface(start)==10 && walk.surface({start.x,start.y,4})==-1);
         for(unsigned i=0;i<3;++i) {
             auto p=start;
             auto block=movement.obstacle(props,i);

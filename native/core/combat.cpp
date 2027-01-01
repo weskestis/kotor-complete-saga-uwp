@@ -2,13 +2,29 @@
 #include "campaign.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace k1 {
+int Campaign::adjusted_damage(Id victim,int amount) const {
+    if(amount<=0)return 0;
+    if(!party_member(victim))return amount;
+    // difficultyopt.2da uses 0.5, 1.0 and 1.5 after damage mitigation.
+    const auto result=static_cast<long long>(amount)*(std::clamp(difficulty,0,2)+1)/2;
+    return static_cast<int>(std::min<long long>(result,std::numeric_limits<int>::max()));
+}
+int Campaign::base_attack(const Entity& actor) const {
+    int total=0;
+    for(const auto& cls:actor.classes)
+        if(cls.id>=0&&static_cast<std::size_t>(cls.id)<rules.classes.size()&&cls.level>0)
+            total+=rules.classes[cls.id].bonuses(static_cast<unsigned>(cls.level)).attack;
+    return total;
+}
 void Campaign::damage(Id victim,int amount,Id by,int type) {
     auto target=get(victim);
     if(!target||target->dying||amount<=0)return;
     target->last_enemy=by;
-    if(target->plot&&target->kind!=ObjectKind::Creature)return;
+    // Plot actors can enter combat before the scene removes their protection.
+    if(target->plot)return;
     const int before=target->hp;
     const auto floor=target->min_one_hp?1:0;
     target->hp=std::max(floor,target->hp-std::max(0,amount-target->hardness));
@@ -104,7 +120,7 @@ void Campaign::tick_combat(float dt) {
             if(!foe||foe->dying||!foe->active||party_member(foe->id)||
                (foe->target!=id&&foe->last_enemy!=id)||reputation(&e,foe)>10)continue;
             auto& p=entities.at(leader).pose;
-            if(std::hypot(p.x-e.pose.x,p.y-e.pose.y)>24||(!e.target&&
+            if(std::hypot(p.x-e.pose.x,p.y-e.pose.y)>42||(!e.target&&
                std::hypot(foe->pose.x-e.pose.x,foe->pose.y-e.pose.y)>3.f))continue;
             if(!e.target&&e.min_one_hp==foe->min_one_hp)continue;
             e.target=foe->id;
@@ -134,10 +150,9 @@ void Campaign::tick_combat(float dt) {
         if(protection.disabled)dex=std::min(0,dex);
         if(defense.dex_cap>=0)dex=std::min(dex,defense.dex_cap);
         const int ac=10+t->natural_ac+defense.armor+protection.armor+dex;
-        int base=0;
-        for(const auto& cls:e.classes)
-            if(cls.id>=0&&static_cast<std::size_t>(cls.id)<rules.classes.size()&&cls.level>0)
-                base+=rules.classes[cls.id].bonuses(static_cast<unsigned>(cls.level)).attack;
+        const int base=base_attack(e);
+        const int deflect=base_attack(*t)+defense.deflection+protection.deflection;
+        const bool front=dx*t->pose.dir_x+dy*t->pose.dir_y<=0;
         // The attacker's position must be behind the victim, or the victim
         // must be unable to defend. Sneak dice never multiply on critical hits.
         int sneak=0;
@@ -159,8 +174,9 @@ void Campaign::tick_combat(float dt) {
             bool hit=buff.assured_hit||d20==20||(d20>1&&d20+bonus>=ac);
             bool deflected=weapon.ranged&&protection.assured_deflection;
             bool reflected=false;
-            if(hit&&weapon.ranged&&defense.can_deflect&&!protection.disabled&&!buff.assured_hit){
-                int margin=roll(20)+defense.deflection+protection.deflection-(d20+bonus);
+            // An opposed check can return even a shot that would miss AC.
+            if(weapon.ranged&&front&&defense.can_deflect&&!protection.disabled&&!buff.assured_hit){
+                int margin=roll(20)+deflect-(d20+bonus);
                 deflected=deflected||margin>0;
                 reflected=margin>=10;
             }
@@ -176,9 +192,11 @@ void Campaign::tick_combat(float dt) {
                 if(reflected&&!weapon.no_damage){
                     int value=weapon.flat+buff.damage;
                     for(int i=0;i<weapon.dice;++i)value+=roll(weapon.die);
-                    value=w.resist(std::max(1,value),weapon.damage_type);
+                    for(auto [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)value+=roll(sides);
+                    value=defense.resist(std::max(1,value),weapon.damage_type);
+                    value=magic.absorb(t->id,value,weapon.damage_type);
                     if(attack_event)attack_event(t->id,id,1,true,false);
-                    damage(id,magic.absorb(id,value,weapon.damage_type),t->id,weapon.damage_type);
+                    damage(id,adjusted_damage(id,value),t->id,weapon.damage_type);
                 }
                 return;
             }
@@ -195,7 +213,7 @@ void Campaign::tick_combat(float dt) {
             for(auto [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)amount+=roll(sides);
             for(int i=0;i<sneak;++i)amount+=roll(6);
             amount=weapon.no_damage?0:defense.resist(std::max(1,amount),weapon.damage_type);
-            amount=magic.absorb(t->id,amount,weapon.damage_type);
+            amount=adjusted_damage(t->id,magic.absorb(t->id,amount,weapon.damage_type));
             if(party_member(id)||party_member(t->id))
                 notification=e.name+" hit "+t->name+" for "+std::to_string(amount);
             if(attack_event)attack_event(id,t->id,e.last_attack_result,weapon.ranged,offhand);

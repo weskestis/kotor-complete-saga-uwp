@@ -216,6 +216,7 @@ bool Control::handle(const ncs::Call& c){
         open(Panel::Store);return true;
     }
     if(c.name=="ShowPartySelectionGUI"){
+        editing_party=false;
         required_slots.clear();last_roster.clear();chosen.clear();
         leave_script=c.args.at(0).s;
         for(int i=1;i<=2;++i)if(c.args.at(i).i>=0)required_slots.push_back(c.args.at(i).i);
@@ -246,13 +247,16 @@ void Control::finish_party(){
     if(!g.party_member(g.leader))g.leader=g.player;
     ++g.model_revision;
     open(Panel::Play);
+    editing_party=false;
     const auto leave=std::move(leave_script);
+    leave_script.clear();
     g.run(leave,g.module_id,{g.leader});
     s.refresh();reset_view();
 }
 void Control::party(const Buttons& p){
     auto& g=*s.game;
     if(panel==Panel::Roster){
+        if(editing_party&&p.b){editing_party=false;open(Panel::Party);return;}
         if(p.b||p.menu){finish_party();return;}
         refresh_list();
         if(list.empty())return;
@@ -270,6 +274,31 @@ void Control::party(const Buttons& p){
     if(p.b||p.menu){open(Panel::Play);return;}
     if(list.empty())return;
     row=cycle(row,list.size(),int(p.down)-int(p.up));
+    if(p.y){
+        // The same area script that opens the map determines whether the
+        // party has access to its base. Keep mission-locked crew in place.
+        ReturnToBase access;
+        if(!g.can_save()||!access.begin(g)||!g.can_save()){
+            message("Party changes are unavailable here");return;
+        }
+        access.cancel(g);
+        std::erase_if(required_slots,[&](int index){
+            auto it=g.story.available.find(index);
+            return it==g.story.available.end()||!g.party_member(it->second);
+        });
+        bool optional=false;
+        for(auto [slot,id]:g.story.available)if(id!=g.player&&g.get(id)){
+            auto permission=g.story.selectable.find(slot);
+            if(permission==g.story.selectable.end()||permission->second)optional=true;
+            else if(g.party_member(id)&&std::find(required_slots.begin(),required_slots.end(),slot)==required_slots.end())
+                required_slots.push_back(slot);
+        }
+        if(!optional){message("No companions available");return;}
+        chosen.clear();last_roster.clear();leave_script.clear();
+        for(auto id:g.story.party)if(id!=g.player)chosen.push_back(id);
+        editing_party=true;open(Panel::Roster);
+        return;
+    }
     if(p.x)if(auto e=g.get(list[row])){
         if(levels.begin(g,e->id))open(Panel::Training);
         else message("More experience needed");
@@ -367,7 +396,11 @@ void Control::move(const Buttons& input,float dt){
     if(s.movement.move(s.walk,foot,x,y)){
         g.move_to(foot.x,foot.y,foot.z,std::atan2(x,y));
         step_time-=dt*std::min(1.f,length);
-        if(step_time<=0){step_time=.33f;g.sound_queue.push_back((footstep++%2)?"fs_metal1":"fs_metal2");}
+        if(step_time<=0){
+            step_time=leader.stealth?.47f:.33f;
+            auto ref=s.combat.footstep(leader.appearance,s.walk.surface(foot),footstep++);
+            if(!ref.empty() && g.sound_queue.size()<32)g.sound_queue.push_back(std::move(ref));
+        }
     }
 }
 void Control::world(const Buttons& p,float dt) {

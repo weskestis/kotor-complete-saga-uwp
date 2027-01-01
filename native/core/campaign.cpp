@@ -45,18 +45,21 @@ Campaign::Campaign(std::shared_ptr<const Resources> source, Module first,const C
     populate();
 }
 void Campaign::populate() {
+    // AREA and MODULE use the same two handles in every scene. Restore
+    // their scene-local flags before any arrival or heartbeat scripts run.
+    auto saved=persistent.find(code);
+    const bool first=saved==persistent.end();
+    if(!first){
+        entities.merge(saved->second);
+        persistent.erase(saved);
+    }
     auto& mod=entities[module_id];
     mod.id=module_id;mod.tag=code;mod.kind=static_cast<ObjectKind>(16);
     auto& a=entities[area];
     a.id=area;a.kind=static_cast<ObjectKind>(16);a.tag=module.tag;
     a.on_enter=module.on_enter;a.on_exit=module.on_exit;a.on_heartbeat=module.on_heartbeat;
     a.on_user=module.on_user;
-    if(auto it=persistent.find(code);it!=persistent.end()) {
-        entities.merge(it->second);
-        persistent.erase(it);
-    } else {
-        for(auto& def:module.objects)add(def);
-    }
+    if(first)for(auto& def:module.objects)add(def);
     ++model_revision;
 }
 Entity* Campaign::get(Id id) {
@@ -186,7 +189,8 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     auto& cache=persistent[code];
     for(auto it=entities.begin();it!=entities.end();) {
         if(keep.count(it->first)){++it;continue;}
-        if(it->first!=module_id && it->first!=area&&it->second.owner!=area)cache.emplace(it->first,std::move(it->second));
+        if(it->first==module_id||it->first==area||it->second.owner!=area)
+            cache.emplace(it->first,std::move(it->second));
         it=entities.erase(it);
     }
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();

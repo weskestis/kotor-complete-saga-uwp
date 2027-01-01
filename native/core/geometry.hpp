@@ -54,6 +54,12 @@ struct Instance {
         bool loop=false;
     };
     std::vector<Layer> layers{}; // Concurrent minigame tracks, oldest first.
+    struct Field {
+        std::string texture{};
+        Position color{};
+        float opacity=1,time=0;
+    };
+    Field field{}; // Shield, cloaking or Force effect on the animated skin.
 };
 struct ModelSpec {
     std::string body, skin, head, face;

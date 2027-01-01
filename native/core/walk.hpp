@@ -11,6 +11,8 @@ public:
     // consume only part of a move. False leaves the input exactly unchanged.
     bool snap(Position& feet) const;
     bool move(Position& feet, float dx, float dy) const;
+    // WOK surfacemat row under these feet, or -1 outside the walkable area.
+    int surface(Position feet) const;
     std::size_t count() const noexcept;
 
 private:

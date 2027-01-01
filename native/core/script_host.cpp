@@ -374,7 +374,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         for(auto it=entities.upper_bound(cursor);it!=entities.end();++it) {
             auto& [id,e]=*it;
             if(id==area||id==module_id||e.removed||e.owner||!e.active||!(static_cast<int>(e.kind)&num(1)))continue;
-            if(persistent_zone && (!container->contains(e.pose.x,e.pose.y)||std::abs(e.pose.z-container->pose.z)>3))continue;
+            if(persistent_zone && !container->contains(e.pose.x,e.pose.y))continue;
             cursor=id;
             return V::obj(id);
         }

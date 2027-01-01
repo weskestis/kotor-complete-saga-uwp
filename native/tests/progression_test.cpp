@@ -260,4 +260,36 @@ void test_progression_pc(const std::filesystem::path& root) {
     enclave.run("k_pdan_vandar03",enclave.find("dan13_vandar"));
     check(enclave.story.flags.at("dan_juhani_joined") && enclave.story.numbers.at("k_kotor_master")==15 &&
           enclave.get(enclave.story.available.at(5))->resref=="p_juhani" && enclave.faults.empty());
+
+    if(!std::filesystem::exists(root/"modules"/"kas_m24aa.rim"))return;
+    // Jolee and the four Katarns are plot actors already fighting when
+    // the player enters the forest. The cutscene releases the Katarns'
+    // plot flags and waits for their death events to resume the dialog.
+    Campaign forest(db,load_module(root,"kas_m24aa",db.get()),menu.hero,rules.choices[menu.choice],
+                    menu.name,menu.appearance());
+    forest.code="kas_m24aa";
+    forest.story.flags["kas_talkchuundar"]=true;
+    forest.begin();
+    auto jolee=forest.find("Jolee");
+    auto trigger=forest.get(forest.find("kas24_joleetrig"));
+    check(forest.get(jolee) && trigger && !trigger->polygon.empty());
+    for(int i=0;i<200;++i)forest.tick(.1f);
+    check(forest.get(jolee)->hp>0 && !forest.story.numbers["kas_joleekatarn"]);
+    auto& point=forest.entities.at(Campaign::player).pose;
+    point={};
+    float scale=1.f/static_cast<float>(trigger->polygon.size());
+    for(const auto& vertex:trigger->polygon) {
+        point.x+=scale*vertex.x;
+        point.y+=scale*vertex.y;
+        point.z+=scale*vertex.z;
+    }
+    for(int i=0;i<900;++i) {
+        forest.tick(.1f);
+        if(!forest.talk.cursor.active || forest.talk.paused)continue;
+        if(forest.talk.responses.size()>1)break;
+        forest.reply(0);
+    }
+    check(forest.story.numbers["kas_joleekatarn"]==4 && forest.get(jolee)->hp>0 &&
+          forest.talk.data.resref=="kas24_jolee_01" && !forest.talk.paused &&
+          forest.talk.responses.size()>1 && forest.faults.empty());
 }

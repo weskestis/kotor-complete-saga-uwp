@@ -68,8 +68,9 @@ struct Material {
     materials::Illumination lights{};
     XMFLOAT4 bump{-1,0,1,0},offsetUV{0,0,0,0};
     XMFLOAT4 emission{0,0,0,0};
+    XMFLOAT4 field{0,0,0,-1},fieldUV{1,1,0,0};
 };
-static_assert(sizeof(Material)==208 && sizeof(materials::Vertex)==64);
+static_assert(sizeof(Material)==240 && sizeof(materials::Vertex)==64);
 void placeActor(Material& data,const Instance& pose) {
     data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
     data.rotation.x=std::cos(pose.yaw);
@@ -219,6 +220,7 @@ struct RoomView::Impl {
     ComPtr<ID3D11SamplerState> repeat, clamp;
     ComPtr<ID3D11BlendState> alpha, additive;
     std::map<std::string,ComPtr<ID3D11ShaderResourceView>> textures;
+    std::map<std::string,std::pair<UINT,UINT>> cycles;
     std::vector<Draw> batches;
     std::vector<Instance> instances;
     AreaEnvironment environment;
@@ -527,10 +529,22 @@ struct RoomView::Impl {
         transparent.clear();
         auto submit=[&](const Draw& draw) {
             auto data=draw.data;
+            ID3D11ShaderResourceView* skinEffect=nullptr;
             if(draw.object>=0) {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
                 placeActor(data,pose);
                 data.lights=actorLights[static_cast<UINT>(draw.object)];
+                const auto& field=pose.field;
+                if(!field.texture.empty() && draw.blend!=Blend::Add) {
+                    auto effect=textures.find(field.texture);
+                    if(effect!=textures.end()) {
+                        const auto& [frames,fps]=cycles.at(field.texture);
+                        const float slice=frames>1 ? std::floor(std::fmod(field.time*fps,float(frames))) : 0.f;
+                        data.field={field.color.x,field.color.y,field.color.z,slice};
+                        data.fieldUV={2,2,field.time*.19f,field.time*.43f};
+                        skinEffect=effect->second.Get();
+                    }
+                }
             }
             if(draw.joint.room || draw.object>=0) {
                 const auto mod=modifier(draw.joint,draw.object);
@@ -541,6 +555,7 @@ struct RoomView::Impl {
                     data.emission.z=mod.color.z;
                 }
             }
+            if(draw.object>=0) data.surfaceMode.x*=objects[static_cast<UINT>(draw.object)].field.opacity;
             if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
             if(draw.bumpFrames>1) data.bump.y=float(std::uint64_t(elapsed*draw.bumpFps)%draw.bumpFrames);
             if(draw.scrollU!=0 || draw.scrollV!=0 || draw.jitter!=0) {
@@ -553,6 +568,7 @@ struct RoomView::Impl {
             ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
             ctx->PSSetShaderResources(0,3,draw.inputs.data());
             ctx->PSSetShaderResources(3,1,&draw.normal);
+            ctx->PSSetShaderResources(5,1,&skinEffect);
             ctx->DrawIndexed(draw.count,draw.start,0);
         };
         const auto& f=view.forward;
@@ -566,6 +582,7 @@ struct RoomView::Impl {
                 const auto mod=modifier(draw.joint,draw.object);
                 if(mod.opacity>=0) opacity=mod.opacity;
             }
+            if(draw.object>=0) opacity*=objects[static_cast<UINT>(draw.object)].field.opacity;
             if(draw.joint.room || draw.rigid) {
                 const auto index=draw.rigid ? offsets[static_cast<UINT>(draw.object)]-1+draw.joint.node : row(draw.joint);
                 const auto& node=rows[index];
@@ -610,8 +627,8 @@ struct RoomView::Impl {
             submit(draw);
         }
         effects(ctx,view,objects,static_cast<float>(elapsed));
-        ID3D11ShaderResourceView* nulls[5]{};
-        ctx->PSSetShaderResources(0,5,nulls);
+        ID3D11ShaderResourceView* nulls[6]{};
+        ctx->PSSetShaderResources(0,6,nulls);
         ctx->VSSetShaderResources(0,1,nulls);
         ctx->OMSetBlendState(nullptr,nullptr,0xffffffffu);
         ctx->OMSetDepthStencilState(nullptr,0);
@@ -724,6 +741,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->restEmitters=mesh.emitters;
     if(!mesh.textures.empty() || !mesh.instances.empty() || !mesh.roomMotions.empty()) {
         for(const auto& pair:mesh.textures) {
+            next->cycles.emplace(pair.first,std::make_pair(pair.second.slices,pair.second.fps));
             if(previous) {
                 const auto retained=previous->textures.find(pair.first);
                 if(retained!=previous->textures.end()) {

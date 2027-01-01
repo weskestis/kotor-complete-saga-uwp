@@ -325,6 +325,21 @@ EffectStats Effects::stats(Id actor) const {
     return result;
 }
 
+void Effects::active_visuals(std::vector<ActiveVisual>& out) const {
+    out.clear();
+    for(const auto& [key,entry]:state_->applied) {
+        const auto& p=entry.part;
+        ActiveVisual effect{key,entry.target,p.creator};
+        if(p.name=="EffectForceShield") effect.shield=p.number();
+        else if(p.type==75 || p.type==21) {
+            effect.effect=p.number();
+            if(p.type==21 && p.args.size()>1) effect.source=p.args[1].object;
+        } else if(p.type==56) effect.effect=2001;
+        else continue;
+        out.push_back(effect);
+    }
+}
+
 int Effects::absorb(Id victim,int amount,int damage_type,int damage_power) {
     auto& s=*state_;
     if(amount<=0 || s.list(victim).empty())return std::max(amount,0);
@@ -408,12 +423,15 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
     for(auto p:parts) {
         const int value=p.number();
         auto& n=p.name;
-        if(p.type==75&&owner.visual)owner.visual(target,value,mode==1?seconds:mode==2?-1.f:0.f);
+        if((p.type==75 || p.type==21) && owner.visual) {
+            const auto source=p.type==21 && p.args.size()>1?p.args[1].object:p.creator;
+            owner.visual(target,value,mode==1?seconds:mode==2?-1.f:0.f,source);
+        }
         if(n=="EffectHeal") {
             if(!e->dying)e->hp=std::min(e->max_hp,e->hp+std::max(value,0));
         } else if(n=="EffectDamage") {
             int remaining=game.gear.stats(game,*e).resist(value,p.number(1));
-            game.damage(target,owner.absorb(target,remaining,p.number(1),p.number(2)),p.creator,p.number(1));
+            game.damage(target,game.adjusted_damage(target,owner.absorb(target,remaining,p.number(1),p.number(2))),p.creator,p.number(1));
         } else if(n=="EffectDeath") {
             game.damage(target,e->hp+std::max(0,e->hardness),p.creator,8);
         } else if(n=="EffectResurrection") {
@@ -497,7 +515,7 @@ void Effects::tick(Campaign& game,float seconds) {
     // User scripts can add or remove effects recursively during a damage event.
     for(auto h:hits)if(auto actor=game.get(h.target)) {
         int remaining=game.gear.stats(game,*actor).resist(h.amount,8);
-        game.damage(h.target,absorb(h.target,remaining,8),h.creator,8);
+        game.damage(h.target,game.adjusted_damage(h.target,absorb(h.target,remaining,8)),h.creator,8);
     }
 }
 
