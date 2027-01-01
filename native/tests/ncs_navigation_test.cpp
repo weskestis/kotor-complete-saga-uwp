@@ -150,8 +150,17 @@ void test_navigation_pc(const std::filesystem::path& root){
     game.animation_duration={};
     npc.faction=5;
     check(call("GetIsNeutral",{subject,observer}).i==1,"Neutral faction");
+    const auto previous_enemy=pc.last_enemy;
+    pc.last_enemy=pc.id;
+    check(!call("GetLastHostileActor",{observer}).object,"Self damage blocked conversation");
+    check(call("GetLastAttacker",{observer}).object==pc.id,"Self damage history lost");
+    pc.last_enemy=companion;
+    check(!call("GetLastHostileActor",{observer}).object,"Friendly splash blocked conversation");
+    check(call("GetLastAttacker",{observer}).object==companion,"Party damage history lost");
     call("AdjustReputation",{subject,observer,V::integer(-50)});
     check(call("GetIsEnemy",{subject,observer}).i==1,"Changed reputation");
+    check(call("GetLastHostileActor",{observer}).object==companion,"Hostile actor was hidden");
+    pc.last_enemy=previous_enemy;
     game.leader=companion;
     check(call("GetIsPC",{subject}).i,"Controlled companion");
     game.leader=pc.id;
@@ -161,7 +170,18 @@ void test_navigation_pc(const std::filesystem::path& root){
     game.dispatch(cease);
     check(game.reputation(&pc,&npc)==50&&game.reputation(&npc,&pc)==50&&pc.reputation.empty(),
           "Truce changed an unrelated faction");
+    const auto saved_party=game.story.party;
+    game.story.party={pc.id};
+    pc.last_enemy=companion;
+    check(!call("GetLastHostileActor",{observer}).object,
+          "Surrendered opponent blocked conversation");
+    check(call("GetLastAttacker",{observer}).object==companion,
+          "Surrender discarded the attacker");
     call("ChangeToStandardFaction",{subject,V::integer(1)});
+    check(call("GetLastHostileActor",{observer}).object==companion,
+          "Resumed hostility hidden");
+    game.story.party=saved_party;
+    pc.last_enemy=previous_enemy;
     check(game.reputation(&pc,&npc)==0&&game.reputation(&npc,&pc)==0,"Resumed combat after surrender");
     game.line_of_sight=[](const Pose&,const Pose&){return false;};
     check(!call("GetObjectSeen",{subject,observer}).i&&call("GetObjectHeard",{subject,observer}).i,

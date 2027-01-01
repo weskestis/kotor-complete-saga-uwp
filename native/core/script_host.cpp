@@ -883,7 +883,19 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         // A damage handler can cancel combat and then query who hit it.
         // The damage event survives clearing the active hostile actor.
         if(n=="GetLastAttacker"&&!source->last_enemy)other=get(source->last_damager);
-        if(n=="GetLastHostileActor"&&(!other||other->dying||other->kind!=ObjectKind::Creature))return V::obj(0);
+        if(n=="GetLastHostileActor"){
+            // Splash damage can record the victim or a friendly party member
+            // as the damager. Keep that history for damage callbacks. Treating
+            // it as an enemy also prevents the stock AI from opening dialogue.
+            if(!other||other==source||other->dying||
+               other->kind!=ObjectKind::Creature)return V::obj(0);
+            // A former opponent can stay in the area after a scripted
+            // surrender. Respect a truce only after both have disengaged.
+            if(party_member(source->id)&&!source->target&&!other->target&&
+               (party_member(other->id)||other->surrendered)&&
+               relation(reputation(source,other))!=1&&
+               relation(reputation(other,source))!=1)return V::obj(0);
+        }
         return V::obj(other?other->id:0);
     }
     if(n=="GetStandardFaction")return answer(who(0)?who(0)->faction:-1);
