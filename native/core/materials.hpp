@@ -236,19 +236,35 @@ struct Particles {
         for(std::size_t i=0;i<effects.size();++i) {
             const auto& p=effects[i];
             Position center=p.origin;
+            if(p.activation && (p.object<0 || p.activation->empty())) continue;
             if(p.object>=0) {
                 const auto slot=std::size_t(p.object);
                 if(slot>=poses.size() || !poses[slot].visible || poses[slot].clip=="off") continue;
+                if(p.activation && poses[slot].clip!="activate") continue;
                 center=place(poses[slot],center);
             }
             const float depth=dot(forward,sub(center,eye));
-            if(depth< -40.f || depth>farClip+40.f || p.life<=0 || (!p.single && p.rate<=0)) continue;
+            if(depth< -40.f || depth>farClip+40.f || p.life<=0 || (!p.activation && !p.single && p.rate<=0)) continue;
             queue.emplace_back(-depth,i);
         }
         std::sort(queue.begin(),queue.end());
         for(auto item:queue) {
             const auto& p=effects[item.second];
             const auto begin=vertices.size();
+            if(p.activation) {
+                const auto& births=*p.activation;
+                const float t=poses[std::size_t(p.object)].clipTime;
+                auto live=std::upper_bound(births.begin(),births.end(),t-p.life,
+                    [](float cutoff,const auto& birth){return cutoff<birth.time;});
+                for(unsigned j=0;j<128 && live!=births.end() && live->time<=t && vertices.size()<limit;++live,++j) {
+                    const auto index=static_cast<unsigned>(live-births.begin());
+                    const auto seed=(static_cast<unsigned>(item.second)+1u)*2246822519u^(index*3266489917u);
+                    spawn(p,poses,seed,t-live->time,right,up,live->width,live->height);
+                }
+                finish(p.texture,p.additive,begin);
+                if(vertices.size()>=limit) break;
+                continue;
+            }
             // Evaluate the current generation directly. Pauses, camera cuts
             // and skipped frames cannot leave a backlog of births to process.
             const float rate=p.single ? 1.f/p.life : std::max(.01f,p.rate);
@@ -260,7 +276,7 @@ struct Particles {
                 if(age>=p.life) continue;
                 unsigned seed=(static_cast<unsigned>(item.second)+1u)*2246822519u;
                 seed^=(static_cast<unsigned>(now)-j)*3266489917u;
-                spawn(p,poses,seed,age,right,up);
+                spawn(p,poses,seed,age,right,up,p.width,p.height);
             }
             finish(p.texture,p.additive,begin);
             if(vertices.size()>=limit) break;
@@ -278,7 +294,7 @@ struct Particles {
     }
 private:
     void spawn(const Emitter& e,const std::vector<Instance>& poses,unsigned seed,float age,
-               Position right,Position up) {
+               Position right,Position up,float width,float height) {
         auto random=[&]() {
             seed=1664525u*seed+1013904223u;
             return float(seed>>8)*(1.f/16777216.f);
@@ -293,7 +309,7 @@ private:
         const float alpha=std::clamp(a.alpha+(b.alpha-a.alpha)*t,0.f,1.f);
         if(size<=0 || alpha<=0) return;
         const auto color=mix(a.color,b.color,t);
-        const float x=(random()-.5f)*e.width,y=(random()-.5f)*e.height;
+        const float x=(random()-.5f)*width,y=(random()-.5f)*height;
         const float ax=(random()-.5f)*e.spread,ay=(random()-.5f)*e.spread;
         const float speed=e.velocity+e.randomVelocity*random();
         auto v=mul(add(add(mul(e.x,std::sin(ax)),mul(e.y,std::sin(ay))),

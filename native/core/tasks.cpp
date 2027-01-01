@@ -24,6 +24,16 @@ void change_open_state(Campaign& game,Entity& e,bool open){
     e.last_user=game.leader;e.open=open;
     game.run(open?e.on_open:e.on_closed,e.id,{game.leader});
 }
+void animate_trap(Entity& trap,int animation,double now){
+    if(trap.kind!=ObjectKind::Trigger)return;
+    trap.animation=animation;
+    trap.animation_start=now;
+    trap.animation_loop=false;
+    trap.animation_rate=1;
+    // Hidden traps have no model until the next scene refresh. The
+    // renderer shortens this bound to the actual MDL clip length.
+    trap.anim_time=15.f;
+}
 bool overlaps(const ObjectSpawn& area,const Pose& p){
     if(!area.contains(p.x,p.y))return false;
     // GIT trigger polygons describe a footprint. Their edit-plane height
@@ -612,6 +622,7 @@ void Campaign::detect_traps(){
         int roll=pc->target?std::uniform_int_distribution<int>(1,20)(rng):20;
         if(roll+awareness<t.detect_dc)continue;
         t.trap_known=true;
+        animate_trap(t,trap_motion::detect,now);
         auto table=db->table("traps");
         if(static_cast<unsigned>(t.trap_type)<table.rows()){
             auto ref=table.integer(t.trap_type,"trapname");
@@ -625,15 +636,22 @@ void Campaign::trigger_trap(Entity& trap,Entity& subject){
     if(!trap.trap||trap.removed||!trap.active||trap.owner==subject.id)return;
     if(trap.kind!=ObjectKind::Trigger)trap.last_user=subject.id;
     auto table=db->table("traps");
+    const bool fallback=trap.on_trap.empty()||trap.on_trap=="default";
     if(static_cast<unsigned>(trap.trap_type)<table.rows()){
         const auto& noise=table.get(trap.trap_type,"explosionsound");
         if(!noise.empty()&&sound_queue.size()<64)sound_queue.push_back(noise);
-        const auto& script=table.get(trap.trap_type,"trapscript");
-        if(!script.empty()&&module.has(script,2010,db.get()))run(script,trap.id,{subject.id});
-        else if(!script.empty())++missing["Trap script "+script];
+        animate_trap(trap,trap_motion::activate,now);
+        if(fallback){
+            // The PC loader chooses one handler. Some stock rockfalls
+            // have sound and an activation clip but no compiled script.
+            const auto& script=table.get(trap.trap_type,"trapscript");
+            if(!script.empty()&&module.has(script,2010,db.get()))run(script,trap.id,{subject.id});
+            else if(!script.empty())++missing["Trap script "+script];
+        }
     }
-    run(trap.on_trap,trap.id,{subject.id});
-    if(trap.trap_once){trap.trap=false;trap.trap_known=false;++model_revision;}
+    if(!fallback)run(trap.on_trap,trap.id,{subject.id});
+    if(trap.trap_once){trap.trap=false;trap.trap_known=false;}
+    ++model_revision;
 }
 bool Campaign::disarm(Entity& trap,Entity& subject,bool recover){
     if(!trap.trap||!trap.trap_disarmable||!trap.trap_known)return false;
@@ -651,6 +669,7 @@ bool Campaign::disarm(Entity& trap,Entity& subject,bool recover){
         return false;
     }
     trap.trap=false;trap.trap_known=false;
+    animate_trap(trap,trap_motion::deactivate,now);
     ++model_revision;
     bool recovered=false;
     if(recover&&check>=trap.disarm_dc+10){
@@ -772,7 +791,11 @@ void Campaign::tick(float seconds) {
     if(!began||!movies.empty()||!transition.module.empty()||!std::isfinite(seconds))return;
     float dt=std::clamp(seconds,0.f,.25f);
     now+=dt;
-    for(auto& [id,actor]:entities)if(actor.anim_time>0)actor.anim_time=std::max(0.f,actor.anim_time-dt);
+    for(auto& [id,actor]:entities)if(actor.anim_time>0){
+        actor.anim_time=std::max(0.f,actor.anim_time-dt);
+        if(actor.anim_time==0&&actor.kind==ObjectKind::Trigger&&trap_motion::spent(actor.animation))
+            ++model_revision;
+    }
     magic.tick(*this,dt);
     // During a paused scene, scripts can send several party members past
     // a checkpoint and wait for the last one before resuming the dialogue.

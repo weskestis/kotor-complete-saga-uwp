@@ -1,6 +1,8 @@
 #include "campaign.hpp"
 #include "catalog.hpp"
 #include "appearance.hpp"
+#include "animation.hpp"
+#include "session.hpp"
 #include <stdexcept>
 #include <set>
 
@@ -373,6 +375,7 @@ void test_inventory_pc(const std::filesystem::path& root){
   auto id=field.entities.rbegin()->first;
   field.tick(.1f);
   require(field.get(id)->trap && pc.hp==pc.max_hp);
+  field.get(id)->on_trap="default";
   pc.pose.x=20;
   ObjectSpawn hostile;
   hostile.faction=1;
@@ -381,6 +384,77 @@ void test_inventory_pc(const std::filesystem::path& root){
   auto foe=field.add(hostile);
   for(int i=0;i<20 && field.get(foe)->hp==100;++i)field.tick(.1f);
   require(!field.get(id)->trap && field.get(foe)->hp<100 && field.faults.empty());
+  require(field.get(id)->animation==trap_motion::activate && looks.model(field,*field.get(id)).body=="v_mnfrag");
+ }
+ if(std::filesystem::exists(root/"modules"/"korr_m37aa.rim")&&db->has("v_mndeadfall_2",2002)){
+  // Keep the tomb's actual GIT footprints, templates and scene, without
+  // the quest scripts or NPCs. Verify one-shot behavior for both models.
+  auto tomb=load_module(root,"korr_m37aa",db.get());
+  Module area;area.area=tomb.area;
+  for(const auto& e:tomb.objects)if(e.kind==ObjectKind::Trigger&&e.trap&&(e.trap_type==12||e.trap_type==13))
+   area.objects.push_back(e);
+  require(area.objects.size()==4);
+  Session session;
+  session.database=db;
+  session.appearance=std::make_unique<Appearance>(*db);
+  session.game=std::make_unique<Campaign>(db,std::move(area),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto& g=*session.game;
+  g.begin();
+  session.refresh(true);
+  auto& pc=*g.get(g.leader);
+  const int hp=pc.hp;
+  for(auto& [id,e]:g.entities){
+   if(e.kind!=ObjectKind::Trigger)continue;
+   require(e.trap&&e.trap_once&&!e.trap_known&&!e.trap_disarmable&&!e.trap_detectable&&e.on_trap.empty());
+   require(looks.model(g,e).body.empty());
+   pc.pose=e.pose;pc.pose.x-=2;
+   g.move_to(e.pose.x,e.pose.y,e.pose.z,0);
+   session.refresh();
+   require(!e.trap&&e.animation==trap_motion::activate&&!g.sound_queue.empty()&&g.sound_queue.back()=="pl_rooffall");
+   auto it=std::find(session.actors.begin(),session.actors.end(),id);
+   require(it!=session.actors.end());
+   auto index=static_cast<std::size_t>(it-session.actors.begin());
+   const auto& instance=session.geometry.instances.at(index);
+   require(instance.clip=="activate"&&!instance.loop);
+   require(session.specs.at(index).body==(e.trap_type==12?"v_mndeadfall_2":"v_mndeadfall_1"));
+   if(e.trap_type==12)require(e.anim_time>13.f&&e.anim_time<13.2f);
+   else require(e.anim_time>9.8f&&e.anim_time<9.9f);
+   require(std::any_of(session.geometry.emitters.begin(),session.geometry.emitters.end(),[&](const auto& fx){
+    return fx.object==static_cast<int>(index)&&fx.activation&&!fx.activation->empty();
+   }));
+   g.move_to(e.pose.x-2,e.pose.y,e.pose.z,0);
+   g.move_to(e.pose.x,e.pose.y,e.pose.z,0);
+  }
+  require(pc.hp==hp&&g.sound_queue.size()==4&&g.faults.empty());
+  require(g.missing["Trap script k_kor_rocks01"]==2&&g.missing["Trap script k_kor_rocks02"]==2);
+  for(int i=0;i<61;++i)g.tick(.25f);
+  session.refresh();
+  for(const auto& [id,e]:g.entities)if(e.kind==ObjectKind::Trigger)
+   require(looks.model(g,e).body.empty()&&std::find(session.actors.begin(),session.actors.end(),id)==session.actors.end());
+  // An explicit OnTrapTriggered occupies the handler slot instead of
+  // also running the trap-type script. Use a stock no-op script.
+  auto& customized=g.entities.at(g.find("k_kor_rockfall1"));
+  customized.trap=true;customized.on_trap="k_def_disturb01";
+  auto count=g.scripts_run;
+  pc.pose=customized.pose;pc.pose.x-=2;
+  g.move_to(customized.pose.x,customized.pose.y,customized.pose.z,0);
+  require(!customized.trap&&g.scripts_run==count+1&&g.missing["Trap script k_kor_rocks01"]==2);
+  auto def=std::find_if(tomb.objects.begin(),tomb.objects.end(),[](const auto& e){
+   return e.kind==ObjectKind::Trigger&&e.trap&&e.trap_type==1;
+  });
+  require(def!=tomb.objects.end());
+  auto& mine=g.entities.at(g.add(*def));
+  pc.pose=mine.pose;pc.pose.x-=2.5f;
+  pc.skills[1]=pc.skills[3]=20;
+  for(int i=0;i<4&&!mine.trap_known;++i)g.tick(.25f);
+  session.refresh();
+  require(mine.trap_known&&mine.animation==trap_motion::detect&&looks.model(g,mine).body=="v_mnstun");
+  require(g.interact(mine.id)&&!mine.trap&&!mine.trap_known);
+  session.refresh();session.pose(0);
+  require(mine.animation==trap_motion::deactivate&&mine.anim_time>1.6f&&mine.anim_time<1.8f);
+  for(int i=0;i<8;++i)g.tick(.25f);
+  session.refresh();
+  require(looks.model(g,mine).body.empty()&&pc.hp==hp&&g.faults.empty());
  }
  if(std::filesystem::exists(root/"modules"/"danm13.rim")) {
   Campaign g(db,load_module(root,"danm13",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));

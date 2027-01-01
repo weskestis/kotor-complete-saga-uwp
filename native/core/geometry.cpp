@@ -110,7 +110,7 @@ struct Model {
     std::string proxy{};
     bool effectsOnly=false;
     std::uint32_t room=0,firstJoint=0;
-    bool title=false;
+    bool title=false,mine=false;
 
     // Static MDL property tracks have the same descriptor layout as the
     // motion curves. Read only the default value on the rest-pose node.
@@ -151,13 +151,14 @@ struct Model {
         const Size h=node+80;
         mdl.check(h,160);
         const auto update=mdl.name(h+32,32);
-        if(update!="fountain" && update!="single" && !(effectsOnly && update=="explosion")) return;
+        if(update!="fountain" && update!="single" && !((effectsOnly || mine) && update=="explosion")) return;
         Emitter p;
         p.texture=mdl.name(h+128,32);
         if(p.texture.empty()) return;
         const auto render=mdl.name(h+64,32);
         p.additive=mdl.name(h+96,32)=="lighten";
         p.single=update=="single";
+        p.explosion=update=="explosion";
         p.upright=render=="billboard_to_world_z" || render=="aligned_to_world_z";
         p.origin=pose.origin; p.x=pose.x; p.y=pose.y; p.z=pose.z;
         p.object=object;
@@ -378,7 +379,9 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
     Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object};
     model.hooks.character=body.data[80]==4;
-    model.title=object>=0 && body.name(8,32)=="mainmenu";
+    const auto name=body.name(8,32);
+    model.title=object>=0 && name=="mainmenu";
+    model.mine=object>=0 && name.compare(0,4,"v_mn")==0;
     model.proxy=proxy;
     if(object<0 && proxy.empty() && body.dword(92)) {
         if(auto motion=load_room_motion(mdl)) {
@@ -730,9 +733,12 @@ std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,co
     if(hook.hasRight && !spec.rightHand.empty()) add(spec.rightHand,hook.right,{});
     if(hook.hasLeft && !spec.leftHand.empty()) add(spec.leftHand,hook.left,{});
     if(face.hasMask && !spec.mask.empty()) add(spec.mask,face.mask,{});
-    auto motion=g->indices.empty()?std::shared_ptr<const Motion>{}:load_motion(scene.animations,db,spec);
+    // The first deadfall model consists solely of animated emitters.
+    const bool mine=spec.body.compare(0,4,"v_mn")==0;
+    auto motion=g->indices.empty() && !mine ? std::shared_ptr<const Motion>{} :
+        load_motion(scene.animations,db,spec,mine ? &g->emitters : nullptr);
     require(!motion || motion->influences().size()==g->vertices.size(),"Rig does not match model");
-    require(!motion || motion->count()==cursor,"Rig does not match actor nodes");
+    require(!motion || motion->jointCount()==cursor,"Rig does not match actor nodes");
     if(motion && motion->duration("cpause1")>=0) {
         // Some droids and four-legged creatures retract extended parts
         // in their idle clip. Frame that pose instead of the modelling pose.

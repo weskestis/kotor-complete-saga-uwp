@@ -32,6 +32,11 @@ struct MotionState {
         bool hasSpeed=false;
     };
     std::vector<Modifier> modifiers;
+    struct Spring {
+        Position anchor{},offset{},velocity{};
+        float time=-1;
+    };
+    std::vector<Spring> springs;
 };
 
 // Immutable parsed motions and bind weights can be shared between every
@@ -41,6 +46,7 @@ public:
     struct Event {float at=0;std::string name;};
     virtual ~Motion()=default;
     virtual std::size_t count() const noexcept=0;
+    virtual std::size_t jointCount() const noexcept {return count();}
     virtual const std::vector<Influence>& influences() const noexcept=0;
     virtual float duration(std::string_view clip) const=0;
     virtual const std::vector<Event>& events(std::string_view) const {
@@ -53,13 +59,22 @@ public:
     virtual void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const=0;
 };
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
-    const Resources& db,const ModelSpec& spec);
+    const Resources& db,const ModelSpec& spec,std::vector<Emitter>* activation=nullptr);
 std::shared_ptr<const Motion> load_room_motion(const std::vector<std::uint8_t>& mdl);
 // Presentation-only poses use negative IDs below death (-2) and attack (-3).
 // They never enqueue or delay an action.
 namespace interaction_motion {
 constexpr int door=-4,container=-5,mine=-6;
 constexpr bool tool(int id){return id==door||id==container||id==mine;}
+}
+// Trap activation messages use these animations.2da rows directly. A
+// spent trigger stays visible only until the non-looping model clip ends.
+namespace trap_motion {
+constexpr int activate=348,deactivate=349,detect=350;
+constexpr bool spent(int id){return id==activate||id==deactivate;}
+constexpr auto clip(int id){
+    return id==activate?"activate":id==deactivate?"deactivate":id==detect?"detect":"default";
+}
 }
 // NWScript animation constants are a separate namespace from DLG and
 // animations.2da rows. A negative duration indicates an indefinite loop.

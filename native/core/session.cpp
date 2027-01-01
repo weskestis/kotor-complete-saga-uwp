@@ -176,7 +176,15 @@ void Session::pose(float dt) {
         const bool tool=interaction_motion::tool(e->animation);
         if(tool&&(next.clip!="pause1"||e->target||game->busy()||game->restricted))
             e->anim_time=0; // Do not resume a mine gesture after walking away.
-        if(!e->dying&&(e->animation>=0||tool)&&(e->animation_loop||e->anim_time>0))
+        if(e->kind==ObjectKind::Trigger){
+            next.clip=trap_motion::clip(e->anim_time>0?e->animation:-1);
+            next.loop=next.clip=="default";
+            next.clipTime=static_cast<float>(std::max(0.,game->now-e->animation_start));
+            if(auto rig=geometry.rigs.at(j).motion;rig&&!next.loop){
+                auto length=rig->duration(next.clip);
+                if(length>0)e->anim_time=std::min(e->anim_time,std::max(.001f,length-next.clipTime));
+            }
+        }else if(!e->dying&&(e->animation>=0||tool)&&(e->animation_loop||e->anim_time>0))
             script_animation(geometry.rigs.at(j).motion.get(),e->animation,e->animation_rate,
                              static_cast<float>(game->now-e->animation_start),next);
         instance=std::move(next);

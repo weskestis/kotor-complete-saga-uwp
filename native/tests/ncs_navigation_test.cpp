@@ -20,6 +20,13 @@ void test_navigation_pc(const std::filesystem::path& root){
     Movement world;world.rebuild(geometry,db.get());
     Navigation paths;paths.attach(game,walk,world);
     auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+    {
+        const auto tomb=load_module(root,"korr_m38ab",db.get());
+        const auto corridor=load_walk(*db,tomb.area);
+        Position feet{78.f,75.f,.75f};
+        check(corridor.snap(feet)&&corridor.move(feet,5,0)&&feet.x>82.9f&&
+              corridor.move(feet,-5,0)&&feet.x<78.1f,"Tomb corridor interior seam blocked passage");
+    }
     auto node=[&](std::size_t i){
         auto& mark=data.path_points.at(i);
         Position p{mark.x,mark.y,data.entry.z};

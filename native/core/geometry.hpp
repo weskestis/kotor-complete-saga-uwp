@@ -137,6 +137,10 @@ struct Emitter {
     Appearance start{},mid{},end{};
     RoomJoint joint{};
     std::uint32_t areaRoom=0;
+    // An activated trap advances on its own non-looping animation clock.
+    struct Birth {float time,width,height;};
+    std::shared_ptr<const std::vector<Birth>> activation{};
+    bool explosion=false;
 };
 
 // PC VIS rows describe sets of potentially visible LYT rooms. The camera

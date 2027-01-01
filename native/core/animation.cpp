@@ -120,7 +120,7 @@ struct Scale {float time; float value;};
 struct MaterialTrack {
     bool curved=false;
     std::vector<Move> colors;
-    std::vector<Scale> alpha,amount,speed;
+    std::vector<Scale> alpha,amount,speed,width,height;
 };
 struct Track {
     U parent=0;
@@ -168,7 +168,7 @@ template<class F> void tree(Reader r,Size root,F visit) {
     }
 }
 
-void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
+void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room,bool activation) {
     const Size keys=r.d(at+56),count=r.d(at+60),values=r.d(at+68),n=r.d(at+72);
     need(count<=1024 && n<=(1<<23),"Oversized PC controller table");
     if(!count) return;
@@ -185,6 +185,7 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
         if(kind==36 && (width==1 || width==17)) stride=width==17 ? 3 : 1;
         if(room && (kind==76 || kind==100) && (width==3 || width==19)) stride=width==19 ? 9 : 3;
         if(room && (kind==132 || kind==88 || kind==168) && width==1) stride=1;
+        if(activation && (kind==172 || kind==176) && width==1) stride=1;
         if(!stride) continue;
         need(rows<=keysLeft && time+rows<=n && first+rows*stride<=n,"Invalid PC animation curve");
         keysLeft-=rows;
@@ -208,6 +209,8 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
             } else if(kind==36) t.scales.push_back({seconds,std::clamp(r.f(value),0.f,100.f)});
             else if(kind==132) t.material->alpha.push_back({seconds,std::clamp(r.f(value),0.f,1.f)});
             else if(kind==168) t.material->speed.push_back({seconds,r.f(value)});
+            else if(kind==172) t.material->width.push_back({seconds,.01f*r.f(value)});
+            else if(kind==176) t.material->height.push_back({seconds,.01f*r.f(value)});
             else t.material->amount.push_back({seconds,std::clamp(r.f(value),0.f,512.f)});
         }
     }
@@ -221,6 +224,8 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
         std::sort(m.alpha.begin(),m.alpha.end(),earlier);
         std::sort(m.amount.begin(),m.amount.end(),earlier);
         std::sort(m.speed.begin(),m.speed.end(),earlier);
+        std::sort(m.width.begin(),m.width.end(),earlier);
+        std::sort(m.height.begin(),m.height.end(),earlier);
     }
 }
 
@@ -255,7 +260,7 @@ void clips(Reader r, Library& lib,bool room=false) {
             if(r.d(at+60)) {
                 Track track;
                 track.parent=parent==absent ? 0 : static_cast<U>(parent);
-                controllers(r,at,track,keysLeft,room);
+                controllers(r,at,track,keysLeft,room,room && name=="activate");
                 if(track.material) clip.materials=true;
                 clip.tracks.emplace(number,std::move(track));
             }
@@ -401,10 +406,50 @@ struct Part {
     Size first=0,end=0;
     bool weapon=false,headgear=false;
 };
+// K1 danglymesh constraints are per vertex. Give each panel one extra
+// palette row so the normal skinning, culling and shadow paths see the
+// same movement. A zero constraint stays on the animated joint.
+struct Panel {
+    Size node,first,end;
+    V point;
+    float limit,frequency;
+
+    V sample(MotionState::Spring& state,V anchor,float now) const {
+        const auto delta=anchor+state.anchor*-1.f;
+        const auto squared=[](V p){return p.x*p.x+p.y*p.y+p.z*p.z;};
+        const float dt=now-state.time;
+        // Limit the visible displacement without feeding a frame-rate
+        // dependent collision impulse into the oscillator.
+        const auto bounded=[&] {
+            return state.offset*(limit/std::sqrt(limit*limit+squared(state.offset)));
+        };
+        if(dt==0 && squared(delta)<1.e-10f) return bounded();
+        if(state.time<0 || dt<.0001f || dt>.2f || squared(delta)>1.f) {
+            // Reset on a camera cut, teleport or return from visibility culling.
+            state={anchor,{},{},now};
+            return {};
+        }
+        // Solve a damped oscillator exactly for an anchor moving at constant
+        // velocity over this frame. A small drag makes cloth trail a runner.
+        const float damping=.72f*frequency;
+        const float wave=std::sqrt(frequency*frequency-damping*damping);
+        const float decay=std::exp(-damping*dt);
+        const float a=decay*std::cos(wave*dt),b=decay*std::sin(wave*dt)/wave;
+        const auto speed=delta*(1.f/dt);
+        const auto target=speed*(-.10f/frequency);
+        const auto x=state.offset+target*-1.f,v=state.velocity+speed*-1.f;
+        state.offset=target+x*(a+damping*b)+v*b;
+        state.velocity=speed+v*(a-damping*b)+x*(-frequency*frequency*b);
+        state.time=now;
+        state.anchor=anchor;
+        return bounded();
+    }
+};
 struct Program final:Motion {
     std::vector<Joint> joints;
     std::vector<Influence> bindings;
     std::vector<Part> parts;
+    std::vector<Panel> panels;
     std::map<std::string,Size,std::less<>> anchors;
     Size head=absent;
     Size rightWeapon=absent;
@@ -429,7 +474,8 @@ struct Program final:Motion {
         result=transform.point({});
         return true;
     }
-    Size count() const noexcept override {return joints.size();}
+    Size count() const noexcept override {return joints.size()+panels.size();}
+    Size jointCount() const noexcept override {return joints.size();}
     const std::vector<Influence>& influences() const noexcept override {return bindings;}
     float duration(std::string_view clip) const override {
         const auto c=resolve(parts.front().lib.get(),clip);
@@ -556,6 +602,20 @@ struct Program final:Motion {
                 output[i]=compose(state.absolute[i],joint.inverse);
             }
         }
+        if(panels.empty()) return;
+        state.springs.resize(panels.size());
+        const auto c=std::cos(pose.yaw),s=std::sin(pose.yaw);
+        for(Size i=0;i<panels.size();++i) {
+            const auto& panel=panels[i];
+            const auto at=state.absolute[panel.node].point(panel.point);
+            const auto anchor=pose.origin+V{c*at.x+s*at.y,c*at.y-s*at.x,at.z+pose.lift};
+            const auto move=panel.sample(state.springs[i],anchor,clock);
+            auto& row=output[joints.size()+i];
+            row=output[panel.node];
+            row.m[0][3]+=c*move.x-s*move.y;
+            row.m[1][3]+=c*move.y+s*move.x;
+            row.m[2][3]+=move.z;
+        }
     }
 };
 } // namespace motion
@@ -570,11 +630,61 @@ struct AnimationCache {
     }
     std::set<std::string> emptyHands;
     std::map<std::string,std::shared_ptr<const motion::Library>> libraries;
-    std::map<std::array<std::string,5>,std::shared_ptr<const Motion>> programs;
+    std::map<std::array<std::string,5>,std::shared_ptr<const motion::Program>> programs;
     std::size_t sourceBytes=0;
 };
 
 namespace motion {
+// Bake the short birth schedule once per mine prototype. The MDL rate
+// curves use the PC animation clock at 30 Hz. Previously emitted smoke
+// must keep aging after a curve returns to zero, including after a skip.
+void schedule(const Program& program,std::vector<Emitter>& effects) {
+    const auto clip=find(program.parts.front().lib.get(),"activate").clip;
+    if(!clip) return;
+    std::vector<float> events;
+    for(const auto& e:clip->events) if(e.name=="detonate") events.push_back(e.at);
+    const Size explosions=std::count_if(effects.begin(),effects.end(),[](const auto& e){return e.explosion;});
+    Size burst=0,remaining=4096;
+    for(auto& e:effects) {
+        auto births=std::make_shared<std::vector<Emitter::Birth>>();
+        e.activation=births;
+        if(!remaining || e.joint.node>=program.jointCount()) continue;
+        if(e.explosion) {
+            // The event list repeats a timestamp for simultaneous bursts.
+            // Keep the model's emitter order within each group.
+            for(Size i=burst++;i<events.size() && remaining;i+=explosions) {
+                const auto count=std::min(remaining,Size(std::clamp(e.rate,1.f,128.f)));
+                births->insert(births->end(),count,{events[i],e.width,e.height});
+                remaining-=count;
+            }
+            e.life=std::max(e.life,1.f/24);
+            continue;
+        }
+        const auto it=clip->tracks.find(program.joints[e.joint.node].number);
+        if(it==clip->tracks.end() || !it->second.material) continue;
+        const auto& track=*it->second.material;
+        const auto value=[](const std::vector<Scale>& keys,float time,float rest) {
+            sampleTrack(keys,time,[&](const Scale& a,const Scale& b,float t) {rest=a.value+(b.value-a.value)*t;});
+            return rest;
+        };
+        float carry=0,rate=value(track.amount,0,e.rate);
+        const auto end=static_cast<unsigned>(std::ceil(std::min(15.f,clip->seconds)*30.f));
+        for(unsigned frame=1;frame<=end && remaining;++frame) {
+            const float now=frame/30.f;
+            const float next=value(track.amount,now,e.rate);
+            const float count=(rate+next)/60.f;
+            carry+=count;
+            while(carry>=1 && remaining) {
+                carry-=1;
+                const float t=now-carry/(30*count);
+                births->push_back({t,value(track.width,t,e.width),value(track.height,t,e.height)});
+                --remaining;
+            }
+            rate=next;
+        }
+    }
+}
+
 std::shared_ptr<const Library> source(AnimationCache& cache,const Resources& db,
                                       const std::string& name,Reader mdl,Size depth=0) {
     if(auto hit=cache.libraries.find(name);hit!=cache.libraries.end()) return hit->second;
@@ -609,7 +719,34 @@ void weights(Program& program,Reader mdl,Reader mdx,Size node,Size index,Size fi
     Influence rigid;
     rigid.nodes[0]=static_cast<std::uint16_t>(index);
     if(!(mdl.word(node)&64u)) {
+        const auto start=program.bindings.size();
         program.bindings.insert(program.bindings.end(),count,rigid);
+        if((mdl.word(node)&0x100u) && mdl.b[mdl.base+80]==4 && program.panels.size()<64) {
+            mdl.range(h+332,24);
+            const Size offset=mdl.d(h+332),stride=mdl.d(h+252),base=mdl.d(h+324),pos=mdl.d(h+260);
+            if(mdl.d(h+336)!=count || stride>4096 || pos+12>stride) return;
+            mdl.range(offset,count,4);
+            mdx.range(base,count,stride);
+            const auto travel=std::clamp(mdl.f(h+344),0.f,.18f);
+            if(travel<.0001f) return;
+            const auto stiffness=std::clamp(mdl.f(h+348),.1f,10.f);
+            const auto period=std::clamp(mdl.f(h+352),1.f,20.f);
+            const auto frequency=std::clamp(62.83185f*std::sqrt(stiffness)/period,14.f,42.f);
+            V center{};
+            float total=0,pinned=0;
+            for(Size i=0;i<count;++i) {
+                const float weight=std::clamp(mdl.f(offset+i*4)/255.f,0.f,1.f);
+                if(weight<.0001f) {pinned=1;continue;}
+                pinned=std::max(pinned,1.f-weight);
+                center=center+mdx.vec(base+i*stride+pos)*weight;
+                total+=weight;
+                program.bindings[start+i].weights={1.f-weight,weight,0,0};
+            }
+            // Uniformly loose fringe meshes have no fixed edge. Give
+            // them a smaller range to keep the roots against the scalp.
+            const float limit=travel*std::max(pinned,.15f);
+            if(total>0) program.panels.push_back({index,start,start+count,center*(1.f/total),limit,frequency});
+        }
         return;
     }
     mdl.range(h+332,108);
@@ -866,12 +1003,15 @@ std::string placeable_clip(int animationState,bool open) {
 }
 
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
-    const Resources& db,const ModelSpec& spec) {
+    const Resources& db,const ModelSpec& spec,std::vector<Emitter>* activation) {
     using namespace motion;
     if(!cache) cache=std::make_shared<AnimationCache>(db);
     const std::array<std::string,5> key={lower(spec.body),lower(spec.head),lower(spec.rightHand),
                                          lower(spec.leftHand),lower(spec.mask)};
-    if(auto hit=cache->programs.find(key);hit!=cache->programs.end()) return hit->second;
+    if(auto hit=cache->programs.find(key);hit!=cache->programs.end()) {
+        if(activation && hit->second) schedule(*hit->second,*activation);
+        return hit->second;
+    }
     auto program=std::make_shared<Program>();
     std::vector<Bone> bind;
     Hooks hooks,face;
@@ -884,9 +1024,18 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
     }
     if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true,true);
     if(!key[4].empty() && face.mask!=absent) part(*cache,*program,db,key[4],bind,face.mask,nullptr,true,false,true);
+    need(program->count()<=65536,"Too many animation palette entries");
+    for(Size i=0;i<program->panels.size();++i) {
+        const auto& panel=program->panels[i];
+        for(Size j=panel.first;j<panel.end;++j) {
+            auto& link=program->bindings[j];
+            if(link.weights[1]>0) link.nodes[1]=static_cast<std::uint16_t>(program->jointCount()+i);
+        }
+    }
     bool hasMotion=false;
     for(const auto& p:program->parts) if(p.lib->parent || !p.lib->clips.empty()) hasMotion=true;
     if(!hasMotion) program.reset();
+    if(activation && program) schedule(*program,*activation);
     cache->programs.emplace(key,program);
     return program;
 }

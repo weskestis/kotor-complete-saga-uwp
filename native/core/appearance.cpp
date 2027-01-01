@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "appearance.hpp"
+#include "animation.hpp"
 #include "campaign.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -76,7 +77,8 @@ std::string Appearance::skin(const std::string& root,int variation) const {
 ModelSpec Appearance::model(const Campaign& game,const Entity& e) const {
     ModelSpec spec;
     int id=e.appearance;
-    if(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known){
+    if(e.kind==ObjectKind::Trigger&&((e.trap&&e.trap_known)||
+       (e.anim_time>0&&trap_motion::spent(e.animation)))){
         auto traps=db_.table("traps");
         if(row(traps,e.trap_type))spec.body=field(traps,e.trap_type,"model");
         if(!spec.body.empty()&&!exists(spec.body))spec.body.clear();

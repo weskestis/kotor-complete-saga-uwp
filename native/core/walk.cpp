@@ -166,6 +166,27 @@ struct WalkMesh::Mesh {
         }
     }
 
+    // An overlapping face can also cover a seam. The stepped corridor in
+    // the Tomb of Tulak Hord has duplicate slivers inside a larger face.
+    // Check both ends at the same height and require the midpoint strictly
+    // inside, so a parallel ledge or a separate floor is still a barrier.
+    static bool embedded(Vec3 a,Vec3 b,const WalkTriangle& t) {
+        auto inside=[&](Vec3 p,Vec3 q){
+            const auto side=delta(q,p);
+            const double tol=seam*std::sqrt(dot(side,side));
+            const double u=cross(side,delta(a,p)),v=cross(side,delta(b,p));
+            return u>=-tol&&v>=-tol&&u+v>2*tol;
+        };
+        if(!inside(t.a,t.b)||!inside(t.b,t.c)||!inside(t.c,t.a))return false;
+        const auto ab=delta(t.b,t.a),ac=delta(t.c,t.a);
+        auto level=[&](Vec3 p){
+            const auto v=delta(p,t.a);
+            const double rise=(cross(v,ac)*ab.z+cross(ab,v)*ac.z)/cross(ab,ac);
+            return std::abs(v.z-rise)<.01;
+        };
+        return level(a)&&level(b);
+    }
+
     // Remove portions shared by an oppositely directed walkable edge.
     // Matching intervals also handles steps and one long edge meeting
     // several shorter neighbours, without creating invisible barriers.
@@ -185,11 +206,15 @@ struct WalkMesh::Mesh {
         };
         auto box=around(a,0.001f);box.include(b);
         box.x0-=0.001f;box.y0-=0.001f;box.x1+=0.001f;box.y1+=0.001f;
+        bool covered=false;
         query(box,[&](const Face& f) {
             if(!budget--)throw std::runtime_error("Walkmesh has too many overlapping faces");
             const auto& t=f.t;
+            if(covered)return;
+            if(embedded(a,b,t)){covered=true;return;}
             adjacent(t.a,t.b);adjacent(t.b,t.c);adjacent(t.c,t.a);
         });
+        if(covered)return;
         std::sort(shared.begin(),shared.end());
         double start=0;
         auto emit=[&](double end) {

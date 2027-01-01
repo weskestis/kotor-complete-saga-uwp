@@ -473,6 +473,45 @@ void camera_collision() {
     auto portrait=movement.portrait({0,1.7f,0},1.8f,0);
     check(portrait.eye.y<2 && std::abs(portrait.eye.x)>.65f);
 }
+void mine_clips(const k1::Resources& db) {
+    for(const auto& model:{"v_mnfrag","v_mnplasma","v_mnstun","v_mngas","v_mndeadfall_1","v_mndeadfall_2"}) {
+        if(!db.has(model,2002)) continue;
+        k1::Geometry scene;
+        k1::append_model(scene,db,{model,"","",""},{});
+        auto& pose=scene.instances.front();
+        const auto& motion=scene.rigs.front().motion;
+        check(motion && motion->duration("activate")>1 && !scene.emitters.empty());
+        k1::materials::Particles particles;
+        const auto draw=[&](const std::string& clip,float t,float clock) {
+            pose.clip=clip;
+            pose.clipTime=t;
+            particles.draw(scene.emitters,scene.instances,{0,-3,1},{1,0,0},{0,0,1},{0,1,0},clock);
+            return particles.vertices.size();
+        };
+        for(const auto& clip:{"default","detect","deactivate"}) check(!draw(clip,.2f,99));
+        bool fired=false;
+        for(const auto& effect:scene.emitters) {
+            check(effect.activation && scene.textures.count(effect.texture));
+            const auto& schedule=*effect.activation;
+            check(std::is_sorted(schedule.begin(),schedule.end(),[](const auto& a,const auto& b){return a.time<b.time;}));
+            if(effect.explosion && !schedule.empty()) {
+                fired=true;
+                const auto& cues=motion->events("activate");
+                check(std::any_of(cues.begin(),cues.end(),[&](const auto& e){
+                    return e.name=="detonate" && e.at==schedule.front().time;
+                }));
+            }
+        }
+        const auto& name=scene.rigs.front().body;
+        check(fired==(name!="v_mndeadfall_1" && name!="v_mngas"));
+        const auto count=draw("activate",.4f,10);
+        check(count && count<k1::materials::Particles::limit);
+        const auto point=particles.vertices.front().position;
+        check(draw("activate",.4f,120)==count && point.x==particles.vertices.front().position.x);
+        if(name=="v_mndeadfall_1") check(scene.indices.empty() && draw("activate",4,120));
+        check(!draw("activate",20,120));
+    }
+}
 } // namespace
 
 void test_geometry() {
@@ -712,20 +751,21 @@ void test_geometry_pc(const std::filesystem::path& root) {
             rig.motion->sample(item,.4f,sample,rows.data());
             check(sample.modifiers.empty() || sample.modifiers.at(weapon).opacity!=0);
         }
-        auto check_bounds=[&]() {
-            for(const auto& part:actor.sections) {
-                if(part.object!=1) continue;
+        const auto check_bounds=[](const k1::Geometry& mesh,int actorIndex,const std::vector<k1::Bone>& palette) {
+            const auto& body=mesh.rigs.at(actorIndex);
+            for(const auto& part:mesh.sections) {
+                if(part.object!=actorIndex) continue;
                 k1::materials::SkinBounds bounds;
-                bounds.build(actor,part,rig);
+                bounds.build(mesh,part,body);
                 k1::Position center;
                 float radius=0;
-                check(bounds.sample(rows.data(),center,radius) && radius>0);
+                check(bounds.sample(palette.data(),center,radius) && radius>0);
                 for(std::size_t j=part.start;j<part.start+part.count;++j) {
-                    const auto index=actor.indices.at(j);
-                    const auto& link=rig.motion->influences().at(index-rig.first);
+                    const auto index=mesh.indices.at(j);
+                    const auto& link=body.motion->influences().at(index-body.first);
                     k1::Position point;
                     for(unsigned k=0;k<4;++k) {
-                        const auto v=rows.at(link.nodes[k]).point(actor.vertices[index]);
+                        const auto v=palette.at(link.nodes[k]).point(mesh.vertices[index]);
                         point=k1::materials::add(point,k1::materials::mul(v,link.weights[k]));
                     }
                     const auto separation=k1::materials::sub(point,center);
@@ -763,7 +803,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
             pose.clipTime=0;
             rig.motion->sample(pose,1,state,rows.data());
             rig.motion->sample(pose,2,state,rows.data());
-            check_bounds();
+            check_bounds(actor,1,rows);
             float height=0;
             for(std::size_t i=0;i<rig.motion->influences().size();++i) {
                 const auto& link=rig.motion->influences()[i];
@@ -827,7 +867,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
                     check(std::isfinite(camera.x+camera.y+camera.z+camera.roll+camera.yaw+camera.pitch));
                     rig.motion->sample(pose,t,state,rows.data());
                     if(shot!=9 && shot!=13) continue;
-                    check_bounds();
+                    check_bounds(actor,1,rows);
                     float highest=-10.f,lowest=10.f;
                     for(std::size_t i=0;i<actor.rigs[0].motion->influences().size();++i) {
                         const auto& link=rig.motion->influences()[i];
@@ -1019,6 +1059,40 @@ void test_geometry_pc(const std::filesystem::path& root) {
             check(beast.textures.count("c_drdastro02") && beast.textures.count("p_t3m3_01") &&
                   beast.textures.count("c_drdwar03") && beast.textures.count("w_rptnblstr_001"));
             check(!beast.textures.count("c_drdastro01") && !beast.textures.count("c_drdwar01"));
+            mine_clips(db);
+            const auto& cloth=*beast.rigs.at(1).motion;
+            check(cloth.count()==cloth.jointCount()+6 && rig.motion->count()==rig.motion->jointCount());
+            const auto run=[&](int hz) {
+                k1::MotionState cursor;
+                std::vector<k1::Bone> palette(cloth.count());
+                std::vector<k1::Position> trace;
+                k1::Instance pose;
+                pose.clip="run";
+                for(int i=0;i<=hz;++i) {
+                    float t=float(i)/hz;
+                    pose.origin.y=4*t;
+                    pose.yaw=.8f*std::sin(4*t);
+                    pose.clipTime=t;
+                    cloth.sample(pose,t,cursor,palette.data());
+                    if(i==hz/2) check_bounds(beast,1,palette);
+                    if(i%(hz/30)) continue;
+                    for(auto j=cloth.jointCount();j<cloth.count();++j) trace.push_back(palette[j].point({}));
+                }
+                check(cursor.springs.size()==6 && std::abs(cursor.springs.front().offset.y)>.001f);
+                pose.origin.y=100;
+                cloth.sample(pose,1.01f,cursor,palette.data());
+                for(const auto& panel:cursor.springs) check(k1::materials::dot(panel.offset,panel.offset)==0);
+                return trace;
+            };
+            const auto baseline=run(120);
+            for(auto hz:{30,60}) {
+                const auto trace=run(hz);
+                check(trace.size()==baseline.size());
+                for(std::size_t i=0;i<trace.size();++i) {
+                    const auto delta=k1::materials::sub(trace[i],baseline[i]);
+                    check(k1::materials::dot(delta,delta)<.003f*.003f);
+                }
+            }
         }
         k1::Geometry props;
         k1::append_models(props,db,{{{"dor_lhr01","","",""},{{20.f,20.12f,-1.275f},1.57079632f}},
