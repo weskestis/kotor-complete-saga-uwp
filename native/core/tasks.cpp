@@ -192,7 +192,7 @@ void Campaign::play_animation(Entity& actor,int id,float rate,float seconds){
         }
     }
 }
-bool Campaign::task_step(Task& task,float dt) {
+bool Campaign::task_step(Task& task,float dt,std::vector<Id>* timer_removals) {
     auto actor=get(task.owner);
     if(!actor)return true;
     // The combat AI can request a spell in response to a hit or at
@@ -221,7 +221,7 @@ bool Campaign::task_step(Task& task,float dt) {
         // An actor's own queued script waits through stun/fear. World
         // timers and cinematic events must still be delivered on time.
         if(n=="ActionDoCommand"&&!talk.cursor.active&&magic.stats(actor->id).disabled)return false;
-        execute(n,actor->id,task.event,task.action);return true;
+        execute(n,actor->id,task.event,task.action,timer_removals);return true;
     }
     if(n=="Listen"){
         if(actor->active&&!actor->dying)run(actor->on_dialogue,actor->id,task.event);
@@ -428,11 +428,13 @@ void Campaign::tick_tasks(float dt) {
     // Detach before dispatch. Commands are allowed to erase their own queue
     // and to add tasks to another object while the world is being updated.
     const auto limit=timers.size();
+    std::vector<Id> removals;
     for(std::size_t i=0;i<limit&&!timers.empty();++i) {
         auto task=std::move(timers.front());timers.pop_front();
         if(task.at>now){timers.push_back(std::move(task));continue;}
-        try{task_step(task,dt);}catch(const std::exception& e){report(task.type+" "+e.what());}
+        try{task_step(task,dt,&removals);}catch(const std::exception& e){report(task.type+" "+e.what());}
     }
+    for(auto id:removals)remove(id);
     std::vector<Id> owners;
     for(const auto& [id,q]:queues)if(!q.empty())owners.push_back(id);
     for(auto id:owners){

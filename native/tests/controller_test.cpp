@@ -188,5 +188,22 @@ void test_controller_pc(const std::filesystem::path& root){
          std::find(pad.list.begin(),pad.list.end(),stored)!=pad.list.end(),"Replaced roster slot");
     press(&Buttons::menu);
     need(g.party_member(stored)&&g.get(stored)->active&&!g.party_member(staged),"Confirm required slot");
+    // A companion ordered to stay with the leader should keep following
+    // when another combatant takes a shot, even after an earlier fight.
+    auto opponent=g.add(training);
+    auto& ally=g.entities.at(stored);
+    g.party_ai=0;
+    g.attack(opponent,stored);
+    need(ally.target==opponent,"Normal retaliation");
+    g.entities.at(opponent).target=0;
+    pad.show_actions();
+    press(&Buttons::left);
+    need(g.party_ai==2&&!ally.target,"Switching to Passive did not break pursuit");
+    g.attack(opponent,stored);
+    need(!ally.target&&ally.last_enemy==opponent,"Passive companion started a pursuit");
+    g.attack(stored,opponent);
+    need(ally.target==opponent,"Passive suppressed an explicit order");
+    press(&Buttons::right);
+    need(!g.party_ai,"Restore attack mode");
     std::cout<<"Controller replay passed through character creation, locker, equipment, party, first door and corridor.\n";
 }

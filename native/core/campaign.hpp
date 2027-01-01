@@ -220,11 +220,12 @@ private:
     int depth=0;
     bool began=false;
     void populate();
-    int execute(std::string script,Id self, EventInfo event, ncs::Continuation resume={});
+    int execute(std::string script,Id self, EventInfo event, ncs::Continuation resume={},
+                std::vector<Id>* timer_removals=nullptr);
     DialogCallbacks callbacks();
     void present();
     void process_talk();
-    bool task_step(Task& task,float dt);
+    bool task_step(Task& task,float dt,std::vector<Id>* timer_removals=nullptr);
     void play_animation(Entity& actor,int id,float rate,float seconds);
     int current_action(Id id) const;
     int perception(const Entity* source,const Entity* target) const;

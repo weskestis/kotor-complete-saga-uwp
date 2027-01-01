@@ -365,6 +365,49 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(before_throw-first.hp>=3 && before_throw-first.hp<=18);
   for(auto target:{&second,&third})require(target->hp>=82 && target->hp<=97);
  }
+ if(std::filesystem::exists(root/"modules"/"tat_m18ab.rim")){
+  // The bounty droid's damage script calls CancelCombat on the party
+  // and becomes neutral. Its normal dialogue must accept repairs now.
+  Campaign g(db,load_module(root,"tat_m18ab",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  g.code="tat_m18ab";g.begin();
+  auto id=g.add(g.module.spawn(ObjectKind::Creature,"vornsdroid",db.get()));
+  auto& droid=g.entities.at(id);
+  auto& pc=g.entities.at(g.leader);
+  droid.pose={248.16f,283.3f,0};
+  g.run(droid.on_spawn,id);
+  pc.pose=droid.pose;pc.pose.x-=1.3f;
+  g.attack(pc.id,id);
+  require(pc.last_enemy==id);
+  g.damage(id,droid.hp-15,pc.id);
+  require(!pc.target&&!pc.last_enemy&&droid.last_damager==pc.id&&droid.faction==5);
+  ncs::Call last;
+  last.self=id;last.name="GetLastAttacker";last.args={ncs::Value::obj(id)};
+  require(g.dispatch(last).object==pc.id);
+  for(int i=0;i<20;++i)g.tick(.1f);
+  require(g.interact(id));
+  for(int i=0;i<30&&!g.talk.cursor.active;++i)g.tick(.1f);
+  require(g.talk.cursor.active&&g.talk.data.resref=="tat18_vorndroid"&&g.faults.empty());
+ }
+ if(std::filesystem::exists(root/"modules"/"danm14ab.rim")){
+  Campaign g(db,load_module(root,"danm14ab",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  g.code="danm14ab";
+  // The scene clears four scripted droids by consecutive tag indices.
+  for(int i=0;i<4;++i)g.add(g.module.spawn(ObjectKind::Creature,"pdan_mwdroid",db.get()));
+  require(g.find("pdan_mwdroid",3));
+  g.run("k_pdan_cut05",Campaign::area);
+  require(!g.find("pdan_mwdroid")&&g.faults.empty());
+ }
+ if(std::filesystem::exists(root/"modules"/"ebo_m12aa.rim")){
+  Campaign g(db,load_module(root,"ebo_m12aa",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  g.code="ebo_m12aa";
+  g.story.numbers["ebo_gizka_plot"]=99;
+  for(int i=0;i<9;++i)g.add(g.module.spawn(ObjectKind::Creature,"g_gizka016",db.get()));
+  // The ship's OnModuleLoad schedules nine separate timer callbacks.
+  g.begin();
+  require(g.find("gizka",8));
+  for(int i=0;i<4;++i)g.tick(.1f);
+  require(!g.find("gizka")&&g.faults.empty());
+ }
  if(std::filesystem::exists(root/"modules"/"sta_m45ac.rim")){
   Campaign g(db,load_module(root,"sta_m45ac",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
   g.code="sta_m45ac";

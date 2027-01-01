@@ -633,7 +633,14 @@ void Control::actions(const Buttons& p){
     auto& game=*s.game;
     auto pc=game.get(game.leader);if(!pc)return;
     if(p.y){game.solo=!game.solo;return;}
-    if(p.left||p.right)game.party_ai=int(cycle(std::size_t(std::clamp(game.party_ai,0,2)),3,p.right?1:-1));
+    if(p.left||p.right){
+        game.party_ai=int(cycle(std::size_t(std::clamp(game.party_ai,0,2)),3,p.right?1:-1));
+        if(game.party_ai==2)for(auto id:game.story.party){
+            if(id==game.leader)continue;
+            if(auto it=orders.find(id);it!=orders.end()&&!it->second.empty())continue;
+            if(auto member=game.get(id))member->target=0;
+        }
+    }
     if(p.lb||p.rb)select(p.rb?1:-1);
     auto& queue=orders[pc->id];
     if(p.view){if(!queue.empty())queue.pop_back();return;}

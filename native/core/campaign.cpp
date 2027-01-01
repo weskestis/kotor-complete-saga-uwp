@@ -226,7 +226,8 @@ int Campaign::run(const std::string& script,Id self,EventInfo event) {
     if(script.empty()||script=="****"||script=="0")return 0;
     return execute(script,self,event);
 }
-int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuation resume) {
+int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuation resume,
+                      std::vector<Id>* timer_removals) {
     if(!get(self))return 0;
     if(depth>=24){report("Nested script limit");return 0;}
     const auto prior=context;
@@ -234,18 +235,29 @@ int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuati
     context=event;running=std::move(script);++depth;++scripts_run;
     int answer=0;
     bool retire_self=false;
+    std::vector<Id> removals;
     try {
         auto handler=[&](const ncs::Call& cmd){
             ++commands_run;
             if(observer)observer(running,cmd);
-            // A conversation owner can remove its staged copy and then
-            // transfer the party in the same script. Retire that owner
-            // when the active invocation returns, keeping the remaining
-            // commands valid and other object removals synchronous.
-            if(cmd.name=="DestroyObject"&&cmd.args.size()>1&&
-               cmd.args[0].object==self&&cmd.args[1].f<=0){
-                retire_self=true;
-                return ncs::Value::zero(cmd.result);
+            if(cmd.name=="DestroyObject"&&cmd.args.size()>1&&cmd.args[1].f<=0){
+                const auto id=cmd.args[0].object;
+                // Owners can still issue commands after destroying themselves.
+                if(id==self){
+                    retire_self=true;
+                    return ncs::Value::zero(cmd.result);
+                }
+                // Stock cleanup scripts enumerate a tag by increasing index
+                // while destroying the matches. Keep scene objects in the tag
+                // index until this script or batch of delayed calls returns.
+                // Equipment and party replacements must be visible immediately.
+                auto obj=get(id);
+                if(obj&&id>module_id&&obj->kind!=ObjectKind::Item&&!party_member(id)&&
+                   std::none_of(story.available.begin(),story.available.end(),
+                                [id](const auto& entry){return entry.second==id;})){
+                    (timer_removals?*timer_removals:removals).push_back(id);
+                    return ncs::Value::zero(cmd.result);
+                }
             }
             return dispatch(cmd);
         };
@@ -254,6 +266,7 @@ int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuati
         answer=result.value.i;
     } catch(const std::exception& e) { report(e.what()); }
     --depth;running=std::move(before);context=prior;
+    for(auto id:removals)remove(id);
     if(retire_self)remove(self);
     return answer;
 }

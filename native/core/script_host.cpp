@@ -865,6 +865,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         auto source=who(0);
         if(!source)return V::obj(0);
         auto other=get(source->last_enemy);
+        // A damage handler can cancel combat and then query who hit it.
+        // The damage event survives clearing the active hostile actor.
+        if(n=="GetLastAttacker"&&!source->last_enemy)other=get(source->last_damager);
         if(n=="GetLastHostileActor"&&(!other||other->dying||other->kind!=ObjectKind::Creature))return V::obj(0);
         return V::obj(other?other->id:0);
     }
@@ -892,7 +895,12 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             if(!e.removed&&e.active&&e.kind==ObjectKind::Creature&&e.faction==num(0))change(e);
         return done;
     }
-    if(n=="CancelCombat"){if(auto e=who(0))e->target=0;return done;}
+    if(n=="CancelCombat"){
+        // The dialogue AI checks the speaker's last hostile actor before
+        // accepting conversation, even after the actor becomes neutral.
+        if(auto e=who(0))e->last_enemy=e->target=0;
+        return done;
+    }
     if(n=="SetPartyAIStyle"){party_ai=num(0);return done;}
     if(n=="SetNPCAIStyle"){if(auto e=who(0))e->ai=num(1);return done;}
     if(n=="GetPartyAIStyle")return answer(party_ai);

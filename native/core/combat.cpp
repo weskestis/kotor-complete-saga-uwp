@@ -94,7 +94,10 @@ void Campaign::attack(Id source,Id target) {
     if(!a||a->kind!=ObjectKind::Creature||!b||a==b||a->dying||b->dying||!a->active||!b->active)return;
     if(a->target==target)return;
     a->target=target;a->last_enemy=target;b->last_enemy=source;
-    if(!b->target&&b->kind==ObjectKind::Creature)b->target=source;
+    // Passive companions still take the hit and receive OnPhysicalAttacked,
+    // but must not break formation to chase the attacker on their own.
+    const bool passive=party_ai==2&&target!=leader&&party_member(target);
+    if(!passive&&!b->target&&b->kind==ObjectKind::Creature)b->target=source;
     run(b->on_attacked,target,{source});
 }
 void Campaign::tick_combat(float dt) {
