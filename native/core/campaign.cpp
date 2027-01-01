@@ -162,9 +162,13 @@ void Campaign::begin() {
     const auto initial=next_id;
     run(module.on_load,module_id,{main_pc()});
     if(first)run(module.on_start,module_id,{main_pc()});
-    for(Id id=4;id<initial;++id) if(auto e=get(id);e&&!e->spawned) {
-        e->spawned=true;
-        run(e->on_spawn,id);
+    // Scene handles are sparse after a long campaign. Process the original
+    // actors in ID order, skipping anything spawned by an earlier callback.
+    for(auto it=entities.upper_bound(module_id);it!=entities.end()&&it->first<initial;++it){
+        auto& actor=it->second;
+        if(actor.removed||actor.spawned)continue;
+        actor.spawned=true;
+        run(actor.on_spawn,it->first);
     }
     run(module.on_client_enter,module_id,{main_pc()});
     // The whole party arrives together. Area scripts compare the arriving
@@ -198,8 +202,15 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     auto& cache=persistent[code];
     for(auto it=entities.begin();it!=entities.end();) {
         if(keep.count(it->first)){++it;continue;}
-        if(it->first==module_id||it->first==area||it->second.owner!=area)
+        // Removal invalidates a handle without reusing it. After the scene
+        // exits no script can still be using its backing record. Keep the ID
+        // retired and omit its data from the cache, including listen patterns.
+        if(it->second.removed){
+            listening.erase(it->first);
+            patterns.erase(it->first);
+        }else if(it->first==module_id||it->first==area||it->second.owner!=area){
             cache.emplace(it->first,std::move(it->second));
+        }
         it=entities.erase(it);
     }
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();

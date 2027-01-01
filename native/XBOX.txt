@@ -71,5 +71,8 @@ original game and earlier saves in their original location.
    folder before uninstalling or changing builds. Native saves use an
    evolving format. Retail PC saves and other ports use different formats.
 
-If testing a failure, record the area, action, last working slot, app version
-and exact message. Keep game files, keys, screenshots and saves private.
+If the app closes, look in LocalState for K1Startup.txt. After a relaunch,
+the earlier run is in K1Previous.txt. These short logs record milestones and
+error codes locally. They contain no dialogue, account names or save data.
+For gameplay problems, note the area, action, slot and exact message. Keep
+game files, keys, screenshots and saves private.

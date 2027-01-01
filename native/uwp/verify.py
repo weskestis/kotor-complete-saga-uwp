@@ -1,5 +1,6 @@
 """Check the packed application and its one x64 framework. Trust is checked by the installer."""
 from pathlib import Path
+from base64 import b64encode
 import hashlib
 import struct
 import sys
@@ -25,11 +26,36 @@ def pe64_appcontainer(exe):
     require(subsystem == 2 and flags & 0x1000, "Expected Windows GUI AppContainer")
 
 
+def block_map(package):
+    ns = "{http://schemas.microsoft.com/appx/2010/blockmap}"
+    root = ET.fromstring(package.read("AppxBlockMap.xml"))
+    require(root.get("HashMethod") == "http://www.w3.org/2001/04/xmlenc#sha256",
+            "Unexpected block map digest")
+    require(len(set(package.namelist())) == len(package.namelist()), "Duplicate package member")
+    mapped = set()
+    for item in root.findall(ns + "File"):
+        name = item.attrib["Name"].replace("\\", "/")
+        require(name not in mapped, "Duplicate file in block map")
+        mapped.add(name)
+        data = package.read(name)
+        require(len(data) == int(item.attrib["Size"]), "File length mismatch for " + name)
+        expected = [b.attrib["Hash"] for b in item.findall(ns + "Block")]
+        actual = [b64encode(hashlib.sha256(data[i:i+65536]).digest()).decode("ascii")
+                  for i in range(0, len(data), 65536)]
+        require(actual == expected, "Block integrity failed for " + name)
+    extra = {"[Content_Types].xml", "AppxMetadata/CodeIntegrity.cat",
+             "AppxSignature.p7x", "AppxBlockMap.xml"}
+    require(set(package.namelist()) - mapped <= extra and "AppxManifest.xml" in mapped,
+            "Incomplete block map")
+
+
 def check(app_path, dep_path, cer_path):
     source = ET.parse(Path(__file__).with_name("Package.appxmanifest"))
     expected = source.find(NS + "Identity").attrib
     with ZipFile(app_path) as app, ZipFile(dep_path) as dep:
-        require(app.testzip() is None, "Payload CRC failed")
+        for package in (app, dep):
+            require(package.testzip() is None, "Payload CRC failed")
+            block_map(package)
         xml = app.read("AppxManifest.xml")
         root = ET.fromstring(xml)
         identity = root.find(NS + "Identity")

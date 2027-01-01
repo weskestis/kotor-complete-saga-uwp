@@ -186,6 +186,25 @@ void test_save_pc(const fs::path& root) {
         auto bonus=cmd("EffectTemporaryHitpoints",{V::integer(8)});
         cmd("ApplyEffectToObject",{V::integer(1),bonus,V::obj(droid),V::real(.5f)});
         require(visit.magic.stats(droid).temporary_hp==8,"Temporary NPC bonus missing");
+        // Repeated scene changes retire temporary creature copies and
+        // their equipment. A live actor with the same tag must survive.
+        ObjectSpawn sample;
+        sample.kind=ObjectKind::Creature;
+        sample.tag="test_listener";sample.faction=5;
+        sample.hp=sample.max_hp=10;
+        sample.pose={3550,2900};
+        auto old=visit.add(sample);
+        auto old_item=visit.add_item(old,"g_w_shortswrd01");
+        auto live=visit.add(sample);
+        auto live_item=visit.add_item(live,"g_w_shortswrd01");
+        require(old_item&&live_item,"Test listener did not receive a weapon");
+        for(auto id:{old,live}){
+            visit.listening[id]=true;
+            visit.patterns[id][17]="test_pattern";
+        }
+        visit.get(live)->reputation[3]=27;
+        visit.get(live)->last_user=old;
+        visit.remove(old);
         visit.enter_module(load_module(root,"tar_m02ae",db.get()),"tar_m02ae","");
         visit.magic.tick(visit,.25f);
         require(!visit.get(droid)&&visit.magic.count(droid)==3,"Cached NPC lost its effects");
@@ -194,7 +213,29 @@ void test_save_pc(const fs::path& root) {
         auto reloaded=Campaign::restore(db,other);
         reloaded->magic.tick(*reloaded,.5f);
         reloaded->enter_module(std::move(base),"tar_m09aa","");
+        require(!reloaded->entities.count(old)&&!reloaded->entities.count(old_item)&&
+                !reloaded->patterns.count(old)&&!reloaded->listening.count(old),
+                "Deleted scene records survived save and re-entry");
+        auto actor=reloaded->get(live);
+        require(actor&&actor->last_user==old&&!reloaded->get(actor->last_user)&&
+                actor->faction==5&&actor->reputation.at(3)==27&&
+                reloaded->find(sample.tag)==live&&reloaded->owned(live,"g_w_shortswrd01")==live_item&&
+                reloaded->get(live_item)->owner==live&&reloaded->listening.at(live)&&
+                reloaded->patterns.at(live).at(17)=="test_pattern","Surviving object identity changed");
+        sample.pose.x=3500;
+        auto witness=reloaded->add(sample);
+        require(witness>live_item,"Recycled a retired handle");
+        ncs::Call jump;
+        jump.name="ActionJumpToObject";jump.self=witness;
+        jump.id=static_cast<std::uint16_t>(reloaded->actions.find(jump.name));
+        jump.args={V::obj(live),V::integer(1)};
+        reloaded->dispatch(jump);
+        auto queued=dir.root/"reentry.k1save";
+        reloaded->save(queued);
+        reloaded=Campaign::restore(db,queued);
         reloaded->tick(.25f);
+        require(reloaded->get(witness)&&reloaded->get(witness)->pose.x==3550,
+                "Queued action lost the original scene actor");
         require(reloaded->get(droid)&&reloaded->magic.count(droid)==2&&
                 !reloaded->magic.stats(droid).temporary_hp&&reloaded->magic.absorb(droid,5,4096)==0,
                 "Cached shield or temporary expiry changed after restore");

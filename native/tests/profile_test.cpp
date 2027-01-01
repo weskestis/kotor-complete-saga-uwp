@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "profile.hpp"
+#include "runtime_log.hpp"
 #include <fstream>
 #include <stdexcept>
 namespace {
@@ -7,6 +8,24 @@ void check(bool valid){if(!valid)throw std::runtime_error("Local profile test fa
 }
 void test_profile(const std::filesystem::path& scratch){
     using namespace k1;
+    RuntimeLog log;
+    log.begin(scratch,1,2,3,4);
+    log.mark("Ready");
+    log.begin(scratch,1,2,3,5);
+    for(int i=0;i<1500;++i)log.mark("Check",i);
+    {
+        std::ifstream old(scratch/"K1Previous.txt"),current(scratch/"K1Startup.txt");
+        std::string line;
+        check(std::getline(old,line)&&line=="K1 Native x64 1.2.3.4");
+        check(std::getline(old,line)&&line.find("Ready")!=std::string::npos);
+        check(std::getline(current,line)&&line=="K1 Native x64 1.2.3.5");
+        int count=0;
+        while(std::getline(current,line))++count;
+        check(count==1024);
+    }
+    log.begin(scratch/"missing-directory",1,2,3,6);
+    log.mark("Unavailable");
+    check(!std::filesystem::exists(scratch/"missing-directory"));
     Profile a;
     for(int i=0;i<30;++i){a.adjust(Profile::Speech,-1);a.adjust(Profile::Tilt,1);}
     check(!a.value(Profile::Speech)&&a.value(Profile::Tilt)==20);

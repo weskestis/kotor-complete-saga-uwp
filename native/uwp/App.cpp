@@ -12,6 +12,7 @@
 #include "pack.hpp"
 #include "save.hpp"
 #include "RoomView.hpp"
+#include "runtime_log.hpp"
 #include <Windows.h>
 #include <collection.h>
 #include <wrl/client.h>
@@ -300,6 +301,8 @@ using Clock=std::chrono::steady_clock;
 using k1::Panel;
 using k1::Buttons;
 struct Lab {
+    k1::RuntimeLog log;
+    bool pad_seen=false,movie_seen=false,voice_seen=false,audio_warning=false;
     std::unique_ptr<Screen> screen;
     std::unique_ptr<k1::Session> state;
     std::unique_ptr<k1::Chargen> hero;
@@ -392,14 +395,17 @@ struct Lab {
     void save_progress(const fs::path& path,bool automatic){
         try{
             state->game->save(path);
+            log.mark(automatic?"Autosave written":"Slot written");
             if(!automatic)tell("Game saved in slot "+to_string(slot));
         }catch(const std::exception& e){
+            log.mark("Save error");
             tell(string(automatic?"Autosave failed. ":"Save failed. ")+e.what());
         }
     }
     string last_area;
     void import_pc() {
         if(pending.valid())return;
+        log.mark("Checking game data");
         status.clear();progress->store(-1);
         pending=std::async(std::launch::async,[root=local,temp=scratch,pc=progress]{
             const auto full=k1::install_game(root,[&](int pct,const string&){pc->store(pct);});
@@ -422,7 +428,8 @@ struct Lab {
                 menu_resources();
             }
             page=Page::Title;row=0;
-        }catch(const std::exception& e){state.reset();status=e.what();}
+            log.mark(state->full()?"Game data ready":"Preview data only");
+        }catch(const std::exception& e){log.mark("Waiting for usable game data");state.reset();status=e.what();}
     }
     Buttons input(){
         auto now=Clock::now();dt=std::min(.083f,std::chrono::duration<float>(now-tick).count());tick=now;
@@ -559,6 +566,7 @@ struct Lab {
         camera.effect=video_effect;
     }
     void start(){
+        log.mark(page==Page::Start?"Starting character":"Loading save");
         silence();interrupted=false;playback.stop();playback.pause(false);
         screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
         preview.reset();preview_appearance=-1;preview_yaw=0;
@@ -590,6 +598,7 @@ struct Lab {
             return false;
         };
         game.flush_interface();last_area=game.code;
+        log.mark("Campaign ready");
         base_camera();
         movie_handoff=!game.movies.empty();
         if(movie_handoff){
@@ -654,7 +663,7 @@ struct Lab {
     }
     void adventure(Buttons p){
         auto& g=*state->game;
-        if(go_title){to_title();return;}
+        if(go_title){log.mark("Campaign complete");to_title();return;}
         movie_handoff=!g.movies.empty();
         if(credits.active()){
             if(p.menu||p.b)credits.cancel();
@@ -691,6 +700,7 @@ struct Lab {
         }
         if(last_area!=g.code){
             last_area=g.code;deferred_save=true;
+            log.mark("Area loaded");
         }
         if(deferred_save&&play->panel==Panel::Play&&!state->mini.active()&&g.can_save()){
             deferred_save=false;save_progress(local/"Saves"/"Autosave.k1save",true);
@@ -742,6 +752,10 @@ struct Lab {
     }
     void step(){
         auto p=input();
+        if(connected&&!pad_seen){log.mark("Gamepad detected");pad_seen=true;}
+        if(!voice_seen&&playback.speaking()){log.mark("Voice started");voice_seen=true;}
+        if(!movie_seen&&playback.picture()){log.mark("Movie decoded");movie_seen=true;}
+        if(!audio_warning&&!playback.warning().empty()){log.mark("Playback warning");audio_warning=true;}
         screen->scroll_by=-p.pitch*dt*502.f;
         if(p.up||p.down||p.lb||p.rb||p.b||p.a)screen->scroll_offset=0;
         if(!state){if(p.a)import_pc();return;}
@@ -1334,6 +1348,7 @@ struct Lab {
                 g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,camera,&state->geometry.instances);
             }
         }catch(const std::exception& e){
+            log.mark("Frame error");
             if(state)to_title();
             tell(e.what());notice=12;
         }
@@ -1388,14 +1403,33 @@ public:
     virtual void Load(Platform::String^) {}
     virtual void Run() {
         Lab lab;
+        auto v=Package::Current->Id->Version;
+        lab.log.begin(lab.local,v.Major,v.Minor,v.Build,v.Revision);
+        lab.log.mark("Starting graphics");
+        try{
         auto window=CoreWindow::GetForCurrentThread();
         lab.screen=std::make_unique<Screen>(window);
+        lab.log.mark("Graphics ready");
         lab.import_pc(); app_=&lab;
+        bool presented=false;
         while(!closed_) {
             window->Dispatcher->ProcessEvents(visible_?CoreProcessEventsOption::ProcessAllIfPresent:
                                                  CoreProcessEventsOption::ProcessOneAndAllPending);
             if(!visible_||closed_) continue;
-            if(!lab.frame()) {lab.screen.reset();lab.screen=std::make_unique<Screen>(window);}
+            if(!lab.frame()) {
+                lab.log.mark("Recreating graphics device");
+                lab.screen.reset();lab.screen=std::make_unique<Screen>(window);
+                presented=false;
+            }else if(!presented){
+                lab.log.mark("Frame presented");
+                presented=true;
+            }
+        }
+        lab.log.mark("Closed");
+        }catch(Platform::Exception^ e){
+            lab.log.mark("Windows error",e->HResult);app_=nullptr;throw;
+        }catch(...){
+            lab.log.mark("Native failure");app_=nullptr;throw;
         }
         lab.silence();app_=nullptr;
     }

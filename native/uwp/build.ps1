@@ -52,6 +52,33 @@ try {
     Copy-Item -LiteralPath $packages[0].FullName -Destination $msix
     & "$sdk\makeappx.exe" unpack /p $msix /d "$work\unpacked" /o
     if ($LASTEXITCODE) { throw 'SDK could not unpack the signed MSIX.' }
+    # Authenticate both embedded signatures without installing a temporary
+    # developer root in the runner's trust store. The console checks trust.
+    Add-Type -AssemblyName System.Security.Cryptography.Pkcs
+    foreach ($package in @($msix,$dep.FullName)) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($package)
+        try {
+            $entry = $archive.GetEntry('AppxSignature.p7x')
+            if (!$entry) { throw 'Missing signature file' }
+            $stream = $entry.Open()
+            $sig = [IO.MemoryStream]::new()
+            try {
+                $stream.CopyTo($sig)
+                $bytes = $sig.ToArray()
+            } finally { $sig.Dispose(); $stream.Dispose() }
+        } finally { $archive.Dispose() }
+        if ($bytes.Length -lt 5 -or [Text.Encoding]::ASCII.GetString($bytes,0,4) -ne 'PKCX') {
+            throw 'Invalid signature file'
+        }
+        $signed = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+        $signed.Decode([byte[]]($bytes[4..($bytes.Length-1)]))
+        if ($signed.SignerInfos.Count -lt 1) { throw 'Missing package signer' }
+        $signed.CheckSignature($true)
+        if ($package -eq $msix -and $signed.SignerInfos[0].Certificate.Thumbprint -ne $cert.Thumbprint) {
+            throw 'Unexpected application signer'
+        }
+        Write-Host "Verified embedded signature in $([IO.Path]::GetFileName($package))"
+    }
     & python (Join-Path $PSScriptRoot 'verify.py') $msix $dep.FullName $public
     if ($LASTEXITCODE) { throw 'Packaged application validation failed.' }
     # Run the same renderer and packaged shaders on WARP without a game installation.
