@@ -63,13 +63,63 @@ void test_profile(const std::filesystem::path& scratch){
     check(mode.width==3840&&mode.height==2160&&mode.ui_dpi()==192&&mode.hz==120&&
           !mode.interval&&mode.counter&&b.value(Profile::Music)==6);
     std::ofstream(path)<<"K1PROFILE3 1 2 3 4 10 10 0 1 1 3 0 1 0\n";
-    b.load(path);check(b.value(Profile::Music)==6&&b.value(Profile::Resolution)==2);
+    b.load(path);check(b.value(Profile::Music)==6&&b.value(Profile::Resolution)==3);
     DisplayMode::safe_mode(b);
     DisplayMode::safe_mode(b);
     check(DisplayMode::from(b).conservative()&&b.value(Profile::Music)==6&&
           b.value(Profile::Challenge)==2&&b.movies.front().available&&b.value(Profile::FrameCounter));
     std::ofstream(path)<<"K1PROFILE1 3 5 7 4 9 9 1 0\n01a\n";
-    b.load(path);check(b.value(Profile::Resolution)==0&&b.value(Profile::Challenge)==1);
+    b.load(path);check(DisplayMode::from(b).conservative()&&b.value(Profile::Challenge)==1);
+    for(int old=0;old<3;++old){
+        std::ofstream(path)<<"K1PROFILE3 1 2 3 4 10 10 0 1 1 "<<old<<" 1 0 1\n01\n02\n";
+        Profile migrated;
+        migrated.movies.push_back({"01","Clip","",0,false});
+        migrated.load(path);
+        auto m=DisplayMode::from(migrated);
+        check(m.height==(old==0?1080u:old==1?1440u:2160u)&&m.hz==120&&!m.interval&&
+              m.counter&&!m.classic&&m.safe_percent==100&&migrated.movies.front().available);
+        migrated.adjust(Profile::AspectRatio,1);
+        migrated.adjust(Profile::SafeArea,1);
+        check(migrated.save(path));
+        Profile again;
+        again.movies=migrated.movies;again.movies.front().available=false;
+        again.load(path);
+        m=DisplayMode::from(again);
+        check(m.classic&&m.safe_percent==95&&again.movies.front().available&&m.counter);
+        again.defaults();
+        check(again.movies.front().available&&!DisplayMode::from(again).classic&&
+              DisplayMode::from(again).safe_percent==100);
+    }
+    Profile screen;
+    screen.adjust(Profile::Resolution,-1);
+    for(const unsigned height:{720u,1080u,1440u,2160u}){
+        for(int ratio=0;ratio<2;++ratio){
+            for(int margin=0;margin<3;++margin){
+                auto d=DisplayMode::from(screen);
+                check(d.height==height&&d.width*9==d.height*16&&d.classic==(ratio==1)&&
+                      d.safe_percent==100u-5u*margin);
+                UiViewport ui(d);
+                const auto close=[](float a,float b){return std::abs(a-b)<.001f;};
+                check(close(d.ui_dpi()/96.f*1080,height)&&close(ui.x(960),960)&&close(ui.y(540),540));
+                check(ui.x(0)>=ui.inset&&ui.y(0)>=0&&ui.x(1920)<=1920-ui.inset&&ui.y(1080)<=1080);
+                check(close(ui.x(250)-ui.x(100),ui.y(250)-ui.y(100)));
+                check(close(ui.x(1830)+ui.x(90),1920)&&close(ui.y(1015)+ui.y(65),1080));
+                for(unsigned w:{640u,854u,1120u}){
+                    auto r=ui.movie(w,480);
+                    check(close(r.left+r.right,1920)&&close(r.top+r.bottom,1080)&&
+                          r.left>=ui.inset-.001f&&r.top>=-.001f&&close((r.right-r.left)/(r.bottom-r.top),w/480.f));
+                }
+                float x=0,y=0;
+                check(ui.project(1,.5f,2,90,0,0,x,y)&&close(ui.x(x),1230)&&close(ui.y(y),405));
+                check(ui.project(1,.5f,2,90,1.57079633f,.1f,x,y)&&close(ui.x(x),1191)&&close(ui.y(y),810));
+                check(!ui.project(0,0,-1,60,0,0,x,y)&&!ui.project(20,0,1,75,0,0,x,y));
+                screen.adjust(Profile::SafeArea,1);
+            }
+            screen.adjust(Profile::SafeArea,-1);screen.adjust(Profile::SafeArea,-1);
+            screen.adjust(Profile::AspectRatio,1);
+        }
+        screen.adjust(Profile::Resolution,1);
+    }
     for(auto hz:{60u,120u}){
         RefreshMeter refresh;
         refresh.sample(10000000,0xfffffff0u,10000000);

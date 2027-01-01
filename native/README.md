@@ -2,7 +2,7 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.5.1.3
+## Series X build 0.5.2.0
 
 Import checks both RIM files for all 117 English PC 1.03 modules. An opening-only folder or a missing later pair no longer hides a usable game archive or a complete recovery installation. Opening dialogue can resolve its shared script even if the next area is stored at the top level. Nonempty files in a manual installation are checked for presence, while the archive importer verifies file checksums during extraction.
 
@@ -10,7 +10,11 @@ The title screen supports X to continue the most recent readable save. Existing 
 
 During a controller test with movies and spoken dialogue enabled, the app reached Taris from character creation, finished the apartment raid and reopened the save from the title screen. The test used the PC data and a simulated mixer. Defeated enemies with no items to take can no longer steal focus from the security locker. Device recreation now releases the old swap chain and flushes the context before attaching a replacement.
 
-Press RB in Options to open the display page. Select a 1080p, 1440p or 2160p render target, a 60 or 120 FPS target, vertical sync and an optional counter. The counter measures app frames and shows refresh timing separately when the swap chain supplies it. The console and display determine the output signal.
+Press RB in Options at the title screen or while paused. Choose 16:9 Widescreen (default) or 4:3 Classic and adjust the UI safe area to 100%, 95% or 90%. Check the corner marks before pressing B to apply. Render targets include 720p, 1080p, 1440p and 2160p. The frame counter measures app frames and shows refresh timing separately when the swap chain supplies it. The console and display determine the output signal.
+
+Widescreen uses a full-width perspective. Classic masks the sides of the same vertical field of view. A single transform scales the interface uniformly around the center. Movies fit inside the selected aspect and keep their proportions. Camera projection compensates for the UI transform to keep turret markers on target. Earlier profiles retain their resolution, settings and movie unlocks when upgraded. The native campaign save format is unchanged.
+
+Menus now fit long labels within their columns, indicate which part of a long list is visible and separate notifications from selections. The map legend can scroll through every visible note. The galaxy preview follows the highlighted destination even when the list excludes locked planets. The Windows graphics tests draw pause and display screens using DirectWrite and Direct2D on WARP, then check pixel locations for all 24 display combinations.
 
 The Undercity cleanup script now keeps its raw object tags off the HUD. This build also updates campaign truces, NPC door checks, reflected damage, dialogue eye contact, voice selection, camera fallback and audio recovery after suspension. The renderer batches compatible opaque sections, builds missing mip levels, respects cutout shadows and loads the swoop dashboard prompt from the GUI texture pack.
 

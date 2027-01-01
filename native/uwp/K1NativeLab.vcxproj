@@ -90,6 +90,7 @@
       <DeploymentContent>true</DeploymentContent>
     </None>
     <ClInclude Include="RoomView.hpp" />
+    <ClInclude Include="Overlay.hpp" />
     <None Include="RoomFrame.hlsli" />
     <FxCompile Include="RoomMeshVS.hlsl">
       <ShaderType>Vertex</ShaderType>

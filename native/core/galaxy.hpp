@@ -13,6 +13,13 @@ class GalaxyMap {
 public:
     bool begin(Campaign&,const ncs::Call&);
     bool active() const {return open_;}
+    // The menu excludes the current and locked planets. Use the same ID
+    // as choose() so a preview always matches the highlighted destination.
+    const Planet* preview(std::size_t index) const {
+        if(!open_||index>=choices_.size()||choices_[index]<0)return nullptr;
+        for(const auto& planet:planets)if(planet.id==choices_[index])return &planet;
+        return nullptr;
+    }
     bool choose(Campaign&,std::size_t index);
     void cancel(Campaign&);
     std::string title,text;

@@ -1,4 +1,4 @@
-K1 Native   |   Xbox Developer Mode   |   x64   |   0.5.1.3
+K1 Native   |   Xbox Developer Mode   |   x64   |   0.5.2.0
 
 This is an in-development port for the English PC game. It requires your own
 game data. The installer and dependency contain no game files. Keep your
@@ -52,7 +52,17 @@ original game and earlier saves in their original location.
 
    Press RB in Options to open Display and performance. Use Up or Down to
    select a setting and Left or Right to change it. B applies your choices.
-   The default is 1080p, a 60 FPS target and vertical sync. Try 1440p or
+   The default is 16:9 Widescreen, 1080p, 60 FPS with vertical sync.
+   Open Options from the title or pause menu, then press RB. Set Aspect
+   ratio to 16:9 for a widescreen TV. 4:3 Classic adds side bars without
+   distorting the picture. Movies keep their own proportions.
+
+   If your TV cuts off an edge, highlight UI safe area. Try 95% or 90%
+   until all four corner marks are visible. Aspect and margins preview
+   immediately. B saves and returns. The setting applies to the menus,
+   map, dialogue, HUD and minigames. Changing it leaves your saves alone.
+
+   Try 720p to reduce rendering load. Choose 1440p or
    2160p for higher render resolution. For a higher frame rate, start at
    1080p with the 120 FPS target and enable the frame counter. Try 4K
    after checking movement and combat. Y resets both options pages.

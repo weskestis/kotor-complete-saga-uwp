@@ -1,23 +1,61 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "profile.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 namespace k1 {
 struct DisplayMode {
     unsigned width=1920,height=1080,hz=60,interval=1;
-    bool counter=false;
+    bool counter=false,classic=false;
+    unsigned safe_percent=100;
     static DisplayMode from(const Profile& p) {
-        const unsigned widths[]={1920,2560,3840};
+        const unsigned widths[]={1280,1920,2560,3840};
         auto w=widths[p.value(Profile::Resolution)];
         return {w,w/16*9,p.value(Profile::FrameLimit)?120u:60u,
-                p.value(Profile::VSync)?1u:0u,p.value(Profile::FrameCounter)!=0};
+                p.value(Profile::VSync)?1u:0u,p.value(Profile::FrameCounter)!=0,
+                p.value(Profile::AspectRatio)!=0,100u-5u*p.value(Profile::SafeArea)};
     }
     float ui_dpi() const {return width/20.f;}
     bool conservative() const {return width==1920&&hz==60&&interval==1;}
     static void safe_mode(Profile& p) {
-        while(p.value(Profile::Resolution))p.adjust(Profile::Resolution,-1);
+        while(p.value(Profile::Resolution)>1)p.adjust(Profile::Resolution,-1);
+        if(!p.value(Profile::Resolution))p.adjust(Profile::Resolution,1);
         if(p.value(Profile::FrameLimit))p.adjust(Profile::FrameLimit,-1);
         if(!p.value(Profile::VSync))p.adjust(Profile::VSync,1);
+    }
+};
+// Logical units before the render target DPI. A single uniform transform
+// covers text, bitmaps, clipping rectangles and controls, including pause.
+// A centered 4:3 gate keeps the same vertical field of view as widescreen.
+struct UiViewport {
+    static constexpr float width=1920, height=1080;
+    float inset=0,scale=1;
+    explicit UiViewport(const DisplayMode& mode):
+        inset(mode.classic?240.f:0.f),
+        scale((1.f-2*inset/width)*mode.safe_percent*.01f) {}
+    float x(float u) const {return width*.5f+(u-width*.5f)*scale;}
+    float y(float v) const {return height*.5f+(v-height*.5f)*scale;}
+    float content_width() const {return width-2*inset;}
+    float aspect() const {return content_width()/height;}
+    struct Rect {float left,top,right,bottom;};
+    Rect movie(unsigned w,unsigned h) const {
+        if(!w||!h)return {};
+        const float factor=std::min(content_width()/w,height/h);
+        const float dx=(width-w*factor)*.5f,dy=(height-h*factor)*.5f;
+        return {dx,dy,width-dx,height-dy};
+    }
+    // The 3D image is independent of the TV margin. Convert the projected
+    // position back to the UI canvas before drawing its targeting brackets.
+    bool project(float horizontal,float vertical,float depth,float fov,float roll,
+                 float lensShift,float& u,float& v) const {
+        if(!(depth>.05f))return false;
+        const float focal=height*.5f/(depth*std::tan(std::clamp(fov,1.f,160.f)*.00872664626f));
+        const float c=std::cos(roll),s=std::sin(roll);
+        u=width*.5f+(focal*(horizontal*c+vertical*s)+width*.5f*lensShift)/scale;
+        v=height*.5f-focal*(vertical*c-horizontal*s)/scale;
+        return x(u)>inset+26*scale&&x(u)<width-inset-26*scale&&
+               y(v)>26*scale&&y(v)<height-26*scale;
     }
 };
 // Advance from the previous deadline to avoid drift. Never simulate missed

@@ -21,6 +21,8 @@ static void need(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+#include "OverlaySmoke.hpp"
+
 // Deliberately use two distinct matrix rows and non-unit weights. Their
 // weighted sum is the translation used by the separate instance check.
 struct TestMotion final:k1::Motion {
@@ -79,6 +81,8 @@ int wmain(int argc, wchar_t** argv) try {
     ComPtr<ID3D11DeviceContext> context;
     need(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
              nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "WARP unavailable");
+
+    overlay_test(device.Get(),context.Get());
 
     // An asymmetrical near panel to the right and a larger, farther wall.
     k1::Geometry mesh;

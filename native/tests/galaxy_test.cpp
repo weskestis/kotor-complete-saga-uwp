@@ -31,17 +31,29 @@ void test_galaxy_pc(const std::filesystem::path& root) {
     g.interact(terminal);
     check(map.active() && map.current==3 && map.destination==-1 && map.planets.size()>=5);
     check(find(32211)==map.options.size() && find(32218)==map.options.size());
+    auto check_previews=[&]{
+        check(!map.options.empty());
+        for(std::size_t i=0;i+1<map.options.size();++i){
+            auto planet=map.preview(i);
+            check(planet && planet->selectable && planet->id!=map.current && planet->name==map.options[i]);
+        }
+        check(!map.preview(map.options.size()-1) && !map.preview(map.options.size()));
+    };
+    check_previews();
     auto tatooine=find(32216);
+    check(map.preview(tatooine) && map.preview(tatooine)->id==4);
     check(tatooine<map.options.size() && map.choose(g,tatooine));
     check(map.destination==4 && !map.text.empty() && g.transition.module.empty());
+    check(map.preview(0) && map.preview(0)->id==4 && !map.preview(1));
     map.cancel(g);
     check(map.active() && g.selected_planet==-1 && map.destination==-1);
     map.cancel(g);
-    check(!map.active() && !g.story.numbers.count("k_future_planet"));
+    check(!map.active() && !map.preview(0) && !g.story.numbers.count("k_future_planet"));
     g.interact(terminal);
     check(map.choose(g,find(32216)));
     g.planet_selectable[4]=false;
     check(!map.choose(g,0) && g.transition.module.empty() && find(32216)==map.options.size());
+    check_previews();
     map.cancel(g);
     g.interact(terminal);
     check(map.choose(g,find(32216)));

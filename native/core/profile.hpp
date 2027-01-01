@@ -13,7 +13,7 @@ class Profile {
 public:
     // Append new preferences so older unlock lists remain readable.
     enum Option {Music,Speech,Effects,Video,Turn,Tilt,Invert,Rumble,Challenge,
-                 Resolution,FrameLimit,VSync,FrameCounter,Count};
+                 Resolution,FrameLimit,VSync,FrameCounter,AspectRatio,SafeArea,Count};
     int value(Option n) const {return levels.at(n);}
     float scale(Option n) const {return .1f*value(n);}
     void adjust(Option n,int direction);
@@ -24,7 +24,7 @@ public:
     bool unlock(std::string ref);
     std::vector<MovieEntry> movies;
 private:
-    std::array<int,Count> levels={{10,10,10,10,10,10,0,1,1,0,0,1,0}};
+    std::array<int,Count> levels={{10,10,10,10,10,10,0,1,1,1,0,1,0,0,0}};
     std::set<std::string> seen;
 };
 }

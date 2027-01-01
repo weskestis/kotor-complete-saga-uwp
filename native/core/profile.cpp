@@ -16,7 +16,8 @@ std::string canonical(std::string ref){
 int maximum(int n){
     if(n<Profile::Turn)return 10;
     if(n<Profile::Invert)return 20;
-    return n==Profile::Challenge||n==Profile::Resolution?2:1;
+    if(n==Profile::Resolution)return 3;
+    return n==Profile::Challenge||n==Profile::SafeArea?2:1;
 }
 int minimum(int n){return n==Profile::Turn||n==Profile::Tilt?2:0;}
 }
@@ -33,11 +34,17 @@ void Profile::load(const fs::path& path){
     std::string tag;
     if(!(f>>tag))return;
     const int count=tag=="K1PROFILE1"?Challenge:tag=="K1PROFILE2"?Resolution:
-                    tag=="K1PROFILE3"?Count:0;
+                    tag=="K1PROFILE3"?AspectRatio:tag=="K1PROFILE4"?Count:0;
     if(!count)return;
     auto settings=Profile{}.levels;
     for(int i=0;i<count;++i)
         if(!(f>>settings[i])||settings[i]<minimum(i)||settings[i]>maximum(i))return;
+    // Version 3 had no 720p entry. Keep the original display mode and
+    // never consume numeric movie IDs as newly appended preferences.
+    if(count==AspectRatio){
+        if(settings[Resolution]>2)return;
+        ++settings[Resolution];
+    }
     std::set<std::string> unlocked;
     while(f>>tag){
         if(tag.size()>16||tag.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-")!=tag.npos||
@@ -56,7 +63,7 @@ bool Profile::save(const fs::path& path) const {
     }
     if(ec||fs::is_symlink(fs::symlink_status(tmp,ec)))return false;
     std::ofstream f(tmp,std::ios::trunc);
-    f<<"K1PROFILE3\n";
+    f<<"K1PROFILE4\n";
     for(auto x:levels)f<<x<<" ";
     f<<"\n";
     for(auto& ref:seen)f<<ref<<"\n";

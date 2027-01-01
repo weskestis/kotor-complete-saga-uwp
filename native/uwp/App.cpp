@@ -9,6 +9,7 @@
 #include "Playback.hpp"
 #include "profile.hpp"
 #include "display.hpp"
+#include "Overlay.hpp"
 #include <thread>
 #include "install.hpp"
 #include <atomic>
@@ -43,29 +44,15 @@ using namespace Windows::Storage;
 using namespace Windows::UI::Core;
 namespace fs = std::filesystem;
 namespace {
-constexpr unsigned W=1920, H=1080;
-constexpr unsigned paper=0xe5f0f4, dim=0x92adbd, mint=0x63e2cd, gold=0xffc279, bg=0x071424;
-void check(HRESULT h) { if (FAILED(h)) throw Platform::Exception::CreateException(h); }
+using namespace k1::ui;
 using std::to_string;
 using std::string;
 string sign(int v) { return (v>0?"+":"")+to_string(v); }
-std::wstring wide(const string& s) {
-    const int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,nullptr,0);
-    if(n<2) return L"";
-    std::wstring u(n,L'\0');
-    MultiByteToWideChar(CP_UTF8,0,s.c_str(),-1,&u[0],n);
-    u.pop_back();
-    return u;
-}
-struct Screen {
+struct Screen : Overlay {
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<IDXGISwapChain1> chain;
     ComPtr<ID3D11RenderTargetView> target;
-    ComPtr<ID2D1DeviceContext> d2;
-    ComPtr<IDWriteFactory> fonts;
-    ComPtr<ID2D1SolidColorBrush> brush;
-    std::map<int,ComPtr<IDWriteTextFormat>> formats;
     k1::RoomView rooms;
     k1::DisplayMode display;
     void bind_target() {
@@ -121,25 +108,7 @@ struct Screen {
         check(f->CreateDevice(dx.Get(),&device));
         check(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&d2));
         bind_target();
-        check(d2->CreateSolidColorBrush(D2D1::ColorF(paper),&brush));
-        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
-            reinterpret_cast<IUnknown**>(fonts.GetAddressOf())));
-    }
-    void fill(float x,float y,float w,float h,unsigned c,float a=1.f) {
-        brush->SetColor(D2D1::ColorF(c,a));
-        d2->FillRectangle(D2D1::RectF(x,y,x+w,y+h),brush.Get());
-    }
-    void label(float x,float y,int size,unsigned color,const string& s,float width=1580) {
-        auto& fmt=formats[size];
-        if (!fmt) {
-            check(fonts->CreateTextFormat(L"Segoe UI",nullptr,size>=32?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(size),L"en-US",&fmt));
-            fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        }
-        brush->SetColor(D2D1::ColorF(color));
-        const auto u=wide(s);
-        d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),
-                     D2D1::RectF(x,y,x+width,y+size*1.7f),brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        init_text();
     }
     ComPtr<ID2D1Bitmap1> video;
     UINT videoW=0,videoH=0;
@@ -153,77 +122,11 @@ struct Screen {
             check(d2->CreateBitmap(D2D1::SizeU(videoW,videoH),nullptr,0,&props,video.GetAddressOf()));
         }
         check(video->CopyFromMemory(nullptr,frame.bgra.data(),videoW*4));
-        float scale=std::min(float(W)/videoW,float(H)/videoH);
-        float x=(W-videoW*scale)/2,y=(H-videoH*scale)/2;
-        auto box=D2D1::RectF(x,y,W-x,H-y);
+        auto r=viewport.movie(videoW,videoH);
+        auto box=D2D1::RectF(r.left,r.top,r.right,r.bottom);
+        d2->SetTransform(D2D1::Matrix3x2F::Identity());
         d2->DrawBitmap(video.Get(),&box,1,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
-    }
-    struct TextBox {
-        ComPtr<IDWriteTextLayout> layout;
-        float pixels=0;
-    };
-    std::map<std::pair<int,string>,TextBox> layouts;
-    float scroll_offset=0,scroll_by=0;
-    string scrolling;
-    TextBox measure(int size,const string& text,float width){
-        if(text.empty())return {};
-        const auto key=std::make_pair(size*10000+int(width),text);
-        if(auto it=layouts.find(key);it!=layouts.end())return it->second;
-        if(layouts.size()>=96)layouts.clear();
-        auto& fmt=formats[-size];
-        if(!fmt){
-            check(fonts->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(size),L"en-US",&fmt));
-            check(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP));
-        }
-        auto u=wide(text);
-        auto& box=layouts[key];
-        check(fonts->CreateTextLayout(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),
-                                      width,32000.f,box.layout.GetAddressOf()));
-        DWRITE_TEXT_METRICS stats{};
-        check(box.layout->GetMetrics(&stats));
-        box.pixels=std::ceil(stats.height);
-        return box;
-    }
-    void paragraph(float x,float y,int size,unsigned color,const string& s,float width,float height,bool scroll=false){
-        if(s.empty())return;
-        auto box=measure(size,s,width);
-        float offset=0;
-        if(scroll){
-            if(s!=scrolling){scroll_offset=0;scrolling=s;}
-            auto limit=std::max(0.f,box.pixels-height);
-            offset=scroll_offset=std::clamp(scroll_offset+scroll_by,0.f,limit);
-            if(limit>0){
-                float thumb=std::max(12.f,height*height/box.pixels);
-                fill(x+width+8,y,3,height,0x294755);
-                fill(x+width+7,y+(height-thumb)*offset/limit,5,thumb,mint);
-            }
-        }
-        brush->SetColor(D2D1::ColorF(color));
-        d2->PushAxisAlignedClip(D2D1::RectF(x,y,x+width,y+height),D2D1_ANTIALIAS_MODE_ALIASED);
-        d2->DrawTextLayout(D2D1::Point2F(x,y-offset),box.layout.Get(),brush.Get());
-        d2->PopAxisAlignedClip();
-    }
-    void centered(float y,int size,unsigned color,const string& s,float center=W/2.f,float width=W-246.f){
-        auto& fmt=formats[500+size];
-        if(!fmt){
-            check(fonts->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(size),L"en-US",&fmt));
-            check(fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
-        }
-        auto u=wide(s);
-        brush->SetColor(D2D1::ColorF(color));
-        d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),D2D1::RectF(center-width*.5f,y,center+width*.5f,y+58),
-            brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
-    }
-    void choice(float x,float y,float w,const string& s,bool focus,bool enabled=true){
-        if(focus){fill(x,y,w,54,0x163b4b,.96f);fill(x,y,5,54,mint);}
-        label(x+19,y+6,29,enabled?(focus?mint:paper):dim,s,w-32);
-    }
-    void divider(float x,float y,float width){fill(x,y,width,1,0x406475);}
-    void meter(float x,float y,float w,int value,int total,unsigned color){
-        fill(x,y,w,8,0x22384b);
-        fill(x,y,w*std::clamp(float(value)/std::max(1,total),0.f,1.f),8,color);
+        apply_ui();
     }
     std::unique_ptr<k1::TextureSource> icons;
     std::map<string,ComPtr<ID2D1Bitmap1>> art;
@@ -282,6 +185,7 @@ struct Screen {
         auto box=D2D1::RectF(x,y,x+w,y+h);
         d2->DrawBitmap(cache.image.Get(),&box,miniView?.84f:1.f,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
         int count=0;
+        string legend;
         const k1::MapMarker* lead=nullptr;
         for(auto& m:frame.markers){
             if(m.x<0||m.y<0||m.x>1||m.y>1)continue;
@@ -294,17 +198,22 @@ struct Screen {
                 ++count;
                 fill(xx-11,yy-12,27,28,0x164655);
                 label(xx-8,yy-12,18,paper,to_string(count),26);
-                if(count<=12)label(1212,272+46.f*(count-1),24,mint,to_string(count)+"     "+m.text,544);
+                if(!legend.empty())legend+="\n";
+                legend+=to_string(count)+"     "+m.text;
             }else fill(xx-2,yy-2,5,5,paper);
         }
+        // Notes can wrap, and more than twelve markers can be visible.
+        if(!legend.empty())paragraph(1212,272,26,mint,legend,544,597,true);
         if(lead){
             // Draw the leader last so that companions can share a map cell
             // without obscuring the current direction.
             const float xx=x+w*lead->x,yy=y+h*lead->y;
             const float degrees=std::atan2(lead->dx,-lead->dy)*57.29578f;
-            D2D1_MATRIX_3X2_F previous{};
+            auto previous=D2D1::Matrix3x2F::Identity();
             d2->GetTransform(&previous);
-            const auto turn=D2D1::Matrix3x2F::Rotation(degrees,D2D1::Point2F(xx,yy));
+            // Rotate about the map position in UI coordinates, then apply
+            // the same viewport scale and offset as the rest of the map.
+            const auto turn=D2D1::Matrix3x2F::Rotation(degrees,D2D1::Point2F(xx,yy))*previous;
             d2->SetTransform(&turn);
             const bool arrow=picture(*game.db,"mm_barrow",xx-25,yy-25,50,50);
             d2->SetTransform(&previous);
@@ -927,13 +836,7 @@ struct Lab {
     }
     string slot_name() const {return slot?"Slot "+to_string(slot):"Autosave";}
     void heading(Screen& g,string group,string title,string hints) {
-        g.fill(90,65,1740,950,bg,.95f);
-        g.fill(90,65,1740,3,mint);
-        g.label(148,103,23,mint,group);
-        g.label(146,142,51,paper,title);
-        g.divider(148,232,1624);
-        g.divider(148,914,1624);
-        g.label(148,937,26,dim,hints,1640);
+        g.heading(group,title,hints);
     }
     void main_menu(Screen& g){
         constexpr float cx=1170;
@@ -978,22 +881,7 @@ struct Lab {
                 "LB / RB    Change page          Left / Right    Adjust          Y    All defaults          B    Save and return");
         g.label(1330,155,27,mint,display?"LB    Gameplay":"RB    Display and performance",445);
         if(display){
-            const auto mode=k1::DisplayMode::from(profile);
-            const char* names[]={"Render resolution","Frame rate target","Vertical sync","Frame counter"};
-            const string values[]={to_string(mode.width)+" x "+to_string(mode.height),
-                to_string(mode.hz)+" FPS",mode.interval?"On":"Off",mode.counter?"On":"Off"};
-            for(int i=0;i<4;++i){
-                const float y=266+84.f*i;
-                const bool active=row==std::size_t(i+k1::Profile::Resolution);
-                g.choice(152,y,710,names[i],active);
-                g.label(1110,y+4,31,active?mint:paper,values[i],626);
-            }
-            g.divider(148,626,1624);
-            g.label(166,663,24,mint,"CURRENT RENDERING");
-            const auto& active=g.display;
-            g.label(166,710,33,paper,to_string(active.width)+" x "+to_string(active.height)+"     /     "+
-                    to_string(active.hz)+" FPS target     /     "+(active.interval?"Sync on":"Sync off"));
-            g.paragraph(166,790,26,dim,"Changes apply on exit. The counter measures app frames. Xbox output and your display can limit the frames you see. Lower the resolution if movement stutters.",1500,103);
+            g.display_choices(k1::DisplayMode::from(profile),g.display,row);
             return;
         }
         const char* labels[]={"Music","Dialogue","Sound effects","Movie sound","Horizontal sensitivity",
@@ -1033,7 +921,7 @@ struct Lab {
         if(state&&state->full()&&page==Page::Title){main_menu(g);return;}
         g.d2->Clear(D2D1::ColorF(bg));
         if(state&&state->full()){
-            g.picture(*state->database,"load_end_m01aa",490,40,1400,1000,.55f);
+            g.picture(*state->database,"load_end_m01aa",490,40,1333.33f,1000,.55f);
             for(int i=0;i<200;++i)g.fill(490+i*5.f,40,5.1f,1000,bg,1-i*.005f);
         }
         g.label(147,180,28,gold,"S T A R    W A R S");
@@ -1064,7 +952,7 @@ struct Lab {
             g.d2->Clear(D2D1::ColorF(bg));
             heading(g,"NEW GAME      /      NAME","Name your character",
                 "A    Select          X    Delete          Y    Shift          B    Cancel          Menu    Accept");
-            g.label(263,301,48,paper,edit+(edit.size()<18?"_":""));
+            g.label(263,301,48,paper,edit+(edit.size()<18?"_":""),1150);
             g.label(1462,320,27,dim,to_string(edit.size())+" / 18");
             auto letters=alphabet();
             for(unsigned i=0;i<30;++i){
@@ -1073,7 +961,7 @@ struct Lab {
                 g.fill(x,y,124,99,focus?0x21586b:0x0c2639);
                 if(focus)g.fill(x,y,124,4,mint);
                 string text=i==29?"Done":i==27?"Space":letters.substr(i,1);
-                g.label(x+(text.size()==1?47:20),y+24,text.size()==1?36:29,focus?mint:paper,text,101);
+                g.centered(y+(text.size()==1?24:29),text.size()==1?36:29,focus?mint:paper,text,x+62,118);
             }
             return;
         }
@@ -1085,7 +973,7 @@ struct Lab {
         g.label(146,140,51,paper,tab==0?"Character":tab==1?"Attributes":"Skills");
         g.divider(148,232,1062);
         g.divider(148,910,1062);
-        g.label(148,930,23,dim,"LB / RB   Page       D-pad   Adjust       Y   Recommended       B   Back       Menu   Start game",1080);
+        g.label(148,930,23,dim,"LB / RB   Page       D-pad   Adjust       Y   Recommended       B   Back       Menu   Start game",1062);
         auto& ch=c.hero;
         const auto feat=c.selected_feat>=0?&c.feats.at(c.selected_feat):nullptr;
         g.fill(990,282,202,202,0x214359);
@@ -1102,7 +990,7 @@ struct Lab {
             g.choice(148,370,780,"Portrait         "+to_string(c.face+1),row==1);
             g.choice(148,434,780,"Feat               "+(feat?feat->name:string("Choose attributes first")),row==2);
             g.choice(148,498,780,"Name            "+c.name,row==3);
-            g.label(148,577,23,dim,"A on Name    Type a name            X    Generate a name");
+            g.label(148,577,23,dim,"A on Name    Type a name            X    Generate a name",1055);
             if(feat){
                 g.picture(*state->database,feat->icon,148,652,64,64);
                 g.label(243,658,32,gold,feat->name,958);
@@ -1111,121 +999,147 @@ struct Lab {
         }else if(tab==1){
             for(std::size_t i=0;i<6;i++){
                 float y=291+i*66.f;
-                g.choice(148,y,780,k1::ability_names[i],i==row);
+                g.choice(148,y,780,k1::ability_names[i],i==row,true,372);
                 g.label(566,y+7,28,paper,to_string(ch.base[i]));
                 g.label(762,y+7,28,mint,sign(ch.modifier(static_cast<k1::Ability>(i))));
             }
             g.label(148,770,28,gold,to_string(c.points())+" attribute points left");
             g.paragraph(961,552,25,paper,"Next increase costs "+to_string(c.cost(row))+" points",251,119);
-            g.label(965,711,23,dim,"X    Reset attributes");
+            g.label(965,711,23,dim,"X    Reset attributes",246);
         }else{
             for(std::size_t i=0;i<ch.ranks.size();++i){
                 float y=281+i*61.f;
-                g.choice(148,y,780,state->rules.skills[i].name,i==row);
+                g.choice(148,y,780,state->rules.skills[i].name,i==row,true,372);
                 g.label(566,y+7,28,paper,to_string(ch.ranks[i])+" / "+to_string(ch.skill_cap(state->rules,i)));
                 g.label(762,y+7,28,mint,sign(ch.skill_value(state->rules,i)));
             }
             g.label(148,808,28,gold,to_string(ch.points)+" skill points left");
-            g.label(960,552,26,paper,"Cost per rank     "+to_string(ch.skill_cost(state->rules,row)));
+            g.label(960,552,26,paper,"Cost per rank     "+to_string(ch.skill_cost(state->rules,row)),249);
             g.paragraph(961,641,24,dim,"X    Refund selected skill",248,126);
         }
     }
     void dialogue(Screen& g,const k1::DialogueState& d){
         g.fill(0,0,W,71,0);
-        bool choices=d.responses.size()>1||(!d.responses.empty()&&d.responses.front().find_first_not_of(" \r\n\t")!=string::npos);
+        auto blank=[](const string& s){return s.find_first_not_of(" \r\n\t")==string::npos;};
+        bool choices=d.responses.size()>1||(!d.responses.empty()&&!blank(d.responses.front()));
         if(d.caption.empty()&&!choices){g.fill(0,1009,W,71,0);return;}
+        // An empty reply is automatic only when it is the sole link. Give
+        // empty alternatives a visible label without changing their indices.
+        const string proceed="Continue";
+        auto reply=[&](std::size_t n)->const string& {return blank(d.responses[n])?proceed:d.responses[n];};
         auto count=choices?std::min<std::size_t>(4,d.responses.size()):0;
         int size=d.caption.size()>450?25:30;
-        float caption=std::clamp(g.measure(size,d.caption,1627).pixels+4,54.f,341.f);
+        float textHeight=g.measure(size,d.caption,1627).pixels;
+        float caption=d.caption.empty()?0.f:std::clamp(textHeight+4,54.f,choices?486.f:720.f);
+        bool scrollCaption=textHeight>caption;
         float line[4]{},height=0;
         std::size_t from=0;
         while(true){
             from=first(d.selected,d.responses.size(),count);
             height=caption+77;
             for(std::size_t i=0;i<count;++i){
-                line[i]=std::clamp(g.measure(25,d.responses[from+i],1490).pixels+14,54.f,296.f);
+                line[i]=std::max(54.f,g.measure(25,reply(from+i),1490).pixels+14);
                 height+=line[i];
             }
             if(height<875||count<=1)break;
             --count;
         }
-        float top=1008-height;
+        // Keep focus in view as the window shrinks. Reserve a separate
+        // footer for input hints even with a full page of wrapped replies.
+        bool scrollReply=count==1&&height>875;
+        if(scrollReply){line[0]=875-77-caption;height=875;}
+        float top=991-height;
         g.fill(0,top,W,H-top,0x020911,.91f);
-        g.label(140,top+14,24,gold,d.by);
-        g.paragraph(140,top+54,size,paper,d.caption,1627,caption,true);
-        if(!choices){
-            if(!d.paused)g.label(1576,1005,22,mint,"A   Continue");
-            return;
-        }
+        g.label(140,top+14,24,gold,d.by,1380);
+        g.paragraph(140,top+54,size,paper,d.caption,1627,caption,scrollCaption);
+        if(scrollCaption||scrollReply)g.label(140,986,23,dim,"Right stick    Scroll",520);
+        if(!d.paused)g.label(choices?1390:1576,986,23,mint,
+            choices?"D-pad    Select       A    Reply":"A    Continue",choices?378:192);
+        if(!choices)return;
         float y=top+66+caption;
         for(std::size_t i=0;i<count;++i){
             auto n=from+i;
             if(n==d.selected){g.fill(133,y,1654,line[i]-3,0x143645);g.fill(133,y,5,line[i]-3,mint);}
-            g.label(156,y+4,26,gold,to_string(n+1));
-            g.paragraph(217,y+4,25,n==d.selected?mint:paper,d.responses[n],1490,line[i]-7);
+            g.label(156,y+4,26,gold,to_string(n+1),53);
+            g.paragraph(217,y+4,25,n==d.selected?mint:paper,reply(n),1490,line[i]-7,scrollReply&&!scrollCaption);
             y+=line[i];
         }
-        if(d.responses.size()>count)g.label(1580,top+15,22,mint,to_string(d.selected+1)+" / "+to_string(d.responses.size()));
+        if(d.responses.size()>count)g.label(1580,top+15,22,mint,to_string(d.selected+1)+" / "+to_string(d.responses.size()),188);
     }
     void show_panel(Screen& g){
         auto& game=*state->game;
         if(play->panel==Panel::Roster)play->refresh_list();
         auto p=play->panel;auto n=play->row;
         auto pc=game.get(game.leader);
+        // All two-column panels share a list viewport. Leave the track
+        // outside the focus bar and reserve the footer for button hints.
+        constexpr std::size_t rows=10;
+        constexpr float listX=148,listY=273,listWidth=720,stride=61;
+        auto list_start=[&](std::size_t count){
+            const auto start=first(n,count,rows);
+            if(count>rows){
+                const float x=listX+listWidth+11,height=(rows-1)*stride+54;
+                const float thumb=std::max(16.f,height*rows/float(count));
+                g.fill(x,listY,3,height,0x294755);
+                g.fill(x-1,listY+(height-thumb)*float(start)/float(count-rows),5,thumb,mint);
+            }
+            return start;
+        };
+        auto entry=[&](std::size_t i,std::size_t start,const string& text,bool enabled=true){
+            g.choice(listX,listY+stride*float(i-start),listWidth,text,n==i,enabled);
+        };
         if(p==Panel::Pause){
-            heading(g,"PAUSED",state->location,"A    Select             Left / Right    Save slot             B    Return");
-            string labels[]={"Resume","Inventory","Party","Journal","Save     "+slot_name(),"Load     "+slot_name(),"Options","Main menu"};
-            for(int i=0;i<8;++i)g.choice(148,292+68.f*i,730,labels[i],n==std::size_t(i),
-                i==5?has_save():i!=4||(slot&&game.can_save()));
-            g.label(1000,314,38,paper,pc->name);
-            g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP");
-            g.label(1000,462,27,dim,"Credits      "+to_string(game.get(game.player)->credits));
+            g.pause_choices(state->location,n,slot_name(),slot&&game.can_save(),has_save());
+            g.label(1000,314,38,paper,pc->name,750);
+            g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP",750);
+            g.label(1000,462,27,dim,"Credits      "+to_string(game.get(game.player)->credits),750);
             if(n==4||n==5){
                 const auto& info=slot_info();
-                g.label(1000,567,24,mint,slot_name());
-                g.paragraph(1000,619,28,paper,info.label,713,127);
+                g.label(1000,543,24,mint,slot_name(),750);
+                g.paragraph(1000,591,28,paper,info.label,742,168,true);
                 if(n==4&&confirm_slot==slot&&confirm_left>0)
                     g.label(1000,774,26,gold,"A    Confirm overwrite         B    Cancel",721);
                 else if(n==4&&!slot)g.label(1000,774,26,dim,"Choose a manual slot to save.",721);
             }else g.paragraph(1000,635,26,dim,"Left stick    Move / Press for map\nRight stick    Look / Press for actions\nLB / RB    Change target\nLeft / Right    Switch party member\nView    Hide interface",720,215);
         }else if(p==Panel::Dead){
             heading(g,"CAMPAIGN","Game over","A    Load game          Left / Right    Save slot          B    Main menu");
-            g.label(150,340,32,paper,slot_name()+"      "+slot_info().label);
+            g.label(150,320,28,mint,slot_name(),1580);
+            g.paragraph(150,383,32,paper,slot_info().label,1580,450,true);
         }else if(p==Panel::Cards||p==Panel::Training||p==Panel::Workshop||p==Panel::Galaxy){
             bool training=p==Panel::Training,cards=p==Panel::Cards,galaxy=p==Panel::Galaxy;
             auto& labels=training?play->levels.options:galaxy?play->galaxy.options:cards?play->cards.options:play->workshop.options;
             auto& body=training?play->levels.text:galaxy?play->galaxy.text:cards?play->cards.text:play->workshop.text;
             auto& title=training?play->levels.title:galaxy?play->galaxy.title:cards?play->cards.title:play->workshop.title;
             heading(g,training?"LEVEL UP":galaxy?"GALAXY MAP":cards?"PAZAAK":"WORKBENCH",title,cards?
-                      "A    Select          Left / Right    Wager          B    Back":"A    Select          B    Cancel");
-            auto offset=first(n,labels.size());
-            for(auto i=offset;i<labels.size()&&i<offset+10;++i)
-                g.choice(149,273+60.f*(i-offset),682,labels[i],i==n);
-            if(galaxy&&play->galaxy.destination<0&&n<play->galaxy.planets.size()){
-                const auto& selected=play->galaxy.planets[n];
-                g.picture(*state->database,selected.icon,915,279,220,220);
-                g.label(1184,352,39,mint,selected.name,522);
-                g.paragraph(905,539,25,paper,selected.description,849,334,true);
+                      "A    Select          Left / Right    Wager          Right stick    Scroll          B    Back":
+                      "A    Select          Right stick    Scroll          B    Cancel");
+            auto offset=list_start(labels.size());
+            for(auto i=offset;i<labels.size()&&i<offset+rows;++i)entry(i,offset,labels[i]);
+            // The list omits the current planet and locked destinations.
+            // Resolve the same option ID that the controller will choose.
+            if(const auto* selected=galaxy?play->galaxy.preview(n):nullptr){
+                g.picture(*state->database,selected->icon,915,279,220,220);
+                g.label(1184,352,39,mint,selected->name,522);
+                g.paragraph(905,539,25,paper,selected->description,849,334,true);
             }else g.paragraph(902,272,26,paper,body,849,599,true);
         }else if(p==Panel::Abilities){
             heading(g,"COMBAT",pc->name,"A    Use          X    Queue          View    Undo          LB / RB    Target          Y    Solo          B    Resume");
             auto& list=play->moves;
-            auto start=first(n,list.size());
+            auto start=list_start(list.size());
             if(list.empty())g.label(150,354,29,dim,"No available combat feats or powers");
-            for(auto i=start;i<list.size()&&i<start+10;++i)
-                g.choice(148,274+60.f*(i-start),741,list[i].title,n==i);
+            for(auto i=start;i<list.size()&&i<start+rows;++i)entry(i,start,list[i].title);
             if(n<list.size()){
                 auto& ability=list[n];
                 g.picture(*state->database,ability.icon,949,274,96,96);
                 g.label(1071,285,33,paper,ability.title,645);
-                if(ability.power)g.label(1071,333,24,mint,"Cost    "+to_string(ability.cost)+" FP");
+                if(ability.power)g.label(1071,333,24,mint,"Cost    "+to_string(ability.cost)+" FP",665);
                 auto actor=ability.offensive?game.get(play->target):pc;
                 auto range=actor&&actor!=pc?"     "+to_string(int(std::round(std::hypot(actor->pose.x-pc->pose.x,actor->pose.y-pc->pose.y))))+" m":string();
                 g.label(949,408,26,gold,actor?"Target    "+actor->name+range:"Select a target first",804);
                 g.paragraph(949,470,25,paper,ability.text,811,185,true);
             }
             auto& pending_actions=play->plan();
-            g.label(950,677,22,gold,"QUEUED    "+to_string(pending_actions.size())+" / 4");
+            g.label(950,677,22,gold,"QUEUED    "+to_string(pending_actions.size())+" / 4",790);
             for(std::size_t i=0;i<pending_actions.size();++i){
                 auto& order=pending_actions[i];
                 auto aim=game.get(order.target);
@@ -1233,7 +1147,7 @@ struct Lab {
                     (aim?"     /     "+aim->name:""),790);
             }
             const string ai=game.party_ai==2?"Passive":game.party_ai==1?"Assist":"Attack";
-            g.label(951,859,24,dim,(game.solo?"Solo mode":"Party mode")+string("      Left / Right    ")+ai);
+            g.label(951,859,24,dim,(game.solo?"Solo mode":"Party mode")+string("      Left / Right    ")+ai,790);
         }else if(p==Panel::Tutorial){
             auto& tip=play->tutorial;
             heading(g,"TUTORIAL",tip.title,"A    Continue          B    Close");
@@ -1246,19 +1160,20 @@ struct Lab {
             for(std::size_t i=0;i<transit.options.size();++i)
                 g.choice(154,638+66.f*i,1300,transit.options[i],n==i);
         }else if(p==Panel::Map){
-            heading(g,"DATAPAD",state->location,"B    Return          "+(play->transit.active()?"X    "+play->transit.title:play->transit.title));
+            heading(g,"DATAPAD",state->location,"B    Return          Right stick    Scroll notes          "+
+                (play->transit.active()?"X    "+play->transit.title:play->transit.title));
             g.map_view(game,false);
         }else if(p==Panel::Journal){
-            heading(g,"DATAPAD","Journal","D-pad    Select quest          B    Return");
+            heading(g,"DATAPAD","Journal","D-pad    Select quest          Right stick    Scroll          B    Return");
             auto entries=game.growth.journal(game);
-            auto start=first(n,entries.size());
+            auto start=list_start(entries.size());
             if(entries.empty())g.label(152,296,30,dim,"No journal entries yet");
-            for(std::size_t i=start;i<entries.size()&&i<start+10;++i){
+            for(std::size_t i=start;i<entries.size()&&i<start+rows;++i){
                 auto& e=entries[i];
-                g.choice(148,281+59.f*(i-start),700,e.title,n==i,!e.complete);
+                entry(i,start,e.title,!e.complete);
                 if(n==i){
-                    g.label(930,280,26,e.complete?dim:mint,e.complete?"COMPLETED":"ACTIVE");
-                    g.paragraph(930,345,26,paper,e.text,800,517,true);
+                    g.label(930,280,26,e.complete?dim:mint,e.complete?"COMPLETED":"ACTIVE",800);
+                    g.paragraph(930,345,26,paper,e.title+"\n\n"+e.text,800,517,true);
                 }
             }
         }else{
@@ -1274,8 +1189,8 @@ struct Lab {
                  "A    Take          Y    Take all          LB / RB    Give items          B    Close"):"A    Equip / remove          RB    Alternate slot          X    Use          B    Return");
             auto& list=play->list;
             if(list.empty())g.label(152,296,30,dim,"Empty");
-            auto start=first(n,list.size());
-            for(std::size_t i=start;i<list.size()&&i<start+10;++i){
+            auto start=list_start(list.size());
+            for(std::size_t i=start;i<list.size()&&i<start+rows;++i){
                 auto item=game.get(list[i]);if(!item)continue;
                 auto label=item->name;
                 if(store)label+="     "+to_string(play->quote(item->id))+" cr";
@@ -1283,7 +1198,7 @@ struct Lab {
                 else if(roster&&std::find(play->chosen.begin(),play->chosen.end(),item->id)!=play->chosen.end())label+="     [in party]";
                 if(item->item.stack>1)label+="    ×"+to_string(item->item.stack);
                 if(item->equipped)label+="    •";
-                g.choice(148,281+59.f*(i-start),720,label,n==i);
+                entry(i,start,label);
             }
             if(n<list.size())if(auto item=game.get(list[n])){
                 if(!g.icons)g.icons=std::make_unique<k1::TextureSource>(*state->database,true);
@@ -1292,21 +1207,25 @@ struct Lab {
                 g.label(1064,282,33,gold,item->name,685);
                 if(p==Panel::Party){
                     auto& sheet=play->sheet;
-                    g.label(950,369,30,mint,sheet.title);
+                    g.label(950,369,30,mint,sheet.title,793);
                     g.paragraph(950,420,26,paper,sheet.body,793,393,true);
-                    g.label(950,834,24,mint,to_string(sheet.page+1)+" / 5         Right stick    Scroll");
+                    g.label(950,834,24,mint,to_string(sheet.page+1)+" / 5         Right stick    Scroll",793);
                 }else if(roster){
                     int goal=game.growth.next_xp(*item);
-                    g.label(950,369,30,mint,"Level "+to_string(item->level())+"       "+to_string(item->xp)+" XP");
-                    g.label(950,435,27,dim,goal<0?"Maximum level":item->xp>=goal?"Ready to level up":"Next level at "+to_string(goal)+" XP");
+                    g.label(950,369,30,mint,"Level "+to_string(item->level())+"       "+to_string(item->xp)+" XP",793);
+                    g.label(950,435,27,dim,goal<0?"Maximum level":item->xp>=goal?"Ready to level up":"Next level at "+to_string(goal)+" XP",793);
                     for(std::size_t i=0;i<6;++i){
-                        g.label(950,517+54.f*i,27,paper,k1::ability_names[i]);
-                        g.label(1280,517+54.f*i,27,mint,to_string(item->abilities[i]));
+                        g.label(950,517+54.f*i,27,paper,k1::ability_names[i],315);
+                        g.label(1280,517+54.f*i,27,mint,to_string(item->abilities[i]),450);
                     }
                 }else{
                     auto text=library->describe(game,*pc,*item);
-                    g.paragraph(950,368,25,paper,text,791,448,true);
-                    g.label(950,834,24,mint,to_string(n+1)+" / "+to_string(list.size())+"         Right stick    Scroll");
+                    // Always show the selected price outside the item list.
+                    // Long names and stack counts must never hide the cost.
+                    if(store)g.label(950,365,26,mint,string(play->buying?"Buy":"Sell")+"     "+
+                        to_string(play->quote(item->id))+" credits",791);
+                    g.paragraph(950,store?416.f:368.f,25,paper,text,791,store?400.f:448.f,true);
+                    g.label(950,834,24,mint,to_string(n+1)+" / "+to_string(list.size())+"         Right stick    Scroll",791);
                 }
             }
         }
@@ -1326,24 +1245,20 @@ struct Lab {
         float ahead=p.x*std::sin(camera.yaw)+p.y*std::cos(camera.yaw);
         float vertical=p.z*std::cos(camera.pitch)-ahead*std::sin(camera.pitch);
         float z=p.z*std::sin(camera.pitch)+ahead*std::cos(camera.pitch);
-        if(z<=.05f)return false;
-        float scale=540.f/(z*std::tan(camera.fov*.00872664626f));
-        x=960+scale*(horizontal*std::cos(camera.roll)+vertical*std::sin(camera.roll));
-        y=540-scale*(vertical*std::cos(camera.roll)-horizontal*std::sin(camera.roll));
-        return x>90&&y>72&&x<1830&&y<1008;
+        return screen->viewport.project(horizontal,vertical,z,camera.fov,camera.roll,camera.offsetX,x,y);
     }
     void mini_hud(Screen& g,const k1::MiniView& h){
         if(h.race) {
             int cs=int(h.seconds*100);
             string clock=to_string(cs/100)+"."+(cs%100<10?"0":"")+to_string(cs%100);
             g.fill(115,80,400,110,bg,.85f);
-            g.label(143,92,26,mint,"RACE TIME");
-            g.label(140,126,36,paper,clock);
+            g.label(143,90,26,mint,"RACE TIME",342);
+            g.label(140,130,36,paper,clock,346);
             g.meter(115,194,1690,int(h.progress*10000),10000,gold);
             g.fill(115,831,533,159,bg,.89f);
-            g.label(142,841,34,mint,"Gear "+to_string(std::max(0,h.gear))+"      "+to_string(int(h.speed))+" m/s");
+            g.label(142,841,34,mint,"Gear "+to_string(std::max(0,h.gear))+"      "+to_string(int(h.speed))+" m/s",477);
             g.meter(143,904,474,int(h.speed*100),int(h.max_speed*100),mint);
-            g.label(143,927,26,paper,"Left stick    Steer        A    Shift");
+            g.label(143,927,26,paper,"Left stick    Steer        A    Shift",477);
         }else{
             for(auto target:h.targets){
                 float x,y;
@@ -1357,14 +1272,14 @@ struct Lab {
             g.fill(959,514,2,17,mint);g.fill(959,549,2,17,mint);
             g.fill(958,538,4,4,paper);
             g.fill(113,843,497,141,bg,.85f);
-            g.label(142,862,29,paper,"Hull    "+to_string(h.hp)+" / "+to_string(h.max_hp));
+            g.label(142,862,29,paper,"Hull    "+to_string(h.hp)+" / "+to_string(h.max_hp),435);
             g.meter(142,915,421,h.hp,h.max_hp,mint);
-            g.label(142,939,23,mint,"Stick   Aim          RT   Fire");
-            g.fill(1498,75,301,81,bg,.88f);g.label(1522,95,30,gold,"Fighters     "+to_string(h.enemies));
+            g.label(142,939,23,mint,"Stick   Aim          RT   Fire",435);
+            g.fill(1498,75,301,81,bg,.88f);g.label(1522,95,30,gold,"Fighters     "+to_string(h.enemies),253);
         }
         if(!h.message.empty()){
-            g.fill(653,832,620,73,bg,.83f);
-            g.label(686,845,32,gold,h.message,560);
+            g.fill(672,832,576,73,bg,.83f);
+            g.centered(845,32,gold,h.message,W*.5f,540);
         }
     }
     void field_hud(Screen& g){
@@ -1387,19 +1302,22 @@ struct Lab {
             const bool object=!e->locked&&k1::Control::destructible(*e);
             const bool doorway=e->kind==k1::ObjectKind::Door&&e->open;
             const auto accent=foe?0xff8263:mint;
-            g.fill(642,79,630,111,bg,.64f);
-            if(!library||!g.picture(*game.db,library->target_frame(),608,36,704,196))
-                g.fill(636,76,648,111,bg,.9f);
-            g.label(661,90,30,paper,e->name.empty()?(doorway?"Open passage":e->locked?"Locked":"Interact"):e->name,598);
-            if(foe||object)g.meter(661,131,598,e->hp,e->max_hp,accent);
+            // The 256 x 64 PC frame has transparent padding and a horizontal
+            // rule at row 39. Scale both axes equally, keeping action hints
+            // below the rule and vitality above it.
+            g.fill(566,77,788,129,bg,.64f);
+            if(!library||!g.picture(*game.db,library->target_frame(),512,32,896,224))
+                g.fill(566,77,788,129,bg,.9f);
+            g.label(592,86,30,paper,e->name.empty()?(doorway?"Open passage":e->locked?"Locked":"Interact"):e->name,736);
+            if(foe||object)g.meter(592,141,736,e->hp,e->max_hp,accent);
             const char* hint=foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":
                 doorway?(!e->linked_module.empty()?"A    Enter":e->locked?"Passage open":"A    Close"):
                 k1::Control::receives_power(*e)?"RS    Powers        LB / RB    Target":
                 e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):
                 "A    Interact        LB / RB    Target";
-            g.label(661,157,24,foe?0xffbb9b:mint,hint,598);
+            g.label(592,172,24,foe?0xffbb9b:mint,hint,736);
         }
-        if(pc->stealth)g.label(128,764,26,mint,"STEALTH");
+        if(pc->stealth)g.label(128,760,26,mint,"STEALTH",413);
         g.fill(107,803,455,103,bg,.87f);
         g.fill(107,803,455,3,mint);
         g.label(128,815,31,paper,pc->name,413);
@@ -1420,8 +1338,13 @@ struct Lab {
         auto& game=*state->game;
         if(credits.active()){
             if(!credits.transparent)g.fill(0,0,W,H,0);
-            for(auto& line:credits.visible())g.centered(line.y*H,line.heading?35:28,line.heading?gold:paper,line.text);
-            g.label(1510,969,22,dim,"Menu    Skip credits");
+            // Credits are culled just beyond the image edges. Keep their
+            // travel at full height even when the font scales into a safe area.
+            for(auto& line:credits.visible()){
+                float y=H*.5f+(line.y-.5f)*H/g.viewport.scale;
+                g.centered(y,line.heading?35:28,line.heading?gold:paper,line.text);
+            }
+            g.label(1542,969,22,dim,"Menu    Skip credits",266);
             return;
         }
         if(play->fade>0){
@@ -1438,9 +1361,23 @@ struct Lab {
         else if(game.talk.cursor.active)dialogue(g,game.talk);
         else if(state->mini.active())mini_hud(g,state->mini.view());
         else if(!play->hide&&play->fade<.95f)field_hud(g);
-        if(play->timeout>0&&!game.talk.cursor.active&&!play->toast.empty()){
-            g.fill(585,824,840,74,bg,.93f);
-            g.label(608,842,26,gold,play->toast,785);
+        if(play->timeout<=0||play->toast.empty())return;
+        if(play->paused()){
+            // Feedback belongs in the header. The lower panel contains
+            // selectable rows, item details and the combat queue.
+            auto p=play->panel;
+            if(p==Panel::Inventory||p==Panel::Container||p==Panel::Party||
+               p==Panel::Roster||p==Panel::Store||p==Panel::Abilities){
+                g.fill(590,88,1170,48,0x0b2435);
+                g.label(609,94,25,gold,play->toast,1132);
+            }
+        }else if(!game.talk.cursor.active){
+            // Scripted speech can span several lines. Grow upwards, clear
+            // of the queued action or the minigame feedback beneath it.
+            float bottom=state->mini.active()?812.f:898.f;
+            float height=std::clamp(g.measure(26,play->toast,794).pixels+4,40.f,220.f);
+            g.fill(585,bottom-height-30,840,height+30,bg,.93f);
+            g.paragraph(608,bottom-height-15,26,gold,play->toast,794,height);
         }
     }
     bool frame(){
@@ -1461,6 +1398,7 @@ struct Lab {
                 }
                 apply_mode=false;meter={};pacer={};refresh={};
                 log.mark("Render height",wanted.height);
+                log.mark(wanted.classic?"4:3 UI percent":"16:9 UI percent",wanted.safe_percent);
                 log.mark(wanted.interval?"Synced target":"Unsynced target",wanted.hz);
             }
             title_drawn=false;model_drawn=false;
@@ -1477,7 +1415,11 @@ struct Lab {
                             g.rooms.reset();g.rooms.load(g.dev.Get(),installed,*preview);
                             revision=~std::uint64_t(1);
                         }
-                        auto view=k1::chargen_camera(*preview,float(W)/float(H));
+                        const k1::UiViewport ui(g.display);
+                        auto view=k1::chargen_camera(*preview,ui.aspect(),ui.x(1583)/W);
+                        // Keep the preview model within its column when the
+                        // menu shrinks, including boots above the rotate hint.
+                        view.fov=2*std::atan(std::tan(view.fov*.00872664626f)/ui.scale)*57.2957795f;
                         auto objects=preview->instances;
                         objects.front().yaw+=preview_yaw;
                         g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&objects);
@@ -1495,7 +1437,7 @@ struct Lab {
                         g.rooms.load(g.dev.Get(),installed,*opening);
                         revision=~std::uint64_t(0);
                     }
-                    auto view=k1::title_camera(*opening,float(W)/float(H));
+                    auto view=k1::title_camera(*opening,k1::UiViewport(g.display).aspect());
                     g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&opening->instances);
                     title_drawn=true;
                 }catch(const std::exception&){
@@ -1522,6 +1464,9 @@ struct Lab {
             tell(e.what());notice=12;
         }
         g.d2->BeginDraw();
+        // Preview aspect and margins instantly in Options. Only B/Menu
+        // commits the new swap-chain resolution and presentation settings.
+        g.begin_ui(page==Page::Settings?k1::DisplayMode::from(profile):g.display);
         if(page==Page::Game){
             if(auto frame=playback.picture())g.film(*frame);
             else if(movie_handoff)g.d2->Clear(D2D1::ColorF(0u));
@@ -1544,16 +1489,18 @@ struct Lab {
             g.centered(542,30,mint,"A    Continue");
         }
         if(notice>0&&!status.empty()){
-            g.fill(116,73,1680,69,0x0b2435);
-            g.label(139,88,27,gold,status,1640);
+            const float w=g.display.counter?1128.f:1740.f;
+            g.fill(90,8,w,48,0x0b2435);
+            g.label(108,13,26,gold,status,w-36);
         }
         if(g.display.counter){
-            g.fill(1274,24,596,50,0x06131e,.88f);
-            g.label(1296,31,24,mint,to_string(g.display.height)+"p    /    "+
+            g.fill(1234,8,596,48,0x06131e,.88f);
+            g.label(1252,14,24,mint,to_string(g.display.height)+"p    /    "+
                 (meter.rate?to_string(meter.rate):string("..."))+" app FPS    /    "+
                 to_string(g.display.hz)+" target"+
                 (refresh.hz?"    /    "+to_string(refresh.hz)+" Hz":string()),560);
         }
+        g.finish_ui();
         HRESULT hr=g.d2->EndDraw();
         if(hr==D2DERR_RECREATE_TARGET)return false;
         check(hr);
