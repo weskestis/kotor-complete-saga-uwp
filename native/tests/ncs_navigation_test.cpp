@@ -458,4 +458,56 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(!deck.advance(*turret,turretGoal,1)&&d(turret->pose,base)==0,
           "Gun platform moved toward a covered target");
     check(!deck.stationary(*deck.get(deck.leader)),"Player movement blocked by turret check");
+    // The remote camera controller queues a resume after Malak's lightning.
+    // A spell cylinder accidentally starting at the world origin kills that
+    // controller, leaving the conversation permanently paused.
+    {
+        Campaign scene(db,load_module(root,"sta_m45ac",db.get()),hero,origin,"Test",130);
+        scene.code="sta_m45ac";
+        scene.begin();
+        auto camera=scene.find("sta45c_cutscene2"),target=scene.find("sta_jedivic1");
+        check(camera&&target,"Missing command center actors");
+        const int before=scene.get(camera)->hp;
+        scene.talk.owner=camera;
+        scene.talk.cursor.active=true;
+        scene.run("k_psta_malaklght",camera,{});
+        bool paused=false;
+        for(int step=0;step<205;++step){
+            scene.tick(.05f);
+            paused|=scene.talk.paused;
+        }
+        check(paused&&!scene.talk.paused&&scene.faults.empty()&&scene.get(camera)&&
+              scene.get(camera)->hp==before&&(!scene.get(target)||scene.get(target)->dying),
+              "Lightning interrupted the command center conversation");
+    }
+    // A companion can lead the transition from Deck 2. The command
+    // center's area script still needs the protagonist as the entering PC.
+    for(const int choice:{1,2}){
+        Campaign throne(db,Module{},hero,origin,"Test",130);
+        throne.code="sta_m45ab";
+        throne.story.numbers["g_finalchoice"]=choice;
+        auto droid=throne.add(throne.module.spawn(ObjectKind::Creature,"p_t3m4",db.get()));
+        throne.story.party.push_back(droid);
+        throne.leader=droid;
+        throne.input_after=1.1; // Hold the elevator scene during the delayed spawns.
+        throne.enter_module(load_module(root,"sta_m45ac",db.get()),"sta_m45ac","STA45C_WAY_45B");
+        check(throne.leader==droid,"Area arrival forced an unexpected party leader");
+        for(int step=0;step<10;++step)throne.tick(.1f);
+        check(throne.story.flags["sta_bastsith"]&&throne.faults.empty(),
+              "Companion-led transition missed the command center arrival");
+        for(const auto tag:{"sta_sith1","sta_sith2","sta_sith3"})
+            check(bool(throne.find(tag))==(choice==1),"Wrong command center Sith contingent");
+        check(bool(throne.find("sta_bastila"))==(choice==2),"Wrong command center Bastila branch");
+        if(choice==1){
+            auto gate=throne.get(throne.find("k45_door_bast2"));
+            auto entry=throne.get(throne.find("k45_init_sith"));
+            check(gate&&entry,"Missing Sith chamber trigger or gate");
+            throne.run(entry->on_enter,entry->id,{droid});
+            check(gate->locked,"The Sith challenge did not seal the second door");
+            for(const auto tag:{"sta_sith1","sta_sith2","sta_sith3"})
+                throne.damage(throne.find(tag),10000,droid);
+            check(!gate->locked&&throne.story.numbers["sta_sith_dead"]==3&&throne.faults.empty(),
+                  "The three death scripts did not release the Sith chamber");
+        }
+    }
 }

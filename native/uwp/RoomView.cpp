@@ -187,6 +187,9 @@ Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
     const auto offset=XMMatrixTranslation(camera.offsetX,0,0);
     XMStoreFloat4x4(&result.viewProjection,XMMatrixMultiply(XMMatrixMultiply(view,projection),offset));
     result.display.z=camera.offsetX;
+    // Several authored cameras are inside the roof or wall trim. Expose
+    // the room through the back of the shell without clipping nearby actors.
+    result.display.w=camera.inset ? 1.25f : 0.f;
     XMStoreFloat4(&result.eye, eye);
     XMStoreFloat4(&result.forward, forward);
     result.eye.w=nearPlane;

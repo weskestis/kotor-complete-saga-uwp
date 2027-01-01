@@ -238,6 +238,7 @@ void Cinematic::begin(const DialogNode& node,const Module& area,bool reply) {
         for(const auto& c:area.cameras) {
             if(c.id!=node.camera_id) continue;
             view_={c.pose.x,c.pose.y,c.pose.z+c.height};
+            view_.inset=true;
             if(c.fov>0) view_.fov=c.fov;
             // Fixed security feeds can start inside the monitor housing.
             // Clip the near panel (about 10 cm from the Endar lens).

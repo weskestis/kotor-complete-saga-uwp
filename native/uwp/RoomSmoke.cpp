@@ -131,6 +131,26 @@ int wmain(int argc, wchar_t** argv) try {
     need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
+    {
+        auto room=mesh;
+        room.sections[1].object=-1;
+        room.sections[1].solidSkin=true;
+        k1::RoomCamera placed;
+        placed.y=1.4f;
+        placed.inset=true;
+        const auto sample=[&](const k1::RoomCamera& lens){return frame(lens)[80*240+180]&0xffffffu;};
+        view.load(device.Get(),argv[1],room);
+        need(sample(placed)==0x80u,"Inset camera removed a front wall");
+        std::reverse(room.indices.begin()+6,room.indices.end());
+        view.load(device.Get(),argv[1],room);
+        need(sample(placed)==0x800000u,"Inset camera looking at a wall interior");
+        placed.inset=false;
+        need(sample(placed)==0x80u,"Two-sided exploration geometry");
+        placed.inset=true;
+        room.sections[1].object=0;
+        view.load(device.Get(),argv[1],room);
+        need(sample(placed)==0x80u,"Inset camera clipped an actor");
+    }
     // The same BC3 material can mask a solid body or shade a sheer panel.
     mesh.sections[1].solidSkin=true;
     view.load(device.Get(),argv[1],mesh);

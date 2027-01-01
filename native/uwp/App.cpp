@@ -706,7 +706,7 @@ struct Lab {
             auto& node=g.talk.line();
             auto listener=g.get(movie.listener(speakerId,responding?g.talk.speaker:
                                                node.listener.empty()?0:g.dialog_actor(node.listener),
-                                               g.leader,g.talk.owner));
+                                               speakerId==g.leader?g.main_pc():g.leader,g.talk.owner));
             if(!directed&&!g.talk.data.animated_cut&&speaker&&listener&&speaker!=listener&&
                speaker->kind==k1::ObjectKind::Creature&&listener->kind==k1::ObjectKind::Creature){
                 const auto& a=speaker->pose;const auto& b=listener->pose;

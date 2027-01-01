@@ -388,6 +388,23 @@ void test_inventory_pc(const std::filesystem::path& root){
   for(int i=0;i<30&&!g.talk.cursor.active;++i)g.tick(.1f);
   require(g.talk.cursor.active&&g.talk.data.resref=="tat18_vorndroid"&&g.faults.empty());
  }
+ if(std::filesystem::exists(root/"modules"/"kas_m24aa.rim")){
+  // Rulan has no direct conversation. His user-defined OnDialogue
+  // checks who spoke before starting a nearby speaker's dialogue.
+  Campaign g(db,load_module(root,"kas_m24aa",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  g.code="kas_m24aa";
+  g.story.numbers["k_geno_rulan"]=1;
+  g.begin();
+  for(int i=0;i<5&&!g.find("Rulan");++i)g.tick(.1f);
+  auto id=g.find("Rulan");
+  require(id&&g.get(id)->conversation.empty());
+  auto& pc=g.entities.at(g.leader);
+  pc.pose=g.get(id)->pose;
+  pc.pose.y-=1.3f;
+  require(g.interact(id));
+  for(int i=0;i<30&&!g.talk.cursor.active;++i)g.tick(.1f);
+  require(g.talk.cursor.active&&g.talk.data.resref=="k_pkas_rulan2"&&g.faults.empty());
+ }
  if(std::filesystem::exists(root/"modules"/"danm14ab.rim")){
   Campaign g(db,load_module(root,"danm14ab",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
   g.code="danm14ab";

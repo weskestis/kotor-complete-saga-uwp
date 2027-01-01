@@ -361,10 +361,14 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             auto loc=locations.find(obj(2));
             if(loc==locations.end())return V::obj(0);
             const auto& center=loc->second;
+            // Spell cylinders and spell cones originate at the caster. The
+            // ordinary cone instead uses the script's explicit origin vector.
+            auto from=arg(5).v;
+            if(num(0)==0||num(0)==3)from={self->pose.x,self->pose.y,self->pose.z};
             for(auto& [id,e]:entities){
                 if(e.removed||e.owner||!e.active||id==area||id==module_id||!(static_cast<int>(e.kind)&num(4)))continue;
                 if(self->kind==ObjectKind::Trigger&&self->trap&&party_member(self->last_user)&&party_member(id))continue;
-                if(!in_shape(num(0),arg(1).f,center,arg(5).v,e.pose))continue;
+                if(!in_shape(num(0),arg(1).f,center,from,e.pose))continue;
                 if(num(3)&&line_of_sight&&!line_of_sight(self->pose,e.pose))continue;
                 shape.push_back(id);
             }
@@ -571,7 +575,10 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetObjectByTag"){
         const auto tag=s0();
         int nth=num(1);
-        if(!tag.empty()&&nth>=0)for(auto& [id,e]:entities){
+        // Opening scenes use the first empty tag to approach the protagonist.
+        // Keep the internal "Player" alias for explicit dialogue references.
+        if(tag.empty())return V::obj(nth==0?main_pc():0);
+        if(nth>=0)for(auto& [id,e]:entities){
             if(e.removed||(!e.active&&e.kind==ObjectKind::Creature)||expired_creature(*this,e))continue;
             if(fold(e.tag)==tag&&nth--==0)return V::obj(id);
         }
@@ -675,18 +682,26 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetUserDefinedEventNumber")return answer(context.number);
     if(n=="EventUserDefined"){auto i=next_handle++;events[i]=num(0);return V::handle(K::Event,i);}
     if(n=="SignalEvent") {
-        if(auto e=who(0))run(e->on_user,e->id,{self->id,0,events[obj(1)]});
+        // The AI forwards OnDialogue and OnPerception to the creature's own
+        // user script. The speaker or perceived actor survives that handoff.
+        // Cross-object signals instead originate from the sending object.
+        if(auto e=who(0)){
+            const Id source=e==self&&context.who?context.who:self->id;
+            run(e->on_user,e->id,{source,0,events[obj(1)]});
+        }
         return done;
     }
     if(n=="GetIsInConversation")return answer(talk.cursor.active&&(obj(0)==talk.owner||party_member(obj(0))));
     if(n=="ActionPauseConversation"){talk.paused=true;return done;}
     if(n=="ActionResumeConversation"){
-        // A speaker can pause and resume in the same script. Keep a
-        // queued wait or placeable approach ahead of the resume call.
+        // A speaker can pause, run to the PC, and resume in one script.
+        // Keep that approach ahead of the next line and its door actions.
         auto q=queues.find(c.self);
-        if(talk.paused&&q!=queues.end()&&!q->second.empty()&&
-           (q->second.back().type=="ActionWait"||q->second.back().type=="ActionInteractObject")&&
-           q->second.back().at==now){
+        const auto* prior=q==queues.end()||q->second.empty()?nullptr:&q->second.back();
+        const bool approach=prior && prior->type=="ActionMoveToObject" && !prior->args.empty() &&
+                            prior->args.front().object==main_pc();
+        if(talk.paused && prior && prior->at==now &&
+           (prior->type=="ActionWait"||prior->type=="ActionInteractObject"||approach)){
             schedule(c);
             q->second.back().event.who=talk.owner;
         }else talk.paused=false;

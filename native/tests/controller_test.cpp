@@ -48,9 +48,20 @@ void test_controller_pc(const std::filesystem::path& root){
                call.name.substr(0,5)=="Music"||call.name.substr(0,7)=="Ambient";
     };
     g.flush_interface();
+    const auto instructor=g.find("end_trask");
+    bool entering=false,arrived=false;
     auto frame=[&](Buttons b={}){
         if(!g.movies.empty())g.movies.pop_front();
         else pad.step(b,.05f);
+        if(g.talk.cursor.active&&g.talk.data.resref=="end_trask01"&&!arrived){
+            if(g.talk.paused)entering=true;
+            else if(entering){
+                const auto& npc=g.entities.at(instructor).pose;
+                const auto& pc=g.entities.at(g.main_pc()).pose;
+                need(std::hypot(npc.x-pc.x,npc.y-pc.y)<1.1f,"Dialogue resumed outside the cabin");
+                arrived=true;
+            }
+        }
     };
     auto wait=[&](int count) {
         for(int i=0;i<count;++i){
@@ -74,6 +85,7 @@ void test_controller_pc(const std::filesystem::path& root){
     auto walk=[&](int count){Buttons b;b.forward=1;for(int i=0;i<count;++i)frame(b);};
     auto press=[&](bool Buttons::*key){Buttons b;b.*key=true;frame(b);};
     wait(520);
+    need(arrived,"Opening speaker never reached the player");
     need(!g.busy()&&g.story.numbers.at("end_trasktalk")==1,"Opening input");
     auto locker=g.find("end_locker01"),door=g.find("end_door01");
     look(locker);walk(12);press(&Buttons::a);

@@ -167,7 +167,10 @@ void Campaign::begin() {
         run(e->on_spawn,id);
     }
     run(module.on_client_enter,module_id,{main_pc()});
-    run(module.on_enter,area,{leader});
+    // The whole party arrives together. Area scripts compare the arriving
+    // player with GetFirstPC(), even when a companion crossed the exit.
+    // Movement triggers still report the actor who stepped into them.
+    run(module.on_enter,area,{main_pc()});
     automap.explore(*this);
     tick_tasks(0);
     process_talk();

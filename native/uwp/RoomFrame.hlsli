@@ -8,7 +8,7 @@ cbuffer Frame : register(b0)
     float4 fogData;    // RGB, start distance
     float4 atmosphere; // Ambient tint, reciprocal fog interval
     float4 filterTint; // RGB, saturation (negative disables)
-    float4 display;    // Scan noise enable, time
+    float4 display;    // Scan noise, time, horizontal lens shift, inset clearance
     float4 shadowArea; // Projected center, elevation and inverse half-width
     float4 shadowSource; // XY/Z light slope, opacity, depth pass
     float4 weaponLights[4]; // Two position/radius and color/strength pairs

@@ -5,7 +5,9 @@ This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppC
 **Development status**  
 The current target supports character creation, scripted area changes, containers, party management, turn-based combat, equipment, level advancement, conversations, cinematics, journal, maps, stores, workbenches, Pazaak, swoop racing and turret sequences. These systems are still under test. The long controller regression plays the Endar Spire, crosses the bridge, uses the security terminal, takes the escape pod, enters the apartment complex on Taris and verifies the post-raid save. It skips movie playback and advances voice lines on a timer. Media and renderer tests run separately.
 
-The entire campaign has yet to be completed on this version. Script coverage, battle balance, NPC behavior, individual cutscenes, visual fidelity, timing and real Xbox performance still need verification. The gamepad interface uses custom layouts and original resource icons. Save compatibility can change during development.
+Private controller testing has also reached the dark-side credits and the end-of-game event using successive saves across development builds. The final stretch used Easy difficulty, the character's own inventory and seven throws at the remaining captive pods. The command center tests cover a droid leading the party into the area, both party branches and the lightning scene. Separate encounter tests exercise both endings from a prepared character.
+
+These results cover the native simulation on a development host. A full console playthrough, script coverage outside the tested paths, battle balance, NPC behavior, cutscene timing, visual fidelity and Xbox performance still need verification. The gamepad interface uses custom layouts and original resource icons. Save compatibility can change during development.
 
 ## Install
 

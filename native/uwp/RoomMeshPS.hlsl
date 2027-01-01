@@ -37,7 +37,7 @@ float3 localLight(float3 world, float3 n, float4 source, float4 color)
 
 float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
             float3 normal : TEXCOORD1, float4 uv : TEXCOORD2,
-            float4 spriteColor : TEXCOORD3) : SV_Target
+            float4 spriteColor : TEXCOORD3, bool clockwise : SV_IsFrontFace) : SV_Target
 {
     float3 viewer = eye.xyz - world;
     float3 n = cross(ddx(world), ddy(world));
@@ -45,6 +45,11 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     if (dot(n, viewer) < 0) n = -n;
     // Keep an inspection path for earlier compact geometry-only imports.
     [branch] if (tint.w < 0) return float4(n, dot(world - eye.xyz, forward.xyz));
+    // The room triangles face out counterclockwise. Our two-sided raster
+    // state reports clockwise triangles as front faces. For inset cameras
+    // reject only the reverse side of nearby opaque room surfaces.
+    if (display.w > 0 && clockwise && rotation.z == 0 && tint.w == 0)
+        clip(dot(world - eye.xyz, forward.xyz) - display.w);
 
     float3 uvw = float3(uv.xy, rotation.y);
     float4 base = 1;

@@ -27,6 +27,7 @@ struct RoomCamera {
     float near_clip=.05f,far_clip=4096.f;
     int effect=-1; // Index in videoeffects.2da, negative disables the filter.
     float offsetX=0; // Normalized horizontal lens shift for UI previews.
+    bool inset=false; // Fixed dialogue camera embedded in room architecture.
 };
 
 class Cinematic {

@@ -425,7 +425,7 @@ void animation() {
         check(!movie.response(list,choice,area,1.05f,1,false));
         check(!movie.response(list,choice,area,2,1,true));
         check(movie.response(list,choice,area,2,1,false));
-        check(movie.camera(2,camera) && near(camera.z,3.5f));
+        check(movie.camera(2,camera) && near(camera.z,3.5f) && camera.inset);
         check(!movie.speak(.1f,pose));
         // Once the reply view is set it holds across a pause or reordering.
         std::swap(choice.replies[0],choice.replies[1]);
