@@ -66,7 +66,10 @@ Advancement::Advancement(const Resources& db)
     :db_(db),feats_(db),xp_(db.table("exptable")),kills_(db.table("xptable")),
      classes_(db.table("classes")),powers_(db.table("classpowergain")),spells_(db.table("spells")) {
     auto plot=db.table("plot");
-    for(std::size_t i=0;i<plot.rows();++i)plots_[lower(plot.get(i,"label"))]=plot.integer(i,"xp",0);
+    for(std::size_t i=0;i<plot.rows();++i){
+        plot_rewards_.push_back(plot.integer(i,"xp",0));
+        plots_[lower(plot.get(i,"label"))]=plot_rewards_.back();
+    }
     if(!db.has("global",2056))return;
     auto bytes=db.read("global",2056);
     archive::Gff g(archive::view(bytes),"JRL V3.2");
@@ -77,6 +80,7 @@ Advancement::Advancement(const Resources& db)
         entry.planet=g.integer(category,"PlanetID",-1);
         entry.title=localized(db,g,category,"Name");
         const auto row=g.integer(category,"PlotIndex",-1);
+        quest_plots_[entry.tag]=row;
         int xp=row>=0 && static_cast<std::size_t>(row)<plot.rows()?plot.integer(row,"xp",0):0;
         quest_rewards_[entry.tag]=xp;
         for(auto stage:g.list("EntryList",true,category)) {
@@ -138,6 +142,37 @@ void Advancement::grant_xp(Campaign& game,int amount) const {
     for(Id id:recipients)if(auto e=game.get(id);e && e->kind==ObjectKind::Creature) {
         e->xp=static_cast<int>(std::min<std::int64_t>(2147483647,std::int64_t(e->xp)+amount));
     }
+}
+void Advancement::grant_dialog_xp(Campaign& game,const DialogNode& node) const {
+    if(node.plot_index<0 || static_cast<std::size_t>(node.plot_index)>=plot_rewards_.size() ||
+       !std::isfinite(node.plot_xp) || node.plot_xp<=0)return;
+    // PC 1.03 0059f3c0 and 005666e0 round up twice. Keep the original
+    // float inputs and wide intermediates. A stored 0.1f becomes 11%,
+    // and some authored awards intentionally exceed 100%.
+    const double percent=std::ceil(double(node.plot_xp)*100.);
+    const double xp=std::ceil(plot_rewards_[node.plot_index]*percent*double(.01f));
+    const int amount=static_cast<int>(std::clamp(xp,0.,2147483647.));
+    if(!amount)return;
+    std::string reward;
+    if(!node.quest.empty()){
+        // Alternate branches often advance the same journal stage. The
+        // journal can also pay a distinct plot reward (e.g. Bolook).
+        auto quest=lower(node.quest);
+        auto it=quest_plots_.find(quest);
+        if(it!=quest_plots_.end() && it->second==node.plot_index &&
+           quest_xp(quest,node.quest_entry)>0)return;
+        reward="q:"+quest+":"+std::to_string(node.quest_entry)+":"+std::to_string(node.plot_index);
+    } else {
+        // A shared conversation can be run by different speakers. Persist
+        // authored identities so a respawn cannot reset the same reward.
+        const auto& d=game.talk;
+        const auto* owner=game.get(d.owner);
+        const auto& c=d.cursor;
+        reward="d:"+lower(game.code)+":"+lower(d.data.resref)+":"+
+               (owner?lower(owner->tag.empty()?owner->resref:owner->tag):std::string{})+
+               (c.answering()?":r":":e")+std::to_string(c.answering()?c.answer:c.entry);
+    }
+    if(game.story.dialog_rewards.insert(std::move(reward)).second)grant_xp(game,amount);
 }
 std::vector<JournalItem> Advancement::journal(const Campaign& game) const {
     std::vector<JournalItem> rows;

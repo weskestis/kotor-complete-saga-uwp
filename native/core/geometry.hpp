@@ -108,6 +108,12 @@ struct Section {
     Position emission{};
     bool cockpit=false;
     std::uint32_t areaRoom=0;
+    // A solid body mesh may share an RGBA texture with translucent trim.
+    bool solidSkin=false;
+    Blend materialBlend(const Texture& image) const {
+        return solidSkin && image.blend==Blend::Alpha && image.waterAlpha<0 && !image.decal
+            ? Blend::Opaque : image.blend;
+    }
 };
 struct PointLight {
     Position origin{},color{1,1,1};

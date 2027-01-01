@@ -285,6 +285,7 @@ template<bool reading> class Codec {
         } else if constexpr(std::is_same_v<T,Progression>) {
             (*this)(v.flags,v.numbers,v.quests,v.strings,v.locations,v.available,
                     v.selectable,v.party,v.visited);
+            if(word(data,8)>=3)field(v.dialog_rewards);
         } else static_assert(unsupported<T>,"Missing native save field codec");
     }
 public:

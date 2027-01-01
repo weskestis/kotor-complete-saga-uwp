@@ -6,6 +6,7 @@
 namespace k1 {
 class Campaign;
 struct Entity;
+struct DialogNode;
 namespace ncs {struct Call;}
 
 struct JournalItem {
@@ -40,6 +41,7 @@ public:
     int quest_xp(std::string category,int stage=-1) const;
     void recruit(Campaign&,Entity&) const;
     void grant_xp(Campaign&,int amount) const;
+    void grant_dialog_xp(Campaign&,const DialogNode&) const;
     std::vector<JournalItem> journal(const Campaign&) const;
     LevelOptions options(const Campaign&,const Entity&,int class_id=-1,const LevelChoice& picks={}) const;
     bool level_up(Campaign&,Entity&,int class_id=-1,const LevelChoice& picks={}) const;
@@ -49,6 +51,8 @@ private:
     FeatRules feats_;
     TwoDA xp_,kills_,classes_,powers_,spells_;
     std::map<std::string,int> plots_,quest_rewards_;
+    std::vector<int> plot_rewards_;
+    std::map<std::string,int> quest_plots_;
     std::map<std::string,std::map<int,JournalItem>> quests_;
     std::vector<PowerChoice> available(const Entity&,int class_id) const;
     bool advance(const Campaign&,Entity&,int class_id,const LevelChoice&,LevelOptions* options) const;

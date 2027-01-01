@@ -842,11 +842,12 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             auto& modes=draw.data.features;
             if(auto base=mesh.textures.find(part.base);base!=mesh.textures.end() && !base->second.cube) {
                 const auto& image=base->second;
-                modes.x=1;
+                draw.blend=part.materialBlend(image);
+                modes.x=draw.blend!=image.blend ? 2.f : 1.f;
                 modes.w=image.clamp ? 1.f : 0.f;
                 draw.inputs[0]=next->textures.at(base->first).Get();
                 draw.frames=image.slices; draw.fps=image.fps;
-                draw.blend=image.blend; draw.decal=image.decal;
+                draw.decal=image.decal;
                 const auto env=mesh.textures.find(image.environment);
                 if(env!=mesh.textures.end() && env->second.cube) {
                     modes.z=1;
@@ -869,7 +870,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
                 modes.y=1;
                 draw.inputs[1]=next->textures.at(lm->first).Get();
             }
-            if(part.opacity<1 && draw.blend==Blend::Opaque) draw.blend=Blend::Alpha;
+            if(part.opacity<1 && draw.blend==Blend::Opaque && !part.solidSkin) draw.blend=Blend::Alpha;
             draw.data.surfaceMode.x=part.opacity;
             draw.data.tint={part.tint.x,part.tint.y,part.tint.z,float(static_cast<int>(draw.blend))};
             const auto actor=static_cast<UINT>(draw.object);

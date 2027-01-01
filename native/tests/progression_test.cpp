@@ -31,6 +31,54 @@ void test_progression_pc(const std::filesystem::path& root) {
     check(progress.quest_xp("tat18ac_dragonhunt",60)==100);
     check(progress.quest_xp("tat18ac_dragonhunt",70)==400);
     check(progress.quest_xp("not_in_journal")==0 && progress.plot_xp("TAT_KOMAD",80)==400);
+    {
+        // Both empty and spoken replies can award XP before their next
+        // entry, and staged animation must not pay a second time.
+        Campaign scene(db,m,menu.hero,rules.choices[menu.choice],menu.name,menu.appearance());
+        auto& player=*scene.get(Campaign::player);
+        const int before=player.xp;
+        auto& d=scene.talk.data;
+        d.resref="test_award";
+        d.entries.resize(1);d.replies.resize(1);
+        auto& entry=d.entries.front();
+        auto& reply=d.replies.front();
+        entry.plot_index=47;entry.plot_xp=.1f;
+        reply.plot_index=48;reply.plot_xp=1.4f;
+        entry.links.push_back({0,{},false});
+        reply.links.push_back({0,{},false});
+        reply.delay=1;
+        scene.stage_replies=true;
+        scene.talk.owner=player.id;
+        scene.talk.cursor.active=true;
+        scene.talk.cursor.replies={0};
+        scene.reply(0);
+        check(scene.talk.cursor.answering() && player.xp==before+350);
+        scene.reply(0);
+        check(player.xp==before+460);
+        scene.reply(0);scene.reply(0);
+        check(player.xp==before+460 && scene.story.dialog_rewards.size()==2);
+        ObjectSpawn actor;
+        actor.kind=ObjectKind::Creature;
+        actor.tag="second_speaker";
+        scene.talk.owner=scene.add(actor);
+        scene.reply(0);scene.reply(0);
+        check(player.xp==before+920);
+        // A different object id for the same authored speaker is a respawn.
+        scene.talk.owner=scene.add(actor);
+        scene.reply(0);scene.reply(0);
+        check(player.xp==before+920);
+        reply.quest="tat18ac_dragonhunt";reply.quest_entry=60;
+        reply.plot_index=71;reply.plot_xp=.2f;
+        entry.quest="dan_murder";entry.quest_entry=78;
+        entry.plot_index=54;entry.plot_xp=.3f;
+        scene.reply(0);scene.reply(0);
+        // Two sources pointing at one plot award pay it once. Different
+        // journal and dialogue plot rows each pay their own amount.
+        check(player.xp==before+920+100+500+310);
+        d.resref="other_branch";
+        scene.reply(0);scene.reply(0);
+        check(player.xp==before+1830);
+    }
     g.add_quest("tat18ac_dragonhunt",60);
     journal=progress.journal(g);
     check(journal.size()==2 && journal[0].stage==60 && journal[1].complete);

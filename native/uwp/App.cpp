@@ -382,6 +382,7 @@ struct Lab {
     std::uint64_t revision=0,shot=0;
     float dt=0,notice=0;
     k1::RoomCamera camera;
+    bool movie_handoff=false;
     bool deferred_save=false;
     fs::path save_file() const {return local/"Saves"/(slot?"Slot"+to_string(slot)+".k1save":string("Autosave.k1save"));}
     bool has_save() const {
@@ -547,8 +548,15 @@ struct Lab {
         playback.cue(*state,"gui_button");
     }
     void to_title(){
-        silence();interrupted=false;playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
+        silence();interrupted=false;movie_handoff=false;playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
         credits.cancel();go_title=false;state->game.reset();row=0;tab=0;page=Page::Title;clip.clear();movie={};notice=0;
+    }
+    void base_camera(){
+        const auto& v=play->camera;
+        camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
+        camera.fov=state->geometry.environment.fov;
+        if(state->mini.active())mini_camera(state->mini.view());
+        camera.effect=video_effect;
     }
     void start(){
         silence();interrupted=false;playback.stop();playback.pause(false);
@@ -582,6 +590,12 @@ struct Lab {
             return false;
         };
         game.flush_interface();last_area=game.code;
+        base_camera();
+        movie_handoff=!game.movies.empty();
+        if(movie_handoff){
+            if(profile.unlock(game.movies.front()))save_preferences();
+            playback.tick(*state,0);
+        }
         tick=Clock::now();
     }
     void pause_menu(const Buttons& p){
@@ -641,6 +655,7 @@ struct Lab {
     void adventure(Buttons p){
         auto& g=*state->game;
         if(go_title){to_title();return;}
+        movie_handoff=!g.movies.empty();
         if(credits.active()){
             if(p.menu||p.b)credits.cancel();
             else credits.tick(dt);
@@ -670,6 +685,7 @@ struct Lab {
         if(page!=Page::Game)return;
         playback.pause(play->paused());
         if(!play->paused()){
+            movie_handoff=!g.movies.empty();
             if(!g.movies.empty()&&profile.unlock(g.movies.front()))save_preferences();
             playback.tick(*state,dt);
         }
@@ -680,11 +696,7 @@ struct Lab {
             deferred_save=false;save_progress(local/"Saves"/"Autosave.k1save",true);
         }
         sync_shot();
-        const auto& v=play->camera;
-        camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
-        camera.fov=state->geometry.environment.fov;
-        if(state->mini.active())mini_camera(state->mini.view());
-        camera.effect=video_effect;
+        base_camera();
         if(g.talk.cursor.active&&g.talk.revision==shot){
             const bool responding=movie.response(g.talk.data,g.talk.cursor,g.module,float(play->elapsed),
                     float(playback.speech_length()),playback.speaking()||g.talk.paused);
@@ -1308,7 +1320,7 @@ struct Lab {
                     g.rooms.reset();revision=0;opening.reset();
                 }
             }
-            if((page==Page::Game||page==Page::Preview)&&!playback.picture()){
+            if((page==Page::Preview||(page==Page::Game&&!movie_handoff))&&!playback.picture()){
                 if(!g.rooms.ready()||revision!=state->revision){
                     g.rooms.load(g.dev.Get(),installed,state->geometry);
                     revision=state->revision;
@@ -1322,6 +1334,7 @@ struct Lab {
         g.d2->BeginDraw();
         if(page==Page::Game){
             if(auto frame=playback.picture())g.film(*frame);
+            else if(movie_handoff)g.d2->Clear(D2D1::ColorF(0u));
             else hud(g);
         }else if(page==Page::Settings)settings_menu(g);
         else if(page==Page::Movies)theater(g);

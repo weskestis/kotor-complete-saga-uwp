@@ -4,6 +4,7 @@
 #include "appearance.hpp"
 #include <chrono>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -22,6 +23,61 @@ struct Sandbox {
     Sandbox(){require(fs::create_directory(root),"Cannot create temporary save directory");}
     ~Sandbox(){std::error_code ec;fs::remove_all(root,ec);}
 };
+
+// Generate earlier wire formats independently of the loader. The slot has
+// no cached modules yet, so all entity records are in the active area.
+void test_legacy_saves(std::shared_ptr<const k1::Resources> db,const fs::path& slot) {
+    using namespace k1;
+    auto original=Campaign::restore(db,slot);
+    const std::string scene="fixture_stage";
+    const std::string marker="fixture_dialog_reward";
+    for(auto& [id,e]:original->entities){
+        e.staged_area=scene;
+        e.surrendered=(id%2)!=0;
+    }
+    original->story.dialog_rewards={marker};
+    auto path=slot.parent_path()/"version3.k1save";
+    original->save(path);
+    std::ifstream input(path,std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>{input},{});
+    auto put=[&](std::size_t at,std::uint32_t value){
+        for(unsigned j=0;j<4;++j)bytes.at(at+j)=static_cast<char>(value>>(8*j));
+    };
+    auto load=[&](unsigned version){
+        std::uint32_t crc=~0u;
+        for(std::size_t i=20;i<bytes.size();++i){
+            crc^=static_cast<unsigned char>(bytes[i]);
+            for(int j=0;j<8;++j)crc=(crc>>1)^((crc&1u)?0xedb88320u:0u);
+        }
+        put(8,version);put(12,static_cast<std::uint32_t>(bytes.size()-20));put(16,~crc);
+        auto dest=slot.parent_path()/("version"+std::to_string(version)+".k1save");
+        std::ofstream(dest,std::ios::binary).write(bytes.data(),static_cast<std::streamsize>(bytes.size()));
+        auto loaded=Campaign::restore(db,dest);
+        require(loaded->story.dialog_rewards.empty() && loaded->story.quests==original->story.quests &&
+                loaded->story.party==original->story.party && loaded->story.visited==original->story.visited &&
+                loaded->entities.size()==original->entities.size() && loaded->pending()==original->pending() &&
+                loaded->now==original->now && loaded->rng==original->rng,"Legacy campaign state lost");
+        for(const auto& [id,e]:original->entities){
+            const auto& found=loaded->entities.at(id);
+            require((version==1?found.staged_area.empty():found.staged_area==scene) &&
+                    found.surrendered==(version==2 && e.surrendered) &&
+                    found.inventory==e.inventory && found.xp==e.xp && found.credits==e.credits &&
+                    found.flags==e.flags,"Legacy entity state lost");
+        }
+        loaded->save(dest);
+        require(Campaign::restore(db,dest)->story.quests==original->story.quests,"Legacy save upgrade failed");
+    };
+    auto at=bytes.find(marker);
+    require(at!=bytes.npos && at>=8,"Missing test reward");
+    bytes.erase(at-8,marker.size()+8); // set count, string length, value
+    load(2);
+    for(std::size_t i=0;i<original->entities.size();++i){
+        at=bytes.find(scene);
+        require(at!=bytes.npos && at>=4,"Missing scene field");
+        bytes.erase(at-4,scene.size()+5); // string length, value, surrender flag
+    }
+    load(1);
+}
 
 // A queued location and a delayed action own different engine values.
 // Keep them suspended across several collections and an on-disk restore.
@@ -131,6 +187,7 @@ void test_save_pc(const fs::path& root) {
     g.equip(Campaign::player,sword,16);
     require(g.get(sword)->equipped==16,"Test sword did not equip");
     g.story.quests["roundtrip"]=7;
+    g.story.dialog_rewards.insert("q:roundtrip:7:12");
     g.story.strings["saved"]="Token";
     g.story.locations["position"]=player.pose;
     player.flags[47]=1;
@@ -141,9 +198,11 @@ void test_save_pc(const fs::path& root) {
     player.credits=21;
     g.entities.at(locker).open=true;
     g.save(slot);
+    test_legacy_saves(db,slot);
     test_saved_handles(db,slot);
     auto restored=Campaign::restore(db,slot);
     require(restored->story.numbers==g.story.numbers && restored->story.quests==g.story.quests &&
+            restored->story.dialog_rewards==g.story.dialog_rewards &&
             restored->story.strings==g.story.strings && restored->story.party==g.story.party &&
             restored->story.visited==g.story.visited && restored->code==g.code &&
             restored->entities.size()==g.entities.size() && restored->pending()==g.pending() &&

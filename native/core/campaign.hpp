@@ -52,6 +52,7 @@ struct Progression {
     std::map<int,bool> selectable;
     std::vector<Id> party;
     std::set<std::string> visited;
+    std::set<std::string> dialog_rewards;
 };
 struct Departure {
     std::string module, waypoint;

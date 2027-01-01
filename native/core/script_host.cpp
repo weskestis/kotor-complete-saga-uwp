@@ -933,6 +933,13 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         if(!from&&!loc)return V::obj(0);
         auto origin=loc?locations[obj(ix)]:from->pose;
         int mask=creatures?1:by_tag?-1:num(0);
+        // GN_CommonAI enumerates neutral threats to decide whether to
+        // flee. Its loop never advances past a hostile faction outside
+        // 20 m. Limit only this commoner query to its decision radius.
+        const auto common=self->flags.find(60);
+        const bool flee_scan=creatures&&!loc&&from==self&&num(0)==3&&num(1)==2&&
+            common!=self->flags.end()&&common->second&&
+            (a.size()<=4||num(4)<0)&&(a.size()<=6||num(6)<0);
         bool include_dead=false;
         if(creatures)for(auto k:{0,4,6})
             if(k+1<static_cast<int>(a.size())&&num(k)==4&&!num(k+1))include_dead=true;
@@ -961,7 +968,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
                 }
                 if(!matched)continue;
             }
-            matches.emplace_back(gap(origin,e.pose),id);
+            const auto distance=gap(origin,e.pose);
+            if(flee_scan&&distance>20.f)continue;
+            matches.emplace_back(distance,id);
         }
         std::sort(matches.begin(),matches.end());
         int nth=num(ix+1);

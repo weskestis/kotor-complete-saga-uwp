@@ -279,7 +279,10 @@ DialogCallbacks Campaign::callbacks() {
             return pred.empty()||(module.has(pred,2010,db.get())&&run(pred,talk.owner,{leader})!=0);
         },
         [this](const std::string& action){run(action,talk.owner,{leader});},
-        [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);},
+        [this](const DialogNode& n){
+            if(!n.quest.empty())add_quest(n.quest,n.quest_entry);
+            growth.grant_dialog_xp(*this,n);
+        },
         [this](const std::string& tag){
             return get(dialog_actor(tag))!=nullptr;
         }

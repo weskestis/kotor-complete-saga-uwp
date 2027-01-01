@@ -150,6 +150,19 @@ void test_navigation_pc(const std::filesystem::path& root){
     call("AdjustReputation",{observer,guard_value,V::integer(50)});
     check(game.reputation(&npc,guard)==50&&game.reputation(guard,&npc)==50&&!npc.target&&!guard->target,
           "Friendly reputation not applied across the party");
+    {
+        auto neutral=std::vector<V>{V::integer(3),V::integer(2),observer,V::integer(1)};
+        auto before=guard->pose;
+        auto start=pc.pose;pc.pose={0,0,0};
+        guard->pose=pc.pose;guard->pose.x+=21.f;
+        check(call("GetNearestCreature",neutral).object==guard_id,"Ordinary neutral lookup truncated");
+        pc.flags[60]=1;
+        check(!call("GetNearestCreature",neutral).object,"Flee scan repeated a distant neutral");
+        guard->pose.x-=1.f;
+        check(call("GetNearestCreature",neutral).object==guard_id,"Flee scan lost the boundary");
+        pc.flags.erase(60);
+        guard->pose=before;pc.pose=start;
+    }
     call("AdjustReputation",{observer,guard_value,V::integer(-50)});
     check(game.reputation(&npc,guard)==0&&game.reputation(guard,&npc)==0,"Reputation adjustment reversal");
     guard->dying=true;guard->anim_time=0;

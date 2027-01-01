@@ -131,6 +131,13 @@ int wmain(int argc, wchar_t** argv) try {
     need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
+    // The same BC3 material can mask a solid body or shade a sheer panel.
+    mesh.sections[1].solidSkin=true;
+    view.load(device.Get(),argv[1],mesh);
+    need((frame()[80*240+180]&0x00ffffffu)==0x00000080u,"Solid character depth");
+    mesh.sections[1].solidSkin=false;
+    view.load(device.Get(),argv[1],mesh);
+    need(frame()==layered,"Translucent panel after skin update");
     mesh.instances.front().field={"lm",{0,1,0},1,.2f};
     const auto shield=render(device.Get(),context.Get(),view,{},240,160,&mesh.instances);
     need((shield[80*240+180]&0x00ff00u)>0 && shield[80*240+60]==redPixel,"Shield layer");

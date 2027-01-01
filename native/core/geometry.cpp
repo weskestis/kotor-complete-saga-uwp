@@ -106,7 +106,6 @@ struct Model {
     std::set<Size> visited;
     Size facesLeft=2000000;
     int object=-1;
-    std::string replacement;
     Attachments hooks{};
     std::string proxy{};
     bool effectsOnly=false;
@@ -282,7 +281,11 @@ struct Model {
         });
         part.tint=mdl.vector(h+60);
         if(squared(part.tint)<1.0e-5f) part.tint={1,1,1};
-        if(baseUv) part.base=replacement.empty() ? mdl.name(h+88,32) : replacement;
+        // Character skins use alpha for polished surfaces as well as for
+        // transparency. Honour the node's transparency hint so the solid
+        // torso still writes depth when a separate cloth panel blends.
+        part.solidSkin=object>=0 && hooks.character && mdl.dword(h+84)==0;
+        if(baseUv) part.base=mdl.name(h+88,32);
         if(lightUv && mdl.data[h+308]) part.lightmap=mdl.name(h+120,32);
         // The usual draw list is doubly indirect. A model with no draw list
         // can instead carry the indices in the last six bytes of each face.
@@ -373,7 +376,7 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
             "Incomplete PC room model");
     const View body{mdl.data()+12,length}; // MDL offsets exclude the file header.
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
-    Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
+    Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object};
     model.hooks.character=body.data[80]==4;
     model.title=object>=0 && body.name(8,32)=="mainmenu";
     model.proxy=proxy;
@@ -391,7 +394,29 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
         }
     }
     if(cursor) model.firstJoint=*cursor;
+    const auto first=out.sections.size();
     model.node(body.dword(40),root,0);
+    if(!replacement.empty()) {
+        // The appearance table replaces the primary skin. Several droids
+        // carry built-in weapons and probes whose materials belong to other
+        // models. Preserve those UV layouts when changing paint schemes.
+        std::map<std::string,Size> coverage;
+        const std::string* primary=nullptr;
+        Size most=0;
+        for(Size i=first;i<out.sections.size();++i) {
+            const auto& part=out.sections[i];
+            if(part.base.empty()) continue;
+            const auto count=(coverage[part.base]+=part.count);
+            if(count>most) {most=count;primary=&part.base;}
+        }
+        if(primary && *primary!=replacement) {
+            const auto original=*primary;
+            for(Size i=first;i<out.sections.size();++i) {
+                auto& base=out.sections[i].base;
+                if(base==original) base=replacement;
+            }
+        }
+    }
     if(cursor) *cursor+=static_cast<std::uint32_t>(model.visited.size());
     return model.hooks;
 }
@@ -503,7 +528,7 @@ std::vector<Emitter> load_emitters(const Resources& db,const std::string& model)
     View body{bytes.data()+12,length};
     require(body.dword(0)==4273776,"Expected a PC visual effect");
     Geometry g;
-    Model parser{body,{nullptr,0},g,{},2000000,-1,{}};
+    Model parser{body,{nullptr,0},g,{},2000000,-1};
     parser.effectsOnly=true;
     parser.node(body.dword(40),{},0);
     return std::move(g.emitters);

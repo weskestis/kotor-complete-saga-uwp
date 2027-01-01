@@ -1003,6 +1003,22 @@ void test_geometry_pc(const std::filesystem::path& root) {
             const auto& motion=*beast.rigs.front().motion;
             check(motion.duration("walk")==motion.duration("cwalk") && motion.duration("walk")>1 &&
                   motion.duration("run")==motion.duration("crun") && motion.duration("die")>2);
+            k1::append_models(beast,db,{{{"p_bastilabb","p_bastilabb01","p_bastilah",""},{}},
+                                        {{"c_hutt","c_hutt02","",""},{}},
+                                        {{"c_drdastro","c_drdastro02","",""},{}},
+                                        {{"c_drdwar","c_drdwar03","",""},{}}});
+            std::size_t solid[3]{},trim=0;
+            for(const auto& section:beast.sections) {
+                if(section.object<0 || section.object>2 || section.base.empty()) continue;
+                const auto& image=beast.textures.at(section.base);
+                if(image.blend!=k1::Blend::Alpha) continue;
+                if(section.materialBlend(image)==k1::Blend::Opaque) solid[section.object]+=section.count;
+                else if(section.object==1) trim+=section.count;
+            }
+            check(solid[0]>3000 && solid[1]>3000 && solid[2]>3000 && trim==48*3);
+            check(beast.textures.count("c_drdastro02") && beast.textures.count("p_t3m3_01") &&
+                  beast.textures.count("c_drdwar03") && beast.textures.count("w_rptnblstr_001"));
+            check(!beast.textures.count("c_drdastro01") && !beast.textures.count("c_drdwar01"));
         }
         k1::Geometry props;
         k1::append_models(props,db,{{{"dor_lhr01","","",""},{{20.f,20.12f,-1.275f},1.57079632f}},

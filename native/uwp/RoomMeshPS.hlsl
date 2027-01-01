@@ -126,7 +126,8 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     }
     if (bump.x >= 0) return float4(result, bump.x * surfaceMode.x);
     if (tint.w > 2.5) clip(base.a - .5);
-    if (tint.w < .5 && features.x > 0 && features.z == 0) clip(base.a - .001);
+    // A value of 2 identifies a solid character skin with a material mask.
+    if (tint.w < .5 && features.x == 1 && features.z == 0) clip(base.a - .001);
     float opacity = tint.w > .5 && tint.w < 2.5 ? base.a : 1.0;
     return float4(result, opacity * surfaceMode.x);
 }
