@@ -347,7 +347,30 @@ bool Campaign::task_step(Task& task,float dt) {
         else open_object(who(0),n=="ActionOpenDoor");
         return true;
     }
-    if(n=="ActionInteractObject"){interact(who(0));return true;}
+    if(n=="ActionInteractObject"){
+        // NWScript queues use of a placeable by the issuing creature.
+        // This can be part of a paused dialogue. It must neither wait
+        // for player input nor open the player's loot panel for an NPC.
+        auto target=get(who(0));
+        if(actor->kind!=ObjectKind::Creature||actor->dying||!actor->active||
+           !target||!target->active||target->kind!=ObjectKind::Placeable)return true;
+        constexpr float reach=1.5f;
+        float length=dist(actor->pose,target->pose);
+        if(length>reach){
+            if(stationary(*actor)||delay(30.f))return true;
+            auto stats=magic.stats(actor->id);
+            if(stats.disabled||stats.rooted)return false;
+            advance(*actor,target->pose,std::min(length-reach,dt*4.3f*stats.speed));
+            if(target->removed||actor->removed)return true;
+            if(dist(actor->pose,target->pose)>reach+.001f)return false;
+        }
+        if(std::abs(actor->pose.z-target->pose.z)>3.f)return true;
+        if(actor->id==leader&&!busy()&&now>=input_after){interact(target->id);return true;}
+        face(actor->pose,target->pose);
+        target->last_user=actor->id;
+        run(target->on_used,target->id,{actor->id});
+        return true;
+    }
     if(n=="ActionUnlockObject"){
         auto lock=get(who(0));
         if(lock&&actor->kind!=ObjectKind::Creature&&(lock->kind==ObjectKind::Door||lock->kind==ObjectKind::Placeable)){

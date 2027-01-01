@@ -27,6 +27,37 @@ void test_navigation_pc(const std::filesystem::path& root){
         check(corridor.snap(feet)&&corridor.move(feet,5,0)&&feet.x>82.9f&&
               corridor.move(feet,-5,0)&&feet.x<78.1f,"Tomb corridor interior seam blocked passage");
     }
+    if(std::filesystem::exists(root/"modules"/"unk_m43aa.rim")){
+        // Enter the settlement after accepting the prisoner's rescue.
+        // The original dialogue queues the speaker's lever interaction
+        // between a pause and resume. No player click should be needed.
+        Campaign village(db,load_module(root,"unk_m43aa",db.get()),hero,origin,"Test",130);
+        village.code="unk_m43aa";
+        village.story.flags["unk_blackhostile"]=true;
+        village.story.flags["unk_one_spoke"]=true;
+        village.story.numbers["unk_prisoner"]=1;
+        village.begin();
+        const auto boss=village.find("unk43_theone");
+        auto* lever=village.get(village.find("unk43_ranclever"));
+        check(boss&&lever&&!lever->last_user,"Missing Rakata encounter objects");
+        village.get(village.leader)->pose={68,137,40.68f};
+        village.move_to(65,137,40.68f,0);
+        bool approached=false;
+        for(int step=0;step<300;++step){
+            village.tick(.1f);
+            if(village.talk.cursor.active){
+                if(village.talk.cursor.entry==2&&village.talk.paused&&!lever->last_user)approached=true;
+                if(!village.talk.paused)village.reply(0);
+            }
+            if(lever->last_user&&!village.talk.cursor.active)break;
+        }
+        check(approached&&!village.busy()&&lever->last_user==boss&&!village.loot&&village.faults.empty(),
+              "Rakata lever interaction skipped or stalled");
+        for(int n=0;n<4;++n){
+            auto gate=village.get(village.find("unk43_cagegate",n));
+            check(gate&&gate->open,"Rakata battle left a cage shut");
+        }
+    }
     auto node=[&](std::size_t i){
         auto& mark=data.path_points.at(i);
         Position p{mark.x,mark.y,data.entry.z};

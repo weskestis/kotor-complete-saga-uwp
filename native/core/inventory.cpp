@@ -66,9 +66,16 @@ bool container(const Entity* e) {
     return e && (e->kind==ObjectKind::Creature || e->kind==ObjectKind::Placeable ||
                  e->kind==ObjectKind::Store);
 }
-void unlink(Entity& from,Id item) {
+void unlink(Entity& from,Id item,std::map<Id,std::size_t>& iterators) {
     auto& bag=from.inventory;
-    bag.erase(std::remove(bag.begin(),bag.end(),item),bag.end());
+    auto it=std::find(bag.begin(),bag.end(),item);
+    if(it==bag.end())return;
+    // This runtime removes zero-delay DestroyObject targets immediately.
+    // Preserve the next unread item when a script destroys or transfers
+    // the current one while enumerating the inventory.
+    if(auto cursor=iterators.find(from.id);cursor!=iterators.end()&&
+       static_cast<std::size_t>(it-bag.begin())<cursor->second)--cursor->second;
+    bag.erase(it);
 }
 bool weapon_slot(std::uint32_t mask) {
     return mask==right_hand || mask==left_hand;
@@ -518,7 +525,7 @@ void Campaign::transfer(Id item,Id new_owner,bool scripted) {
     auto previous=get(old);
     const bool worn=previous && e->equipped;
     auto needs=worn?dependents(*this,*previous):std::vector<Id>{};
-    if(previous)unlink(*previous,item);
+    if(previous)unlink(*previous,item,iterators);
     e->owner=new_owner;
     e->pose=dest->pose;
     e->equipped=0;
@@ -627,7 +634,7 @@ void Campaign::remove(Id id) {
     auto parent=get(owner);
     const bool worn=parent && e->equipped;
     auto needs=worn?dependents(*this,*parent):std::vector<Id>{};
-    if(parent)unlink(*parent,id);
+    if(parent)unlink(*parent,id,iterators);
     e->removed=true;
     e->equipped=0;
     e->active=false;

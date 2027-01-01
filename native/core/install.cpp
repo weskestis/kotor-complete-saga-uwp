@@ -132,22 +132,122 @@ struct Volume {
     fs::path path;
     U64 start, size;
 };
+// Only physical byte ranges are exposed to the importer. In the five-part
+// delivery the MSIX is stored verbatim, and a K1PACK may span two parts.
+struct Ranges {
+    std::vector<Volume> spans;
+    U64 length=0;
+
+    void add(const fs::path& p,U64 start,U64 count) {
+        require(length<=maxStored && count<=maxStored-length,"Game archive too large.");
+        spans.push_back({p,start,count});
+        length+=count;
+    }
+    static Ranges file(const fs::path& p) {
+        Ranges result;
+        result.add(p,0,fs::file_size(p));
+        return result;
+    }
+    Ranges slice(U64 offset,U64 count) const {
+        require(offset<=length && count<=length-offset,"Incomplete game volume.");
+        Ranges result;
+        for(const auto& span:spans) {
+            if(!count)break;
+            if(offset>=span.size){offset-=span.size;continue;}
+            auto n=(std::min)(span.size-offset,count);
+            result.add(span.path,span.start+offset,n);
+            count-=n;
+            offset=0;
+        }
+        return result;
+    }
+};
+class Metadata {
+    const Ranges& file;
+    fs::path opened;
+    std::ifstream in;
+public:
+    explicit Metadata(const Ranges& src):file(src){}
+    std::vector<Byte> read(U64 pos,size_t count) {
+        require(count<=16*MiB,"Invalid archive directory size.");
+        std::vector<Byte> data(count);
+        size_t at=0;
+        const auto bytes=file.slice(pos,count);
+        for(const auto& span:bytes.spans) {
+            if(span.path!=opened) {
+                opened=span.path;
+                in=std::ifstream(opened,std::ios::binary);
+            }
+            in.seekg(static_cast<std::streamoff>(span.start));
+            require(bool(in.read(reinterpret_cast<char*>(data.data()+at),static_cast<std::streamsize>(span.size))),
+                    "Cannot read "+span.path.filename().string());
+            at+=static_cast<size_t>(span.size);
+        }
+        return data;
+    }
+};
+// Support only the stored legacy delivery, not general 7z decoding. Never
+// use file names from the outer container. Validate both header CRCs, then
+// bound the nested ZIP using its directory and end record. The K1PACK index
+// and each uncompressed game resource are verified by the ordinary reader.
+Ranges legacyParts(const std::map<unsigned,fs::path>& parts) {
+    Ranges outer;
+    const char* error="Expected the original five KOTOR1-0.2.1.0.7z parts.";
+    require(parts.size()<=5,error);
+    U64 width=0;
+    for(unsigned i=1;i<=5;++i){
+        auto entry=parts.find(i);
+        require(entry!=parts.end(),"Missing KOTOR1-0.2.1.0.7z.00"+std::to_string(i));
+        auto size=fs::file_size(entry->second);
+        if(i==1)width=size;
+        require(size && (i==5?size<=width:width==size),error);
+        outer.add(entry->second,0,size);
+    }
+    Metadata meta(outer);
+    auto head=meta.read(0,32);
+    Cursor h{head.data(),head.size()};
+    require(h.text(6)=="7z\xbc\xaf\x27\x1c" && !h.read(1),error);
+    h.skip(1);
+    require(h.read(4)==update(0,head.data()+12,20),error);
+    auto next=h.read(8),size=h.read(8);
+    require(next>=22 && next<=outer.length-32 && size && size<=MiB && size==outer.length-32-next,error);
+    auto header=meta.read(next+32,static_cast<size_t>(size));
+    require(h.read(4)==update(0,header.data(),header.size()),error);
+    const auto bound=next+32;
+    auto scan=static_cast<size_t>((std::min)(next,8*MiB));
+    auto tail=meta.read(bound-scan,scan);
+    for(size_t i=scan-21;i>0;){
+        --i;
+        if(tail[i]!=0x50 || tail[i+1]!=0x4b || tail[i+2]!=5 || tail[i+3]!=6)continue;
+        Cursor end{tail.data()+i,22};
+        end.skip(4);
+        if(end.read(4))continue;
+        auto count=end.read(2);
+        if(!count||end.read(2)!=count)continue;
+        auto directory=end.read(4);
+        auto offset=end.read(4);
+        auto at=bound-scan+i;
+        if(end.read(2)||directory<46*count||directory>32*MiB||directory+offset>at-32)continue;
+        auto start=at-directory-offset;
+        if(start>8*MiB || directory+offset+22>0xffffffffu)continue;
+        auto sig=meta.read(start,4);
+        if(sig==std::vector<Byte>{0x50,0x4b,3,4})return outer.slice(start,directory+offset+22);
+    }
+    throw std::runtime_error(error);
+}
 // A previous installer is an archive only. Read its directory to locate the
 // uncompressed K1PACK01 volumes. All output names come from the checked inner
 // catalog, never from ZIP paths. No desktop code is extracted.
-using Source=std::map<std::string,Volume>;
-Source embedded(const fs::path& path,std::vector<ZipEntry>* files=nullptr) {
-    const auto length=fs::file_size(path);
+using Source=std::map<std::string,Ranges>;
+Source embedded(const Ranges& archive,std::vector<ZipEntry>* files=nullptr) {
+    const auto length=archive.length;
     const char* error=files?"Use a single standard ZIP under 4 GiB with Store or Deflate compression":
         "Expected an intact classic MSIX with stored KOTOR1 data volumes";
     require(length>=22 && length<=0xffffffffu,error);
-    std::ifstream f(path,std::ios::binary);
-    auto part=[&](U64 pos, size_t n){
+    Metadata meta(archive);
+    auto part=[&](U64 pos,size_t n){
         require(pos<=length && n<=length-pos && n<=65557,error);
-        std::vector<Byte> data(n);
-        f.seekg(static_cast<std::streamoff>(pos));
-        if(n) require(bool(f.read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(n))),error);
-        return data;
+        return meta.read(pos,n);
     };
     const auto end=part(length-22,22);
     Cursor tail{end.data(),end.size()};
@@ -199,7 +299,7 @@ Source embedded(const fs::path& path,std::vector<ZipEntry>* files=nullptr) {
         const auto first=local+30+names+c.read(2);
         require(first+stored<=start,error);
         if(files)files->push_back({Item{plainLen,stored,crc,name,method==0},first});
-        else require(src.size()<64&&src.emplace(name,Volume{path,first,stored}).second,error);
+        else require(src.size()<64&&src.emplace(name,archive.slice(first,stored)).second,error);
     }
     require(at==length-22 && (files?!files->empty():!src.empty()),error);
     return src;
@@ -215,7 +315,7 @@ public:
 
     explicit Reader(const fs::path& zip) {
         std::vector<ZipEntry> entries;
-        embedded(zip,&entries);
+        embedded(Ranges::file(zip),&entries);
         std::string prefix;
         bool found=false;
         for(const auto& entry:entries){
@@ -268,13 +368,10 @@ public:
             const auto label = partName(i,single);
             const auto found = src.find(lower(label));
             require(src.empty() || found!=src.end(),"Missing embedded game volume "+label);
-            const auto p = src.empty()?base/label:found->second.path;
-            const auto start = src.empty()?U64(0):found->second.start;
-            require(plain(p), "Missing " + label + ". Upload every game part to the same folder.");
-            std::array<Byte,headSize> h{};
-            std::ifstream f(p,std::ios::binary);
-            f.seekg(static_cast<std::streamoff>(start));
-            require(bool(f.read(reinterpret_cast<char*>(h.data()),headSize)), "Truncated " + label);
+            if(src.empty())require(plain(base/label),"Missing "+label+". Upload every game part to the same folder.");
+            const auto data=src.empty()?Ranges::file(base/label):found->second;
+            Metadata meta(data);
+            auto h=meta.read(0,headSize);
             Cursor c{h.data(),h.size()};
             require(c.text(8) == "K1PACK01" && c.read(2) == i, "Wrong game volume: " + label);
             auto n = static_cast<unsigned>(c.read(2));
@@ -289,15 +386,15 @@ public:
             }
             require(n == count && indexSize == bytes && crc == sum, "Mismatched " + label);
             U64 prefix = headSize + (i == 1 ? indexSize : 0);
-            require(size && size <= maxStored - stored && prefix + size == (src.empty()?fs::file_size(p):found->second.size),
+            require(size && size <= maxStored - stored && prefix + size == data.length,
                     "Incomplete or oversized " + label);
             if (i == 1) {
-                index.resize(indexSize);
-                require(bool(f.read(reinterpret_cast<char*>(index.data()),indexSize)) &&
-                        update(0,index.data(),index.size()) == crc, "Damaged index in " + label);
+                index=meta.read(headSize,indexSize);
+                require(update(0,index.data(),index.size())==crc,"Damaged index in "+label);
             }
             stored += size;
-            volumes.push_back({p,start+prefix,size});
+            auto payload=data.slice(prefix,size);
+            volumes.insert(volumes.end(),payload.spans.begin(),payload.spans.end());
         }
         Cursor c{index.data(),index.size()};
         U64 entries = c.read(4);
@@ -528,15 +625,23 @@ fs::path install_game(const fs::path& state,Progress progress) {
     Source src;
     if(!single && !split){
         fs::path package;
+        const std::string legacy="kotor1-0.2.1.0.7z.00";
+        std::map<unsigned,fs::path> parts;
         for(const auto& file:fs::directory_iterator(state)) {
             auto name=lower(file.path().filename().string());
             auto ext=lower(file.path().extension().string());
+            if(name.size()==legacy.size()+1 && name.rfind(legacy,0)==0) {
+                require(plain(file.path()) && name.back()>='1' && name.back()<='5' &&
+                        parts.emplace(static_cast<unsigned>(name.back()-'0'),file.path()).second,
+                        "Unexpected or duplicate game archive part.");
+            }
             if(plain(file.path())&&name.rfind("kotor1",0)==0&&(ext==".msix"||ext==".zip")){
                 require(package.empty(),"Keep only one KOTOR1 ZIP or data MSIX in LocalState.");
                 package=file.path();
             }
         }
-        if (package.empty()) {
+        require(parts.empty() || package.empty(),"Keep only one game archive in LocalState.");
+        if (package.empty() && parts.empty()) {
             for(unsigned i=2;i<=64;++i)
                 require(!existsHere(state/partName(i,false)), "Missing KOTOR1_01.k1pack.");
             require(!existsHere(dest/".k1-importing"),"Restore the data archive to resume installation.");
@@ -549,7 +654,8 @@ fs::path install_game(const fs::path& state,Progress progress) {
             install(zip,dest,log,progress);
             return dest;
         }
-        src=embedded(package);
+        if(!parts.empty() && progress)progress(0,"Checking five game archive parts");
+        src=embedded(parts.empty()?Ranges::file(package):legacyParts(parts));
         single=src.count(lower(partName(1,true)))!=0;
         split=src.count(lower(partName(1,false)))!=0;
     }

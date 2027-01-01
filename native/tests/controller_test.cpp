@@ -157,7 +157,12 @@ void test_controller_pc(const std::filesystem::path& root){
     press(&Buttons::b);need(!pad.failed_lock,"Cancel bash prompt");
     press(&Buttons::x);press(&Buttons::x);
     need(pc->target==fixture&&!pad.failed_lock,"Confirm weapon attack on lock");
-    press(&Buttons::b);unit.locked=false;
+    press(&Buttons::b);
+    unit.kind=ObjectKind::Door;unit.open=true;unit.open_dc=0;
+    look(fixture);need(pad.target==fixture,"Open gate target");
+    press(&Buttons::x);
+    need(unit.open&&unit.locked&&!pad.failed_lock&&!pc->target,"Do not pick a script-opened gate");
+    unit.kind=ObjectKind::Placeable;unit.open=false;unit.locked=false;
     pad.open(Panel::Party);
     need(pad.sheet.title=="Attributes"&&pad.sheet.body.find("Dexterity")!=std::string::npos,"Party attributes");
     const auto before_rng=g.rng;

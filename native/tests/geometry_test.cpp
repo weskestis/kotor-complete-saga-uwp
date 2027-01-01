@@ -512,6 +512,17 @@ void mine_clips(const k1::Resources& db) {
         check(count && count<k1::materials::Particles::limit);
         const auto point=particles.vertices.front().position;
         check(draw("activate",.4f,120)==count && point.x==particles.vertices.front().position.x);
+        if(name=="v_mngas" || name=="v_mnplasma") {
+            // At peak density these used to draw 100+ large overlapping
+            // smoke or flare quads per trap, even in a very close view.
+            draw("activate",name=="v_mngas"?3.f:1.f/3,33);
+            unsigned wide=0;
+            for(std::size_t i=0;i<particles.vertices.size();i+=6) {
+                const auto side=k1::materials::sub(particles.vertices[i].position,particles.vertices[i+1].position);
+                if(k1::materials::dot(side,side)>2.25f) ++wide;
+            }
+            check(wide>0 && wide<80);
+        }
         if(name=="v_mndeadfall_1") check(scene.indices.empty() && draw("activate",4,120));
         check(!draw("activate",20,120));
     }

@@ -12,6 +12,11 @@ original game and earlier saves in their original location.
 2. Open File explorer in Device Portal. Find the K1NativeLab package under
    LocalAppData and open its LocalState folder. Use ONE of these sources.
 
+   - On Android, download KOTOR1-0.2.1.0.7z.001 through .005 into the
+     same folder. Upload these five files directly to LocalState, one at
+     a time if needed. Keep the exact names and wait for each transfer to
+     finish. No extraction or joining is needed for this five-part set.
+     This works only with the original stored 0.2.1.0 archive layout.
    - Upload your complete KOTOR1-0.2.1.0-x64.msix here as a DATA FILE.
      This works for older KOTOR1 MSIX archives with stored K1PACK01 volumes.
      Do not install the old package in place of the new one.

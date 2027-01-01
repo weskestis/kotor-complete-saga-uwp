@@ -895,7 +895,7 @@ struct Lab {
                 if(pct>=0)g.meter(149,687,1050,pct,100,mint);
             }else{
                 g.label(149,540,36,paper,status.empty()?"PC game data required":status);
-                g.paragraph(149,624,29,dim,"In Xbox Device Portal, open this app’s LocalState folder. Upload KOTOR1_PC.zip, the KOTOR1_PC folder, or all numbered KOTOR1 packs. You can also upload a complete KOTOR1 MSIX containing those packs as a data file.",1260,183);
+                g.paragraph(149,624,29,dim,"In Xbox Device Portal, open this app’s LocalState folder. Upload all five KOTOR1-0.2.1.0.7z parts (.001 to .005) together. You can also use KOTOR1_PC.zip, the KOTOR1_PC folder, numbered KOTOR1 packs or a KOTOR1 data MSIX.",1260,183);
                 g.label(149,864,29,mint,"A    Check again");
             }
         }else if(!state->full()){
@@ -1226,13 +1226,19 @@ struct Lab {
         if(auto e=game.get(play->target)){
             const bool foe=game.reputation(pc,e)<=10&&e->kind==k1::ObjectKind::Creature&&!e->dying;
             const bool object=!e->locked&&k1::Control::destructible(*e);
+            const bool doorway=e->kind==k1::ObjectKind::Door&&e->open;
             const auto accent=foe?0xff8263:mint;
             g.fill(642,79,630,111,bg,.64f);
             if(!library||!g.picture(*game.db,library->target_frame(),608,36,704,196))
                 g.fill(636,76,648,111,bg,.9f);
-            g.label(661,90,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,598);
+            g.label(661,90,30,paper,e->name.empty()?(doorway?"Open passage":e->locked?"Locked":"Interact"):e->name,598);
             if(foe||object)g.meter(661,131,598,e->hp,e->max_hp,accent);
-            g.label(661,157,24,foe?0xffbb9b:mint,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":k1::Control::receives_power(*e)?"RS    Powers        LB / RB    Target":e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):"A    Interact        LB / RB    Target",598);
+            const char* hint=foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":
+                doorway?(!e->linked_module.empty()?"A    Enter":e->locked?"Passage open":"A    Close"):
+                k1::Control::receives_power(*e)?"RS    Powers        LB / RB    Target":
+                e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):
+                "A    Interact        LB / RB    Target";
+            g.label(661,157,24,foe?0xffbb9b:mint,hint,598);
         }
         if(pc->stealth)g.label(128,764,26,mint,"STEALTH");
         g.fill(107,803,455,103,bg,.87f);

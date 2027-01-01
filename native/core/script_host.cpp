@@ -681,11 +681,12 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetIsInConversation")return answer(talk.cursor.active&&(obj(0)==talk.owner||party_member(obj(0))));
     if(n=="ActionPauseConversation"){talk.paused=true;return done;}
     if(n=="ActionResumeConversation"){
-        // A speaker can pause, queue a wait and resume in the same script.
-        // Preserve that wait when the player skips the voice line.
+        // A speaker can pause and resume in the same script. Keep a
+        // queued wait or placeable approach ahead of the resume call.
         auto q=queues.find(c.self);
         if(talk.paused&&q!=queues.end()&&!q->second.empty()&&
-           q->second.back().type=="ActionWait"&&q->second.back().at==now){
+           (q->second.back().type=="ActionWait"||q->second.back().type=="ActionInteractObject")&&
+           q->second.back().at==now){
             schedule(c);
             q->second.back().event.who=talk.owner;
         }else talk.paused=false;

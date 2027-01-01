@@ -13,13 +13,14 @@ Follow [XBOX.txt](XBOX.txt), also included in the build artifact. Install the MS
 
 | Source in LocalState | Use |
 |---|---|
+| KOTOR1-0.2.1.0.7z.001 through .005 | Five original parts with a stored MSIX, uploaded directly from a phone |
 | KOTOR1_PC.zip | Standard single ZIP under 4 GiB containing the installation, Store or Deflate |
 | KOTOR1*.msix | Earlier data-bearing package with stored K1PACK01 volumes |
 | KOTOR1.k1pack or KOTOR1_01.k1pack and remaining parts | Complete data bundle |
 | KOTOR1 or KOTOR1_PC directory | Extracted PC game with chitin.key and dialog.tlk at its root |
 | K1PC.k1pack | Legacy 51-file room preview only |
 
-The importer checks the catalog, streaming lengths and CRCs, and resumes interrupted imports. It excludes desktop code and private saves. It does not open RAR, 7z, disc images, encrypted ZIPs or ZIP64. The bundled game archive, if present, is only a private input. Never commit it or place it in a public build job.
+The importer checks the catalog, streaming lengths and CRCs, and resumes interrupted imports. It excludes desktop code and private saves. The five-part reader finds the stored MSIX in place and reads across file boundaries. General 7z decompression, RAR, disc images, encrypted ZIPs and ZIP64 are unsupported. Game archives are private inputs. Never commit them or place them in a public build job.
 
 ## Engineering references
 

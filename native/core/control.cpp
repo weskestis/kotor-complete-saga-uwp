@@ -558,6 +558,9 @@ void Control::world(const Buttons& p,float dt) {
     }
     auto e=g.get(target);
     if(!e||(!p.a&&!p.x))return;
+    // Gate scripts may open a door without clearing the lock for future visits.
+    // Security must not unlock, damage or enter a passage that is already open.
+    if(p.x&&e->kind==ObjectKind::Door&&e->open)return;
     auto& pc=g.entities.at(g.leader);
     if((e->kind==ObjectKind::Creature&&!e->dying&&hostile(g.reputation(&pc,e)))||
        (p.x&&!e->locked&&destructible(*e))){

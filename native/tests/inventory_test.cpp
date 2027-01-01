@@ -365,6 +365,18 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(before_throw-first.hp>=3 && before_throw-first.hp<=18);
   for(auto target:{&second,&third})require(target->hp>=82 && target->hp<=97);
  }
+ if(std::filesystem::exists(root/"modules"/"sta_m45ac.rim")){
+  Campaign g(db,load_module(root,"sta_m45ac",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  g.code="sta_m45ac";
+  // The stock script calls DestroyObject and GetNextItemInInventory
+  // back to back. The owner carries both bag and equipped items.
+  auto owner=g.add(g.module.spawn(ObjectKind::Creature,"sta_sith1",db.get()));
+  require(owner&&g.get(owner)->inventory.size()==6);
+  auto items=g.get(owner)->inventory;
+  g.run("sta_kill_inv",owner);
+  require(g.get(owner)->inventory.empty()&&g.faults.empty());
+  for(auto id:items)require(!g.get(id));
+ }
  if(db->has("k_trp_generic",2010)) {
   Campaign field(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
   field.begin();

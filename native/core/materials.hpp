@@ -256,10 +256,20 @@ struct Particles {
                 const float t=poses[std::size_t(p.object)].clipTime;
                 auto live=std::upper_bound(births.begin(),births.end(),t-p.life,
                     [](float cutoff,const auto& birth){return cutoff<birth.time;});
-                for(unsigned j=0;j<128 && live!=births.end() && live->time<=t && vertices.size()<limit;++live,++j) {
+                // A gas mine can fill the whole screen with hundreds of
+                // overlapping 6 m smoke cards. Bound fill cost by grouping
+                // large sprites. Use fixed birth indices so changing camera
+                // distance or frame time never swaps particles mid-flight.
+                const auto size=std::max({p.start.size,p.mid.size,p.end.size});
+                const auto budget=size>=2.f ? unsigned(std::clamp(128.f/(size*size),8.f,32.f)) : 128u;
+                const auto count=static_cast<unsigned>(births.size());
+                const auto stride=size>=2.f ? std::max(1u,(count+budget-1)/budget) : 1u;
+                for(unsigned emitted=0;emitted<128 && live!=births.end() && live->time<=t && vertices.size()<limit;++live) {
                     const auto index=static_cast<unsigned>(live-births.begin());
+                    if(index%stride) continue;
+                    ++emitted;
                     const auto seed=(static_cast<unsigned>(item.second)+1u)*2246822519u^(index*3266489917u);
-                    spawn(p,poses,seed,t-live->time,right,up,live->width,live->height);
+                    spawn(p,poses,seed,t-live->time,right,up,live->width,live->height,std::min(stride,count-index));
                 }
                 finish(p.texture,p.additive,begin);
                 if(vertices.size()>=limit) break;
@@ -294,7 +304,7 @@ struct Particles {
     }
 private:
     void spawn(const Emitter& e,const std::vector<Instance>& poses,unsigned seed,float age,
-               Position right,Position up,float width,float height) {
+               Position right,Position up,float width,float height,unsigned copies=1) {
         auto random=[&]() {
             seed=1664525u*seed+1013904223u;
             return float(seed>>8)*(1.f/16777216.f);
@@ -306,8 +316,9 @@ private:
         const float t=late ? (fraction-e.middle)/std::max(.00001f,1-e.middle) :
                              fraction/std::max(.00001f,e.middle);
         const float size=.5f*std::clamp(a.size+(b.size-a.size)*t,0.f,500.f);
-        const float alpha=std::clamp(a.alpha+(b.alpha-a.alpha)*t,0.f,1.f);
+        float alpha=std::clamp(a.alpha+(b.alpha-a.alpha)*t,0.f,1.f);
         if(size<=0 || alpha<=0) return;
+        if(copies>1) alpha=e.additive ? std::min(1.f,alpha*float(copies)) : 1.f-std::pow(1.f-alpha,float(copies));
         const auto color=mix(a.color,b.color,t);
         const float x=(random()-.5f)*width,y=(random()-.5f)*height;
         const float ax=(random()-.5f)*e.spread,ay=(random()-.5f)*e.spread;
