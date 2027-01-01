@@ -119,6 +119,24 @@ void Campaign::perceive(){
     }
     for(const auto& [key,status]:prior)if(!perceived.count(key))notify(key,status<<2);
 }
+void Campaign::play_animation(Entity& actor,int id,float rate,float seconds){
+    rate=std::isfinite(rate)&&rate>0?std::clamp(rate,.01f,100.f):1.f;
+    if(!std::isfinite(seconds))seconds=0;
+    float duration=animation_duration?animation_duration(actor.id,id,rate,seconds):seconds;
+    if(!std::isfinite(duration)||duration==0)duration=1.f/rate;
+    actor.animation=id;
+    actor.animation_start=now;
+    actor.animation_rate=rate;
+    actor.animation_loop=duration<0;
+    actor.anim_time=std::max(0.f,duration);
+    if(actor.kind==ObjectKind::Placeable){
+        if(id==200||id==201)actor.animation_state=id==200?4:5;
+        if(id==202||id==203){
+            actor.open=id==202;
+            actor.animation_state=actor.open?1:2;
+        }
+    }
+}
 bool Campaign::task_step(Task& task,float dt) {
     auto actor=get(task.owner);
     if(!actor)return true;
@@ -149,6 +167,7 @@ bool Campaign::task_step(Task& task,float dt) {
         if(!task.started){
             face(actor->pose,target->pose);
             actor->animation=number(1);
+            actor->animation_start=now;actor->animation_rate=1;actor->animation_loop=false;
             task.started=true;task.at=now+1;
         }
         actor->anim_time=static_cast<float>(std::max(0.,task.at-now));
@@ -190,10 +209,10 @@ bool Campaign::task_step(Task& task,float dt) {
         return dist(p,dest)<.06f;
     }
     if(n=="ActionPlayAnimation") {
-        if(!task.started){actor->animation=number(0);actor->anim_time=a.at(2).f;}
-        // A zero duration requests one animation cycle. Consuming it
-        // immediately can spin scripts that restart from user events.
-        return delay(a.at(2).f>0?a.at(2).f:1.f/std::max(.1f,a.at(1).f));
+        if(!task.started)play_animation(*actor,number(0),a.at(1).f,a.at(2).f);
+        // An indefinite animation plays until another replaces it. Leave
+        // the queue free to dispatch that replacement.
+        return delay(actor->anim_time);
     }
     if(n=="ActionStartConversation") {
         if(talk.cursor.active)return false;
@@ -287,7 +306,8 @@ bool Campaign::task_step(Task& task,float dt) {
         auto target=get(who(1));
         if(!target)return true;
         if(number(0)==2){
-            actor->stealth=!actor->stealth&&!actor->target;
+            actor->stealth=!actor->stealth&&!actor->target&&
+                (!party_member(actor->id)||gear.stats(*this,*actor).can_stealth);
             return true;
         }
         if(number(0)==6){unlock(target->id);return true;}
@@ -338,7 +358,8 @@ bool Campaign::unlock(Id id) {
         if(!e->locked)return true;
         if(busy()||!conversations.empty())return false;
         if(auto q=queues.find(id);q!=queues.end()&&std::any_of(q->second.begin(),q->second.end(),
-           [id](const Task& t){return t.type=="ActionOpenDoor"&&!t.args.empty()&&t.args[0].object==id;}))
+           [id](const Task& t){return t.type=="ActionStartConversation"||
+                ((t.type=="ActionOpenDoor"||t.type=="ActionUnlockObject")&&!t.args.empty()&&t.args[0].object==id);}))
             return false;
         notification="Locked";return false;
     }
@@ -369,7 +390,14 @@ bool Campaign::interact(Id id) {
             return open_object(id,false);
         case ObjectKind::Placeable:
             if(!e->on_used.empty())run(e->on_used,id,{leader});
-            if(busy())return true;
+            // An OnUsed handler can queue the actual interaction on this
+            // placeable or the player. Starting the default DLG as well
+            // would reopen the computer immediately after logging out.
+            if(busy()||!conversations.empty())return true;
+            for(auto owner:{id,leader})if(auto q=queues.find(owner);q!=queues.end()&&
+               std::any_of(q->second.begin(),q->second.end(),[](const Task& t){
+                   return t.type=="ActionStartConversation";
+               }))return true;
             if(e->has_inventory){
                 if(!open_object(id))return false;
                 loot=id;return true;
@@ -641,6 +669,7 @@ void Campaign::tick(float seconds) {
     if(!began||!movies.empty()||!transition.module.empty()||!std::isfinite(seconds))return;
     float dt=std::clamp(seconds,0.f,.25f);
     now+=dt;
+    for(auto& [id,actor]:entities)if(actor.anim_time>0)actor.anim_time=std::max(0.f,actor.anim_time-dt);
     magic.tick(*this,dt);
     // During a paused scene, scripts can send several party members past
     // a checkpoint and wait for the last one before resuming the dialogue.

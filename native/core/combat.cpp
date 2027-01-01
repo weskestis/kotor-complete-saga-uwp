@@ -20,7 +20,7 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
     if(party_member(by)&&!party_member(victim))
         if(auto pc=get(player))growth.grant_xp(*this,growth.kill_xp(*pc,*target));
     queues[victim].clear();
-    target->animation=-2;target->anim_time=2;
+    target->animation=-2;target->anim_time=2;target->animation_start=now;target->animation_loop=false;
     if(party_member(victim)){
         // Party members with zero VP are incapacitated. Running the ordinary
         // death handlers here can remove a recruit and drop their inventory.
@@ -75,7 +75,7 @@ void Campaign::tick_combat(float dt) {
             if(!ally||!ally->active)continue;
             if(ally->dying&&peaceful>5&&living&&!living->dying){
                 ally->dying=false;ally->hp=1;ally->killed_by=0;ally->last_enemy=0;
-                ally->target=0;ally->anim_time=ally->cooldown=0;ally->animation=-1;
+                ally->target=0;ally->anim_time=ally->cooldown=0;ally->animation=-1;ally->animation_start=now;ally->animation_loop=false;
                 if(std::hypot(ally->pose.x-living->pose.x,ally->pose.y-living->pose.y)>4){
                     ally->pose=living->pose;
                     auto nearby=living->pose;
@@ -109,7 +109,6 @@ void Campaign::tick_combat(float dt) {
             if(!e.target&&e.min_one_hp==foe->min_one_hp)continue;
             e.target=foe->id;
         }
-        e.anim_time=std::max(0.f,e.anim_time-dt);
         e.cooldown=std::max(0.f,e.cooldown-dt);
         if(!e.target)continue;
         auto t=get(e.target);
@@ -129,7 +128,7 @@ void Campaign::tick_combat(float dt) {
             }
             continue;
         }
-        e.cooldown=3;e.anim_time=1.4f;e.animation=-3;
+        e.cooldown=3;e.anim_time=1.4f;e.animation=-3;e.animation_start=now;e.animation_loop=false;
         const auto defense=gear.stats(*this,*t,&e);
         int dex=mod(t->abilities[Dex]+defense.abilities[Dex]+protection.abilities[Dex]);
         if(protection.disabled)dex=std::min(0,dex);
@@ -149,6 +148,7 @@ void Campaign::tick_combat(float dt) {
             };
             trained(e.feats);trained(w.feats);
         }
+        e.stealth=false;
         auto strike=[&](const WeaponStats& weapon,bool offhand) {
             if(!get(t->id)||t->dying||e.dying||e.removed)return;
             const int str=mod(e.abilities[Str]+w.abilities[Str]+buff.abilities[Str]);

@@ -211,7 +211,7 @@ bool Control::handle(const ncs::Call& c){
 void Control::finish_party(){
     auto& g=*s.game;
     for(auto id:g.story.party)if(id!=g.player&&std::find(chosen.begin(),chosen.end(),id)==chosen.end())
-        if(auto e=g.get(id)){e->active=false;e->target=0;}
+        if(auto e=g.get(id)){stash(g,id);e->active=false;e->target=0;}
     g.story.party={g.player};
     for(auto id:chosen)if(auto e=g.get(id);e&&id!=g.player&&g.story.party.size()<3){
         if(!e->active||distance(e->pose,g.entities.at(g.player).pose)>8)e->pose=g.entities.at(g.player).pose;
@@ -329,8 +329,9 @@ void Control::move(const Buttons& input,float dt){
     if(length<.02f)return;
     auto mod=g.magic.stats(g.leader);
     if(mod.rooted||mod.disabled)return;
-    g.entities.at(g.leader).target=0;
-    float v=dt*4.5f*mod.speed/std::max(length,1.f);
+    auto& leader=g.entities.at(g.leader);
+    leader.target=0;orders.erase(g.leader);
+    float v=dt*(leader.stealth?2.25f:4.5f)*mod.speed/std::max(length,1.f);
     float x=(std::sin(yaw)*f+std::cos(yaw)*r)*v;
     float y=(std::cos(yaw)*f-std::sin(yaw)*r)*v;
     Position foot{p.x,p.y,p.z};
@@ -361,12 +362,12 @@ void Control::world(const Buttons& p,float dt) {
     move(p,dt);
     if(g.busy())return;
     select(int(p.rb)-int(p.lb));
-    if(p.b)g.entities.at(g.leader).target=0;
+    if(p.b){g.entities.at(g.leader).target=0;orders.erase(g.leader);}
     auto e=g.get(target);
     if(!e||(!p.a&&!p.x))return;
     auto& pc=g.entities.at(g.leader);
     if(e->kind==ObjectKind::Creature&&!e->dying&&hostile(g.reputation(&pc,e))){
-        g.attack(g.leader,e->id);return;
+        orders.erase(g.leader);g.attack(g.leader,e->id);return;
     }
     if(distance(pc.pose,e->pose)>3.5f){message("Move closer");return;}
     if(p.x&&e->locked)g.unlock(target);
@@ -378,8 +379,13 @@ void Control::show_actions(){
     auto pc=game.get(game.leader);
     if(!pc)return;
     moves.clear();
+    moves.push_back({-1,0,false,true,"Attack","","Use your equipped weapon against the selected enemy."});
+    if(pc->stealth||game.gear.stats(game,*pc).can_stealth)
+        moves.push_back({-2,0,false,false,pc->stealth?"Leave stealth":"Enter stealth","",
+            "Move quietly outside combat. Attacking breaks stealth."});
     auto load=[&](const TwoDA& table,int id,bool power) {
         if(id<0||static_cast<std::size_t>(id)>=table.rows())return;
+        if(power&&!table.get(id,"forcepassive").empty())return;
         int name=table.integer(id,"name");
         if(name<0)return;
         bool offensive=!power||table.integer(id,"forcehostile",-1)>=0;
@@ -387,7 +393,7 @@ void Control::show_actions(){
         if(caption.empty())return;
         auto icon=table.get(id,power?"iconresref":"icon");
         auto text=game.db->text(table.integer(id,power?"spelldesc":"description"));
-        moves.push_back({id,power?std::max(0,table.integer(id,"forcepoints",0)):0,
+        moves.push_back({id,power?game.magic.cost(game,*pc,id):0,
                            power,offensive,std::move(caption),std::move(icon),std::move(text)});
     };
     auto feats=pc->feats;
@@ -410,15 +416,35 @@ void Control::show_actions(){
             load(spells,spell,true);
     open(Panel::Abilities);
 }
+const std::deque<Control::Plan>& Control::plan() const{
+    static const std::deque<Plan> empty;
+    auto found=orders.find(s.game->leader);
+    return found==orders.end()?empty:found->second;
+}
 void Control::actions(const Buttons& p){
     if(p.b||p.menu||p.powers){open(Panel::Play);return;}
     auto& game=*s.game;
     auto pc=game.get(game.leader);if(!pc)return;
     if(p.y){game.solo=!game.solo;return;}
+    if(p.left||p.right)game.party_ai=int(cycle(std::size_t(std::clamp(game.party_ai,0,2)),3,p.right?1:-1));
+    if(p.lb||p.rb)select(p.rb?1:-1);
+    auto& queue=orders[pc->id];
+    if(p.view){if(!queue.empty())queue.pop_back();return;}
     if(moves.empty())return;
     row=cycle(row,moves.size(),int(p.down)-int(p.up));
-    if(!p.a)return;
+    if(!p.a&&!p.x)return;
     const auto& move=moves.at(row);
+    if(move.id==-2){
+        if(!pc->stealth){
+            for(auto& [id,e]:game.entities){
+                if(e.removed||!e.active||e.dying)continue;
+                if(pc->target||e.target==pc->id){message("Leave combat first");return;}
+            }
+            if(!game.gear.stats(game,*pc).can_stealth){message("Stealth unavailable");return;}
+        }
+        pc->stealth=!pc->stealth;message(pc->stealth?"Stealth on":"Stealth off");
+        open(Panel::Play);return;
+    }
     auto e=game.get(target);
     if(move.offensive&&(!e||e->dying||e->kind!=ObjectKind::Creature||!hostile(game.reputation(pc,e)))){
         message("Select a hostile target with LB or RB first");return;
@@ -428,19 +454,45 @@ void Control::actions(const Buttons& p){
        (distance(pc->pose,dest->pose)>16||(game.line_of_sight&&!game.line_of_sight(pc->pose,dest->pose)))){
         message("Target out of reach");return;
     }
-    if(pc->cooldown>.05f){message("Finish the current combat round first");return;}
-    if(move.power){
-        if(!game.magic.cast(game,pc->id,dest->id,move.id)){
-            message("Power unavailable");return;
+    if(queue.size()>=4){message("Queue full. View removes the last action.");return;}
+    queue.push_back({move,dest->id});
+    if(p.a)open(Panel::Play);
+}
+void Control::process_orders(float dt){
+    auto& game=*s.game;
+    if(game.busy()||game.restricted||s.mini.active()||game.now<game.input_after)return;
+    for(auto& [id,queue]:orders){
+        if(queue.empty())continue;
+        auto pc=game.get(id);
+        if(!pc||pc->dying||!pc->active||!game.party_member(id)){queue.clear();continue;}
+        if(pc->cooldown>dt||!pc->commandable||game.magic.stats(id).disabled)continue;
+        auto& action=queue.front();
+        auto& move=action.action;
+        auto dest=game.get(action.target);
+        if(!dest||dest->dying||!dest->active||(move.offensive&&!hostile(game.reputation(pc,dest)))){
+            queue.pop_front();continue;
         }
-        pc->cooldown=3;
-    }else{
-        Task feat;
-        feat.owner=pc->id;feat.type="ActionUseFeat";
-        feat.args={ncs::Value::integer(move.id),ncs::Value::obj(dest->id)};
-        if(!game.magic.task(game,feat)){message("Unable to use feat");return;}
+        if(move.power){
+            if(move.offensive&&(distance(pc->pose,dest->pose)>16||
+                (game.line_of_sight&&!game.line_of_sight(pc->pose,dest->pose))))message("Target out of reach");
+            else if(game.magic.cast(game,id,dest->id,move.id))pc->cooldown=3;
+            else message("Power unavailable");
+        }else{
+            // Approach first so a three-second feat cannot expire in transit.
+            game.attack(id,dest->id);
+            auto range=game.gear.stats(game,*pc).main.range;
+            if(distance(pc->pose,dest->pose)>std::max(1.8f,range)||
+                (distance(pc->pose,dest->pose)>1.8f&&game.line_of_sight&&!game.line_of_sight(pc->pose,dest->pose)))continue;
+            if(move.id>=0){
+                Task feat;
+                feat.owner=id;feat.type="ActionUseFeat";
+                feat.args={ncs::Value::integer(move.id),ncs::Value::obj(dest->id)};
+                if(!game.magic.task(game,feat))message("Unable to use feat");
+            }
+        }
+        queue.pop_front();
+        if(game.busy()||paused())return;
     }
-    if(panel==Panel::Abilities)open(Panel::Play);
 }
 void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
@@ -506,7 +558,7 @@ void Control::step(const Buttons& p,float dt) {
     if(paused())return;
     if(g.movies.empty()&&!g.transition.module.empty()){
         if(g.transition.movies.empty()){
-            orientation_lock.clear();head_lock.clear();hold_fade=false;
+            orders.clear();orientation_lock.clear();head_lock.clear();hold_fade=false;
         }
         s.travel();
         if(!g.movies.empty())return;
@@ -522,6 +574,8 @@ void Control::step(const Buttons& p,float dt) {
         if(p.menu)open(Panel::Pause);
         else s.mini.tick(dt,std::clamp(p.side+p.yaw,-1.f,1.f),std::clamp(p.forward+p.pitch,-1.f,1.f),p.held||p.a);
     }else world(p,dt);
+    if(paused())return;
+    process_orders(dt);
     if(paused())return;
     g.tick(dt);
     if(!s.mini.active())g.automap.explore(g);

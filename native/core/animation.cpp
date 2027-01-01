@@ -270,9 +270,16 @@ Choice resolve(const Library* lib,std::string_view name) {
     static constexpr std::pair<std::string_view,std::string_view> variants[]={
         {"walk","cwalk"},{"run","crun"},{"run","cwalk"},{"run","walk"},
         {"walkinj","cwalkinj"},{"runinj","crun"},{"pause1","cpause1"},{"pause2","cpause2"},
+        {"pause1","creadyr"},{"pause2","creadyr"},
         {"die","cdie"},{"die","dead"},{"dead","cdead"},{"dead","cdie"},
         {"tlkplead","tlknorm"},{"tlkforce","tlknorm"},{"tlksad","tlknorm"},
         {"tlklaugh","tlknorm"},{"talkinj","tlknorm"},{"listeninj","listen"},
+        {"hturnl","chturnl"},{"hturnr","chturnr"},{"pausesh","pause2"},{"pausebrd","pause3"},
+        {"pausetrd","pauseinj"},{"pausepsn","pause2"},{"pause3","cpause2"},
+        {"dead3","dead"},{"dead3","cdead"},{"disabled","paralyzed"},{"kdtlkangry","kneel"},
+        {"kdtlksad","kneel"},{"weld","usecomplp"},{"treatinjlp","treatinj"},
+        {"off2on","on"},{"on2off","off"},{"on","animloop01"},{"off","default"},
+        {"animloop01","animloop1"},{"animloop02","animloop2"},{"animloop03","animloop3"},
         {"victory","cvictory"},{"taunt","ctaunt"},{"damage","cdamages"},{"spasm","cspasm"},
         {"g1r1","creadyr"},{"g1a1","g0a1"},{"g1a1","b0a1"},{"g1a1","m0a1"},
         {"c2a1","m0a1"},{"c2a1","g0a1"},{"b5a1","b0a1"},{"b6a1","b0a1"},
@@ -682,6 +689,60 @@ std::shared_ptr<const Motion> load_room_motion(const std::vector<std::uint8_t>& 
     });
     p->parts.push_back({lib,0,p->joints.size(),false});
     return p;
+}
+
+namespace {
+// The English PC nwscript.nss names three groups, with 116 serving
+// both forms of the choke gesture. Resolve against each actual model.
+std::string_view script_name(int id) {
+    static constexpr std::string_view looping[]={
+        "pause1","pause2","listen","meditate","meditate","tlknorm","tlkplead","tlkforce","tlklaugh",
+        "tlksad","getfromgnd","getfromtbl","pausetrd","pausepsn","flirt","usecomplp","dance","dance1",
+        "horror","g1r1","disabled","spasm","sleep","prone","pause3","weld","dead","talkinj","listeninj",
+        "treatinjlp","dead3","kdtlkangry","kdtlksad"
+    };
+    static constexpr std::string_view gesture[]={
+        "hturnl","hturnr","pausesh","pausebrd","salute","bow","greeting","taunt","victory","victory",
+        "victory","","inject","usecomp","persuade","activate","choke","throwgren","throwgren1",
+        "usecomp","treatinj"
+    };
+    static constexpr std::string_view placeable[]={
+        "off2on","on2off","close2open","open2close","animloop01","animloop02","animloop03","animloop04",
+        "animloop05","animloop06","animloop07","animloop08","animloop09","animloop10"
+    };
+    if(id>=0 && id<=32) return looping[id];
+    if(id>=100 && id<=120) return gesture[id-100];
+    if(id>=200 && id<=213) return placeable[id-200];
+    return {};
+}
+bool script_loop(int id) {return (id>=0 && id<=32) || id==116 || (id>=204 && id<=213);}
+float script_rate(float speed) {return std::isfinite(speed) && speed>0 ? std::clamp(speed,.01f,100.f) : 1.f;}
+} // namespace
+
+float script_duration(const Motion* model,int id,float speed,float requested) {
+    const auto clip=script_name(id);
+    if(clip.empty()) return 0;
+    if(script_loop(id) && std::isfinite(requested)) {
+        if(requested<0) return -1;
+        if(requested>0) return requested;
+    }
+    const float duration=model?model->duration(clip):-1;
+    return (duration>0?duration:1.f)/script_rate(speed);
+}
+bool script_animation(const Motion* model,int id,float speed,float elapsed,Instance& out) {
+    const auto clip=script_name(id);
+    if(clip.empty()) return false;
+    if(model && model->duration(clip)<0) return false;
+    out.clip=clip;
+    out.clipTime=std::max(0.f,elapsed)*script_rate(speed);
+    out.loop=script_loop(id);
+    return true;
+}
+std::string placeable_clip(int animationState,bool open) {
+    if(animationState==3) return "dead";
+    if(animationState==4) return "on";
+    if(animationState==5) return "off";
+    return open?"open":"close";
 }
 
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,

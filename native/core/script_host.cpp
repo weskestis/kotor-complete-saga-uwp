@@ -90,17 +90,21 @@ int Campaign::perception(const Entity* from,const Entity* target) const {
     float sight=static_cast<float>(ranges.integer(row,"primaryrange",20));
     if(!line_of_sight)sight=std::min(sight,20.f);
     const float hearing=static_cast<float>(ranges.integer(row,"secondaryrange",20));
-    if(target->stealth&&from->faction!=target->faction&&d>1.5f&&d<=std::max(sight,hearing)){
+    if(d>std::max(sight,hearing))return 0;
+    const bool hidden=magic.stats(target->id).invisible;
+    const bool reveals=(hidden||target->stealth)&&
+        (magic.stats(from->id).see_invisible||gear.stats(*this,*from).see_invisible);
+    if(target->stealth&&!reveals&&from->faction!=target->faction&&d>1.5f){
         auto skill=[&](const Entity& e,int index,Ability ability){
             const auto equipment=gear.stats(*this,e);
             const auto buff=magic.stats(e.id);
             return e.skills[index]+equipment.skills[index]+buff.skills[index]+
                 ability_mod(static_cast<Byte>(std::clamp(e.abilities[ability]+equipment.abilities[ability]+buff.abilities[ability],0,255)));
         };
-        if(!magic.stats(from->id).see_invisible&&skill(*from,3,Wis)<skill(*target,2,Dex)+d*.25f)return 0;
+        if(skill(*from,3,Wis)<skill(*target,2,Dex)+d*.25f)return 0;
     }
     int mask=d<=hearing?2:0;
-    if(d<=sight && (!magic.stats(target->id).invisible||magic.stats(from->id).see_invisible)
+    if(d<=sight && (!hidden||reveals)
         && (!line_of_sight||line_of_sight(from->pose,target->pose)))mask|=1;
     return mask;
 }
@@ -427,6 +431,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         if(!e||e->kind!=ObjectKind::Creature||e->id==player)return done;
         auto& ids=story.party;
         if(n=="RemoveFromParty"){
+            stash(*this,e->id);
             ids.erase(std::remove(ids.begin(),ids.end(),e->id),ids.end());
             if(leader==e->id)leader=player;
         }else if(!party_member(e->id)&&party_member(obj(1))&&ids.size()<3){
@@ -455,6 +460,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         auto it=story.available.find(num(0));
         if(it==story.available.end()||it->second==player)return answer(0);
         Id id=it->second;if(leader==id)leader=player;
+        stash(*this,id);
         auto& ids=story.party;ids.erase(std::remove(ids.begin(),ids.end(),id),ids.end());
         if(n=="RemoveAvailableNPC")story.available.erase(it);
         return answer(1);
@@ -853,7 +859,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="JumpToObject"){if(auto e=who(0))self->pose=e->pose;return done;}
     if(n=="JumpToLocation"){self->pose=locations[obj(0)];return done;}
-    if(n=="PlayAnimation"){self->animation=num(0);self->anim_time=arg(2).f;return done;}
+    if(n=="PlayAnimation"){play_animation(*self,num(0),arg(1).f,arg(2).f);return done;}
     if(n=="CutsceneAttack"){schedule(c);return done;}
     if(n.substr(0,6)=="Action"){schedule(c);return done;}
     if(ncs::utility(c,done,rng,*db,module.minutes_per_hour))return done;

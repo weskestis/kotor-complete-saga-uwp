@@ -34,15 +34,39 @@ struct Effect {
     std::vector<Emitter> parts;
     float height=0;
 };
+struct Stride {
+    float walk=1.813f,run=3.96f;
+};
+struct Gait {
+    Position last{};
+    float cycle=0;
+    bool active=false;
+};
 struct Bank {
     std::map<std::string,Weapon> weapons;
     std::map<std::string,Action> actions;
     std::map<int,Ammo> shots;
     std::map<int,std::vector<Effect>> spells;
     std::map<std::string,Texture> textures;
+    std::vector<Stride> strides;
     std::filesystem::path root;
     explicit Bank(const Resources& db):root(db.root()) {
         if(!db.has("baseitems",2017) || !db.has("animations",2017)) return;
+        if(db.has("appearance",2017)) {
+            const auto actors=db.table("appearance");
+            strides.resize(actors.rows());
+            for(Size i=0;i<strides.size();++i) {
+                auto read=[&](const char* key,float& distance) {
+                    if(!actors.has(key)) return;
+                    const auto& field=actors.get(i,key);
+                    float v=0;
+                    auto result=std::from_chars(field.data(),field.data()+field.size(),v);
+                    if(result.ec==std::errc{} && v>.1f && v<100.f) distance=v;
+                };
+                read("walkdist",strides[i].walk);
+                read("rundist",strides[i].run);
+            }
+        }
         const auto gear=db.table("baseitems");
         for(Size i=0;i<gear.rows();++i) {
             const auto prefix=lower(gear.get(i,"itemclass"));
@@ -127,6 +151,29 @@ struct Bank {
         else if(w.wield==2) out.stance=l.wield>0?4:2;
         else if(w.wield==1) out.stance=8;
         return out;
+    }
+
+    void locomotion(const Entity& actor,const Motion& motion,Instance& pose,int wield,Gait& gait) const {
+        const auto distance=std::hypot(pose.origin.x-gait.last.x,pose.origin.y-gait.last.y);
+        gait.last=pose.origin;
+        if(pose.clip!="walk" && pose.clip!="run") {gait.active=false;return;}
+        const bool running=pose.clip=="run" && !actor.stealth;
+        auto profile=actor.appearance>=0 && Size(actor.appearance)<strides.size() ?
+            strides[Size(actor.appearance)] : Stride{};
+        const auto stride=running?profile.run:profile.walk;
+        if(!gait.active || distance>stride) gait.cycle=0;
+        else gait.cycle=std::fmod(gait.cycle+distance/stride,1.f);
+        gait.active=true;
+        std::string variant=running?"run":"walk";
+        if(actor.stealth) variant="stealth";
+        else if(actor.hp>0 && actor.hp<actor.max_hp*.25f) variant+="inj";
+        else if(wield==2 || wield==8) variant+="ss";
+        else if(wield==3) variant+="st";
+        else if(wield==4) variant+="ds";
+        else if(wield==6) variant+="rf";
+        if(motion.duration(variant)>0) pose.clip=std::move(variant);
+        const auto seconds=motion.duration(pose.clip);
+        if(seconds>0) pose.clipTime=gait.cycle*seconds;
     }
 };
 struct Strike {
@@ -272,6 +319,7 @@ struct CombatView::State {
     std::vector<Id> actors;
     std::vector<battle::Equipped> equipment;
     std::vector<battle::Power> power;
+    std::vector<battle::Gait> gait;
     std::deque<battle::Strike> hits;
     std::deque<battle::Visual> effects;
     std::map<Id,unsigned> counters;
@@ -286,6 +334,7 @@ void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<Mo
     const auto count=std::min(specs.size(),area.rigs.size());
     for(std::size_t i=0;i<count;++i) next->equipment.push_back(next->bank->equip(specs[i],area.rigs[i]));
     next->power.resize(count);
+    next->gait.resize(count);
     next->area=area.cache;
     next->actors=actors;
     if(state_ && area.cache && state_->area.lock()==area.cache && actors.size()==count) {
@@ -296,8 +345,10 @@ void CombatView::prepare(const Resources& db,Geometry& area,const std::vector<Mo
         std::map<Id,std::size_t> previous;
         for(std::size_t i=0;i<state_->actors.size() && i<state_->power.size();++i)
             previous[state_->actors[i]]=i;
-        for(std::size_t i=0;i<count;++i) if(auto it=previous.find(actors[i]);it!=previous.end())
+        for(std::size_t i=0;i<count;++i) if(auto it=previous.find(actors[i]);it!=previous.end()) {
             next->power[i]=state_->power[it->second];
+            next->gait[i]=state_->gait[it->second];
+        }
     } else if(state_) {
         for(auto it=blades_.begin();it!=blades_.end();) {
             if(!it->second.pending) it=blades_.erase(it);
@@ -351,6 +402,7 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
         auto found=game.entities.find(actors[i]);
         if(found==game.entities.end() || found->second.kind!=ObjectKind::Creature) continue;
         const auto& entity=found->second;
+        bank.locomotion(entity,*area.rigs[i].motion,p,equip.stance,s.gait[i]);
         auto& power=s.power[i];
         if(entity.target || (entity.animation==-3 && entity.anim_time>0)) power.hold=now+1.2;
         const bool active=!entity.dying && now<power.hold;

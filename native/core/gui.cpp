@@ -106,7 +106,31 @@ GuiRect GuiLayout::fit(const GuiControl& c,float width,float height) const {
             c.rect.width*scale,c.rect.height*scale};
 }
 
-GuiIcons::GuiIcons(const Resources& db):items_(db.table("baseitems")),portraits_(db.table("portraits")) {}
+GuiIcons::GuiIcons(const Resources& db):items_(db.table("baseitems")),portraits_(db.table("portraits")) {
+    if(!db.has("itempropdef",2017) || !db.has("iprp_costtable",2017))return;
+    // CostValue and Subtype are table indices, not the numeric bonuses.
+    // Cache the localized names once rather than re-reading a 2DA per frame.
+    auto labels=[&](std::string key) {
+        std::vector<std::string> names;
+        key=lower(key);
+        if(key.empty() || !db.has(key,2017))return names;
+        const auto rows=db.table(key);
+        if(!rows.has("name"))return names;
+        for(std::size_t i=0;i<rows.rows();++i) {
+            int ref=rows.integer(i,"name",-1);
+            names.push_back(ref>0?db.text(ref):std::string{});
+        }
+        return names;
+    };
+    auto props=db.table("itempropdef"),costs=db.table("iprp_costtable");
+    for(std::size_t i=0;i<props.rows();++i) {
+        const auto ref=props.integer(i,"name",-1);
+        property_names_.push_back(ref>0?db.text(ref):std::string{});
+        types_[static_cast<int>(i)]=labels(props.get(i,"subtyperesref"));
+    }
+    for(std::size_t i=1;i<costs.rows();++i)
+        costs_[static_cast<int>(i)]=labels(costs.get(i,"name"));
+}
 std::string GuiIcons::item(TextureSource& gui,const Entity& e) const {
     const auto& it=e.item;
     if(e.kind!=ObjectKind::Item || it.base_item<0 || static_cast<std::size_t>(it.base_item)>=items_.rows())
@@ -129,6 +153,69 @@ std::string GuiIcons::portrait(TextureSource& gui,const Entity& e) const {
         if(!ref.empty() && gui.has(ref))return ref;
     }
     return {};
+}
+
+std::string GuiIcons::describe(const Campaign& game,const Entity& owner,const Entity& e) const {
+    if(e.kind!=ObjectKind::Item)return {};
+    const auto& item=e.item;
+    const auto& base=game.gear.base(item.base_item);
+    auto lookup=[](const auto& table,int id,int index)->std::string {
+        auto names=table.find(id);
+        if(names==table.end() || index<0 || static_cast<std::size_t>(index)>=names->second.size())return {};
+        return names->second[index];
+    };
+    auto active=[&](const ItemProperty& p) {
+        return p.upgrade<0 || (p.upgrade<32 && (item.upgrades&(1u<<p.upgrade)));
+    };
+    std::string header,stats;
+    auto add=[](std::string& line,std::string field) {
+        if(field.empty())return;
+        if(!line.empty())line+="   /   ";
+        line+=field;
+    };
+    if(base.mask && !game.gear.allowed(game,owner,e)) {
+        add(header,owner.name+" cannot equip");
+        if(e.non_equippable)add(header,"Locked");
+        else if(base.race==2 && owner.race!=5)add(header,"Droids only");
+        else if(base.race==1 && owner.race==5)add(header,"Organic only");
+        else {
+            auto feats=game.gear.stats(game,owner).feats;
+            feats.insert(feats.end(),owner.feats.begin(),owner.feats.end());
+            for(auto id:base.required)if(std::find(feats.begin(),feats.end(),id)==feats.end())
+                add(header,lookup(types_,57,id));
+        }
+    }
+    if(base.dice && base.die) {
+        int critical=base.critical;
+        for(auto& p:item.properties)if(p.property==28 && active(p))critical=std::max(1,2*critical-21);
+        add(header,std::to_string(base.dice)+"d"+std::to_string(base.die)+" damage");
+        add(header,"Critical "+std::to_string(critical)+(critical<20?"-20":"")+" x"+std::to_string(base.multiplier));
+        if(base.ranged)add(header,std::to_string(static_cast<int>(base.range))+" m");
+    }
+    if(base.armor)add(header,"Defense "+std::to_string(base.armor));
+    if(base.dex_cap>=0)add(header,"Max DEX +"+std::to_string(base.dex_cap));
+    if(item.charges>0)add(header,std::to_string(item.charges)+" charges");
+    if(item.plot || e.plot)add(header,"Quest item");
+    for(const auto& p:item.properties) {
+        const auto id=p.property;
+        if(!active(p) || id<0 || static_cast<std::size_t>(id)>=property_names_.size())continue;
+        std::string label=property_names_[id],type=lookup(types_,id,p.subtype);
+        if(id==10 || id==46 || id==59 || label.empty())continue;
+        auto value=lookup(costs_,p.table,p.value);
+        if((id==0 || id==19 || id==36 || id==21 || id==27 || id==34) && !type.empty()) {
+            label=std::move(type);
+            type.clear();
+            if(id==27 || id==34)label+=" saves";
+        }
+        if(!type.empty())label+=" "+type;
+        if(!value.empty())label+=" "+value;
+        add(stats,std::move(label));
+    }
+    auto text=game.db->text(item.identified_ref);
+    if(text.empty())text=game.db->text(item.description_ref);
+    if(!stats.empty())header+=(header.empty()?"":"\n")+stats;
+    if(!text.empty())header+=(header.empty()?"":"\n\n")+game.expand(text);
+    return header;
 }
 
 bool Credits::begin(const Resources& db,const ncs::Call& call) {

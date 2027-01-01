@@ -43,8 +43,11 @@ public:
     explicit GuiIcons(const Resources& db);
     std::string item(TextureSource& gui,const Entity&) const;
     std::string portrait(TextureSource& gui,const Entity&) const;
+    std::string describe(const Campaign&,const Entity& owner,const Entity& item) const;
 private:
     TwoDA items_,portraits_;
+    std::vector<std::string> property_names_;
+    std::map<int,std::vector<std::string>> types_,costs_;
 };
 struct CreditLine {
     std::string text;

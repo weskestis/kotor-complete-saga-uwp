@@ -129,6 +129,7 @@ Id Campaign::add(ObjectSpawn src) {
     e.id=id;
     if(e.kind==ObjectKind::Item)e.item=module.item(e.resref,db.get());
     e.open=e.kind==ObjectKind::Door && (e.animation_state==1||e.animation_state==2);
+    if(e.kind==ObjectKind::Placeable)e.open=e.animation_state==1;
     e.name=title(*db,e);
     e.max_hp=std::max(e.max_hp,e.hp);
     for(auto& item:e.items) {

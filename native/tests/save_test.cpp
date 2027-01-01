@@ -147,6 +147,9 @@ void test_save_pc(const fs::path& root) {
     auto& knight=g.entities.at(jolee);
     auto& robot=g.entities.at(hk);
     robot.stealth=true;
+    robot.animation_start=1.5;
+    robot.animation_rate=.75f;
+    robot.animation_loop=true;
     robot.flags[8]=1;
     robot.numbers[15]=70;
     robot.reputation[3]=25;
@@ -192,7 +195,9 @@ void test_save_pc(const fs::path& root) {
     require(loaded.level()==20 && loaded.feats==knight.feats && loaded.skill_points==5 &&
             loaded.classes[0].powers==knight.classes[0].powers && loaded.inventory==knight.inventory &&
             restored->entities.at(blade).item.upgrades==3 && restored->get(hk)->stealth &&
-            restored->get(hk)->reputation==robot.reputation && !restored->get(t3)->active,
+            restored->get(hk)->reputation==robot.reputation && !restored->get(t3)->active &&
+            restored->get(hk)->animation_start==1.5 && restored->get(hk)->animation_rate==.75f &&
+            restored->get(hk)->animation_loop,
             "Saved recruit equipment or level data changed");
     require(restored->magic.serialize()==g.magic.serialize() &&
             restored->magic.stats(jolee).temporary_hp==7 && restored->magic.stats(jolee).abilities[Wis]==3,

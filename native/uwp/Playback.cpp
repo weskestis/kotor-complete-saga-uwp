@@ -228,7 +228,9 @@ void Playback::tick(Session& s,float dt,bool skip){
         }catch(const std::exception& e){p->warning=list.front()+" - "+e.what();}
         p->end_movie();list.pop_front();return;
     }
-    try{p->say(s);p->music(s);p->environmental(s);}catch(const std::exception& e){p->warning=e.what();}
+    try{p->music(s);}catch(const std::exception& e){p->warning=e.what();}
+    try{p->say(s);}catch(const std::exception& e){p->warning=e.what();}
+    try{p->environmental(s);}catch(const std::exception& e){p->warning=e.what();}
     p->track.volume(p->volume*(p->voice.active()?.19f:.35f));
     while(!s.game->sound_queue.empty()){
         cue(s,s.game->sound_queue.front());s.game->sound_queue.pop_front();

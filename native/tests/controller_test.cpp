@@ -105,5 +105,22 @@ void test_controller_pc(const std::filesystem::path& root){
     need(g.get(stack)&&g.get(stack)->item.stack==count-1,"Deposit split");
     press(&Buttons::lb);press(&Buttons::y);
     need(g.get(stack)&&g.get(stack)->item.stack==count,"Take stack back");
+    // Isolate queue mechanics after the unmodified controller replay.
+    auto pc=g.get(g.player);
+    ObjectSpawn training;training.kind=ObjectKind::Creature;
+    training.hp=training.max_hp=100;training.pose=pc->pose;training.pose.x+=1;
+    auto dummy=g.add(training);
+    g.get(dummy)->reputation[pc->faction]=0;
+    pad.target=dummy;
+    pad.show_actions();
+    for(int n=0;n<5;++n)press(&Buttons::x);
+    need(pad.plan().size()==4&&pad.paused(),"Round queue capacity");
+    press(&Buttons::view);press(&Buttons::b);
+    need(!pad.paused()&&pad.plan().size()==3,"Round queue undo");
+    pc->cooldown=1;pad.process_orders(.05f);
+    need(pad.plan().size()==3,"Round cooldown");
+    pc->cooldown=0;pad.process_orders(.05f);
+    need(pc->target==dummy&&pad.plan().size()==2,"Queued attack");
+    press(&Buttons::b);need(pad.plan().empty(),"Cancel orders");
     std::cout<<"Controller replay passed through character creation, locker, equipment, party, first door and corridor.\n";
 }

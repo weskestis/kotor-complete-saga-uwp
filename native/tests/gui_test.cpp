@@ -71,6 +71,19 @@ void test_gui_pc(const std::filesystem::path& root) {
     g.code="tar_m02ab";
     g.story.numbers["k_current_planet"]=10;
     auto& pc=g.entities.at(Campaign::player);
+    Entity sample;
+    sample.kind=ObjectKind::Item;
+    for(auto& ref:db->names(2025)) {
+        sample.item=g.module.item(ref,db.get());
+        auto detail=icons.describe(g,pc,sample);
+        if(ref=="g_i_frarmbnds01")check(detail.find("5 charges")!=std::string::npos);
+        if(ref=="g_w_lghtsbr01") {
+            check(detail.find("cannot equip")!=std::string::npos && detail.find("2d8")!=std::string::npos);
+            auto original=detail;
+            sample.item.upgrades=3;
+            check(icons.describe(g,pc,sample)!=original);
+        }
+    }
     Tutorial tutorial;
     call.name="ShowTutorialWindow";
     for(int i=0;i<3;++i) {

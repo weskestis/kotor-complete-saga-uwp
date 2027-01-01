@@ -24,7 +24,7 @@ struct WeaponStats {
 struct EquipmentStats {
     int armor = 0, dex_cap = -1, regeneration = 0, force_regeneration = 0;
     int deflection=0, force_focus=0, resistance=0, reduction=0;
-    bool can_deflect=false, see_invisible=false;
+    bool can_deflect=false, see_invisible=false, can_stealth=false;
     std::uint32_t casting_mask=0;
     std::array<int,6> abilities{};
     std::array<int,8> skills{};
@@ -66,6 +66,7 @@ private:
     bool allowed_with(const Entity&,const Entity&,const std::vector<int>& feats) const;
 };
 void grant_class_feats(const Resources& db,Entity& actor);
+void stash(Campaign&,std::uint32_t companion);
 // The buyer is the player when buying is true. Prices are per unit. A
 // negative quote marks an unavailable transaction (quest items etc.).
 int price(const Entity& store,const Entity& item,bool buying,int bonus=0);

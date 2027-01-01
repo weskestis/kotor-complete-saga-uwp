@@ -130,18 +130,51 @@ struct Screen {
         auto box=D2D1::RectF(x,y,W-x,H-y);
         d2->DrawBitmap(video.Get(),&box,1,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
     }
-    void paragraph(float x,float y,int size,unsigned color,const string& s,float width,float height){
-        if(s.empty())return;
+    struct TextBox {
+        ComPtr<IDWriteTextLayout> layout;
+        float pixels=0;
+    };
+    std::map<std::pair<int,string>,TextBox> layouts;
+    float scroll_offset=0,scroll_by=0;
+    string scrolling;
+    TextBox measure(int size,const string& text,float width){
+        if(text.empty())return {};
+        const auto key=std::make_pair(size*10000+int(width),text);
+        if(auto it=layouts.find(key);it!=layouts.end())return it->second;
+        if(layouts.size()>=96)layouts.clear();
         auto& fmt=formats[-size];
         if(!fmt){
             check(fonts->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(size),L"en-US",&fmt));
             check(fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP));
         }
-        auto u=wide(s);
+        auto u=wide(text);
+        auto& box=layouts[key];
+        check(fonts->CreateTextLayout(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),
+                                      width,32000.f,box.layout.GetAddressOf()));
+        DWRITE_TEXT_METRICS stats{};
+        check(box.layout->GetMetrics(&stats));
+        box.pixels=std::ceil(stats.height);
+        return box;
+    }
+    void paragraph(float x,float y,int size,unsigned color,const string& s,float width,float height,bool scroll=false){
+        if(s.empty())return;
+        auto box=measure(size,s,width);
+        float offset=0;
+        if(scroll){
+            if(s!=scrolling){scroll_offset=0;scrolling=s;}
+            auto limit=std::max(0.f,box.pixels-height);
+            offset=scroll_offset=std::clamp(scroll_offset+scroll_by,0.f,limit);
+            if(limit>0){
+                float thumb=std::max(12.f,height*height/box.pixels);
+                fill(x+width+8,y,3,height,0x294755);
+                fill(x+width+7,y+(height-thumb)*offset/limit,5,thumb,mint);
+            }
+        }
         brush->SetColor(D2D1::ColorF(color));
-        d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),D2D1::RectF(x,y,x+width,y+height),
-            brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        d2->PushAxisAlignedClip(D2D1::RectF(x,y,x+width,y+height),D2D1_ANTIALIAS_MODE_ALIASED);
+        d2->DrawTextLayout(D2D1::Point2F(x,y-offset),box.layout.Get(),brush.Get());
+        d2->PopAxisAlignedClip();
     }
     void centered(float y,int size,unsigned color,const string& s){
         auto& fmt=formats[500+size];
@@ -570,13 +603,15 @@ struct Lab {
                 if(!play->orientation_lock.count(e->id))pose.yaw=facing;
                 float delta=facing-pose.yaw;
                 if(!play->head_lock.count(e->id))
-                    pose.headYaw=std::clamp(std::atan2(std::sin(delta),std::cos(delta)),-.75f,.75f);
+                    pose.headYaw=std::clamp(std::atan2(std::sin(delta),std::cos(delta)),-.523599f,.523599f);
             }
         }
         camera.effect=video_effect;
     }
     void step(){
         auto p=input();
+        screen->scroll_by=-p.pitch*dt*502.f;
+        if(p.up||p.down||p.lb||p.rb||p.b||p.a)screen->scroll_offset=0;
         if(!state){if(p.a)import_pc();return;}
         if(page==Page::Game){
             if(!connected)interrupt();
@@ -693,7 +728,7 @@ struct Lab {
             if(feat){
                 g.picture(*state->database,feat->icon,1012,534,64,64);
                 g.label(1098,542,33,gold,feat->name,645);
-                g.paragraph(1012,627,24,paper,feat->description,720,237);
+                g.paragraph(1012,627,24,paper,feat->description,720,237,true);
             }
         }else if(tab==1){
             for(std::size_t i=0;i<6;i++){
@@ -720,25 +755,39 @@ struct Lab {
     void dialogue(Screen& g,const k1::DialogueState& d){
         g.fill(0,0,W,71,0);
         bool choices=d.responses.size()>1||(!d.responses.empty()&&d.responses.front().find_first_not_of(" \r\n\t")!=string::npos);
-        const auto count=choices?std::min<std::size_t>(4,d.responses.size()):0;
-        float top=825-74.f*count;
-        if(d.caption.empty()&&!choices) {g.fill(0,1009,W,71,0);return;}
+        if(d.caption.empty()&&!choices){g.fill(0,1009,W,71,0);return;}
+        auto count=choices?std::min<std::size_t>(4,d.responses.size()):0;
+        int size=d.caption.size()>450?25:30;
+        float caption=std::clamp(g.measure(size,d.caption,1627).pixels+4,54.f,341.f);
+        float line[4]{},height=0;
+        std::size_t from=0;
+        while(true){
+            from=first(d.selected,d.responses.size(),count);
+            height=caption+77;
+            for(std::size_t i=0;i<count;++i){
+                line[i]=std::clamp(g.measure(25,d.responses[from+i],1490).pixels+14,54.f,296.f);
+                height+=line[i];
+            }
+            if(height<875||count<=1)break;
+            --count;
+        }
+        float top=1008-height;
         g.fill(0,top,W,H-top,0x020911,.91f);
-        g.label(140,top+17,25,gold,d.by);
-        g.paragraph(140,top+56,30,paper,d.caption,1627,130);
+        g.label(140,top+14,24,gold,d.by);
+        g.paragraph(140,top+54,size,paper,d.caption,1627,caption,true);
         if(!choices){
-            if(!d.paused)g.label(1576,974,22,mint,"A   Continue");
+            if(!d.paused)g.label(1576,1005,22,mint,"A   Continue");
             return;
         }
-        auto from=first(d.selected,d.responses.size(),4);
-        for(std::size_t i=0;i<count;++i) {
-            float y=top+191+74.f*i;
+        float y=top+66+caption;
+        for(std::size_t i=0;i<count;++i){
             auto n=from+i;
-            if(n==d.selected){g.fill(133,y,1654,71,0x143645);g.fill(133,y,5,71,mint);}
-            g.label(156,y+6,26,gold,to_string(n+1));
-            g.paragraph(217,y+3,25,n==d.selected?mint:paper,d.responses[n],1490,67);
+            if(n==d.selected){g.fill(133,y,1654,line[i]-3,0x143645);g.fill(133,y,5,line[i]-3,mint);}
+            g.label(156,y+4,26,gold,to_string(n+1));
+            g.paragraph(217,y+4,25,n==d.selected?mint:paper,d.responses[n],1490,line[i]-7);
+            y+=line[i];
         }
-        if(d.responses.size()>4)g.label(1580,top+17,22,mint,to_string(d.selected+1)+" / "+to_string(d.responses.size()));
+        if(d.responses.size()>count)g.label(1580,top+15,22,mint,to_string(d.selected+1)+" / "+to_string(d.responses.size()));
     }
     void show_panel(Screen& g){
         auto& game=*state->game;
@@ -770,10 +819,10 @@ struct Lab {
                 const auto& selected=play->galaxy.planets[n];
                 g.picture(*state->database,selected.icon,915,279,220,220);
                 g.label(1184,352,39,mint,selected.name,522);
-                g.paragraph(905,539,25,paper,selected.description,849,334);
-            }else g.paragraph(902,272,26,paper,body,849,599);
+                g.paragraph(905,539,25,paper,selected.description,849,334,true);
+            }else g.paragraph(902,272,26,paper,body,849,599,true);
         }else if(p==Panel::Abilities){
-            heading(g,"COMBAT",pc->name,"A    Use action          Y    Toggle solo mode          B    Return");
+            heading(g,"COMBAT",pc->name,"A    Use          X    Queue          View    Undo          LB / RB    Target          Y    Solo          B    Resume");
             auto& list=play->moves;
             auto start=first(n,list.size());
             if(list.empty())g.label(150,354,29,dim,"No available combat feats or powers");
@@ -786,18 +835,27 @@ struct Lab {
                 if(ability.power)g.label(1071,333,24,mint,"Cost    "+to_string(ability.cost)+" FP");
                 auto actor=ability.offensive?game.get(play->target):pc;
                 g.label(949,408,26,gold,actor?"Target    "+actor->name:"Select an enemy first");
-                g.paragraph(949,470,25,paper,ability.text,811,311);
+                g.paragraph(949,470,25,paper,ability.text,811,185,true);
             }
-            g.label(951,849,24,dim,game.solo?"Solo mode":"Party mode");
+            auto& pending_actions=play->plan();
+            g.label(950,677,22,gold,"QUEUED    "+to_string(pending_actions.size())+" / 4");
+            for(std::size_t i=0;i<pending_actions.size();++i){
+                auto& order=pending_actions[i];
+                auto aim=game.get(order.target);
+                g.label(950,714+33.f*i,23,paper,to_string(i+1)+"    "+order.action.title+
+                    (aim?"     /     "+aim->name:""),790);
+            }
+            const string ai=game.party_ai==2?"Passive":game.party_ai==1?"Assist":"Attack";
+            g.label(951,859,24,dim,(game.solo?"Solo mode":"Party mode")+string("      Left / Right    ")+ai);
         }else if(p==Panel::Tutorial){
             auto& tip=play->tutorial;
             heading(g,"TUTORIAL",tip.title,"A    Continue          B    Close");
-            g.paragraph(150,298,34,paper,tip.text,1492,391);
+            g.paragraph(150,298,34,paper,tip.text,1492,391,true);
             if(!tip.options.empty())g.choice(150,778,600,tip.options.front(),true);
         }else if(p==Panel::Transit){
             auto& transit=play->transit;
             heading(g,"TRANSIT",transit.title,"A    Select          B    Cancel");
-            g.paragraph(150,287,31,paper,transit.text,1540,282);
+            g.paragraph(150,287,31,paper,transit.text,1540,282,true);
             for(std::size_t i=0;i<transit.options.size();++i)
                 g.choice(154,638+66.f*i,1300,transit.options[i],n==i);
         }else if(p==Panel::Map){
@@ -813,7 +871,7 @@ struct Lab {
                 g.choice(148,281+59.f*(i-start),700,e.title,n==i,!e.complete);
                 if(n==i){
                     g.label(930,280,26,e.complete?dim:mint,e.complete?"COMPLETED":"ACTIVE");
-                    g.paragraph(930,345,26,paper,e.text,800,517);
+                    g.paragraph(930,345,26,paper,e.text,800,517,true);
                 }
             }
         }else{
@@ -832,7 +890,6 @@ struct Lab {
             for(std::size_t i=start;i<list.size()&&i<start+10;++i){
                 auto item=game.get(list[i]);if(!item)continue;
                 auto label=item->name;
-                if(!party&&item->item.stack>1)label+="  x"+to_string(item->item.stack);
                 if(store)label+="     "+to_string(play->quote(item->id))+" cr";
                 if(roster&&std::find(play->chosen.begin(),play->chosen.end(),item->id)!=play->chosen.end())label+="     [in party]";
                 if(item->item.stack>1)label+="    ×"+to_string(item->item.stack);
@@ -853,10 +910,9 @@ struct Lab {
                         g.label(1280,517+54.f*i,27,mint,to_string(item->abilities[i]));
                     }
                 }else{
-                    auto text=state->database->text(item->item.identified_ref);
-                    if(text.empty())text=state->database->text(item->item.description_ref);
-                    g.paragraph(950,368,25,paper,text,791,448);
-                    g.label(950,834,24,mint,to_string(n+1)+" / "+to_string(list.size()));
+                    auto text=library->describe(game,*pc,*item);
+                    g.paragraph(950,368,25,paper,text,791,448,true);
+                    g.label(950,834,24,mint,to_string(n+1)+" / "+to_string(list.size())+"         Right stick    Scroll");
                 }
             }
         }
@@ -951,6 +1007,12 @@ struct Lab {
                 g.label(685,93,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,547);
                 g.label(685,144,22,accent,foe?"A    Attack        B    Stop":e->locked?"X    Security         A    Open":"A    Interact        LB / RB    Target");
                 if(foe)g.meter(660,190,600,e->hp,e->max_hp,accent);
+            }
+            if(pc->stealth)g.label(128,764,26,mint,"STEALTH");
+            if(!play->plan().empty()){
+                g.fill(1193,823,611,64,bg,.86f);
+                g.label(1214,838,23,gold,"Next   "+play->plan().front().action.title+
+                    "     /     "+to_string(play->plan().size())+" queued",560);
             }
             g.fill(1250,911,554,72,bg,.88f);
             g.label(1275,929,24,mint,"Y   Inventory      Up   Party      Menu   Pause");

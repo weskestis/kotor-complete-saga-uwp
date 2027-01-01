@@ -85,6 +85,18 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(game.rumble==2,"Rumble start");
     call("StopRumblePattern",{V::integer(2)});
     check(game.rumble==-2,"Rumble stop");
+    game.animation_duration=[&](Id id,int,float rate,float requested){
+        check(id==pc.id&&rate==2.f,"Animation timing arguments");
+        return requested<0?-1.f:1.5f/rate;
+    };
+    call("PlayAnimation",{V::integer(9),V::real(2),V::real(-1)});
+    check(pc.animation_loop&&pc.animation_start==game.now&&pc.animation_rate==2,"Looping script animation");
+    call("ActionPlayAnimation",{V::integer(16),V::real(2),V::real(0)});
+    game.tick(0);
+    check(!pc.animation_loop&&pc.animation==16&&pc.anim_time==.75f,"One-shot script animation");
+    game.tick(.25f);game.tick(.25f);game.tick(.25f);
+    check(pc.anim_time==0,"One-shot did not finish");
+    game.animation_duration={};
     npc.faction=5;
     check(call("GetIsNeutral",{subject,observer}).i==1,"Neutral faction");
     call("AdjustReputation",{subject,observer,V::integer(-50)});

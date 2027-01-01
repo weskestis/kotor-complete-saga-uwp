@@ -13,7 +13,7 @@ Instance transform(const Entity& e) {
     inst.yaw=std::atan2(e.pose.dir_x,e.pose.dir_y);inst.visible=e.active&&!e.removed;
     if(e.kind==ObjectKind::Door||e.kind==ObjectKind::Placeable) {
         inst.yaw=-e.bearing;
-        inst.clip=e.kind==ObjectKind::Door?(e.open?"opened1":"closed"):(e.open?"open":"close");
+        inst.clip=e.kind==ObjectKind::Door?(e.open?"opened1":"closed"):placeable_clip(e.animation_state,e.open);
         inst.loop=false;
     }
     return inst;
@@ -113,6 +113,13 @@ void Session::refresh(bool change_area) {
     specs.clear();for(auto& m:models)specs.push_back(std::move(m.first));
     if(!mini.active()){
         combat.prepare(*database,geometry,specs,actors);
+        game->animation_duration=[this](Id id,int animation,float rate,float requested){
+            const Motion* motion=nullptr;
+            auto it=std::find(actors.begin(),actors.end(),id);
+            if(it!=actors.end()&&layout==game->module.area)
+                motion=geometry.rigs.at(static_cast<std::size_t>(it-actors.begin())).motion.get();
+            return script_duration(motion,animation,rate,requested);
+        };
         game->magic.visual=[this](Id id,int effect,float duration){combat.visual(id,effect,duration,game->now);};
         game->magic.visual_at=[this](const Pose& p,int effect,float duration){combat.visual_at({p.x,p.y,p.z},effect,duration,game->now);};
         game->attack_event=[this](Id a,Id b,int result,bool ranged,bool offhand){
@@ -152,10 +159,16 @@ void Session::pose(float dt) {
             auto rig=geometry.rigs.at(j).motion;
             float duration=rig?rig->duration(changing):0;
             if(duration<=0)duration=1;
-            if((instance.clip!=next.clip && instance.clip!=changing)||(instance.clip==changing&&instance.clipTime<duration))
+            const bool resting=door||instance.clip=="open"||instance.clip=="close";
+            const bool shutOrOpen=door||next.clip=="open"||next.clip=="close";
+            if(shutOrOpen&&((resting&&instance.clip!=next.clip&&instance.clip!=changing)||
+               (instance.clip==changing&&instance.clipTime<duration)))
                 next.clip=changing;
         }
         next.clipTime=instance.clip==next.clip?std::max(0.f,instance.clipTime)+dt:0;
+        if(!e->dying&&e->animation>=0&&(e->animation_loop||e->anim_time>0))
+            script_animation(geometry.rigs.at(j).motion.get(),e->animation,e->animation_rate,
+                             static_cast<float>(game->now-e->animation_start),next);
         instance=std::move(next);
         if((door&&!e->open)||(prop&&(e->usable||e->has_inventory))||
             (creature&&!e->dying&&!game->party_member(e->id))) {

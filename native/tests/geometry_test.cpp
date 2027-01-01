@@ -257,6 +257,10 @@ void animation() {
     check(rig.count()==2 && rig.duration("stride")==1 && rig.influences().at(0).nodes[0]==1);
     k1::MotionState cursor;
     k1::Instance pose;
+    check(k1::script_duration(nullptr,5,1,-1)==-1 && k1::script_duration(nullptr,104,2,4)==.5f);
+    check(k1::script_animation(nullptr,204,2,.25f,pose) && pose.clip=="animloop01" && pose.loop &&
+          pose.clipTime==.5f && !k1::script_animation(&rig,999,2,.5f,pose));
+    check(k1::placeable_clip(4,false)=="on" && k1::placeable_clip(5,true)=="off");
     pose.clip="stride"; pose.loop=false; pose.clipTime=.5f;
     std::vector<k1::Bone> palette(rig.count());
     rig.sample(pose,1.f,cursor,palette.data());
@@ -478,6 +482,14 @@ void test_geometry_pc(const std::filesystem::path& root) {
               std::abs(rig.motion->duration("run")-.73333f)<.001f);
         k1::MotionState state;
         std::vector<k1::Bone> rows(rig.motion->count());
+        {
+            k1::Instance pose;
+            check(k1::script_animation(rig.motion.get(),5,1.25f,2.f,pose) &&
+                  pose.clip=="tlknorm" && pose.loop && pose.clipTime==2.5f);
+            check(k1::script_animation(rig.motion.get(),104,2,.25f,pose) &&
+                  pose.clip=="salute" && !pose.loop && pose.clipTime==.5f);
+            check(k1::script_duration(rig.motion.get(),104,2,10)==rig.motion->duration("salute")*.5f);
+        }
         {
             k1::Instance pose;
             pose.clip="pause1";pose.clipTime=.5f;

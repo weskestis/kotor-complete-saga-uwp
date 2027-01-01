@@ -243,6 +243,7 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner,co
         if(e->equipped==2 && item.base_item>=38 && item.base_item<=43)
             s.casting_mask|=1u<<(item.base_item-38);
         if(hand && item.base_item>=8 && item.base_item<=10)s.casting_mask|=0x40u;
+        if(item.base_item==88 && e->equipped==1024)s.can_stealth=true;
         s.armor+=b.armor;
         if(b.dex_cap>=0 && (s.dex_cap<0 || b.dex_cap<s.dex_cap))s.dex_cap=b.dex_cap;
         for(const auto& p:item.properties) {
@@ -349,6 +350,7 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner,co
     s.armor+=2*tier(104,105,106);
     s.armor+=2*tier(107,108,109);
     s.can_deflect=(s.casting_mask&0x40u) && trained(55);
+    s.can_stealth=owner.race!=5 && owner.skills[2]>0 && (s.can_stealth || trained(97));
     s.deflection+=trained(24)?6:trained(1)?3:0;
     s.force_focus=trained(90)?4:trained(89)?2:trained(88)?1:0;
     if(trained(123) || trained(124))s.reduction=2;
@@ -378,6 +380,38 @@ EquipmentStats InventoryRules::stats(const Campaign& game,const Entity& owner,co
 }
 
 namespace {
+// Remember only items that depend on a granted proficiency, preserving
+// special authored loadouts that were present before the equipment change.
+std::vector<Id> dependents(const Campaign& game,const Entity& owner) {
+    std::vector<Id> result;
+    for(auto id:owner.inventory) {
+        auto item=game.get(id);
+        if(!item || !item->equipped || item->equipped>=0x4000 || item->owner!=owner.id)continue;
+        if(!game.gear.allowed(owner,*item) && game.gear.allowed(game,owner,*item))result.push_back(id);
+    }
+    return result;
+}
+void refresh_loadout(Campaign& game,Entity& owner,const std::vector<Id>& dependent,std::vector<Id> displaced={}) {
+    for(auto id:dependent) {
+        auto item=game.get(id);
+        if(item && item->owner==owner.id && item->equipped && !game.gear.allowed(game,owner,*item)) {
+            item->equipped=0;
+            displaced.push_back(id);
+        }
+    }
+    bool main=false;
+    Entity* second=nullptr;
+    for(auto id:owner.inventory)if(auto item=game.get(id);item && item->owner==owner.id) {
+        if(item->equipped==right_hand)main=true;
+        if(item->equipped==left_hand)second=item;
+    }
+    if(!main && second)second->equipped=right_hand;
+    if(!game.party_member(owner.id))return;
+    if(owner.stealth && !game.gear.stats(game,owner).can_stealth)owner.stealth=false;
+    if(owner.id!=Campaign::player)for(auto id:displaced)
+        if(auto item=game.get(id);item && !item->equipped && item->owner==owner.id)
+            game.transfer(id,Campaign::player);
+}
 // Only combine matching retail templates. Changing the count must not
 // discard instance properties, upgrades, charges or scripted state.
 Id stack_inventory(Campaign& game,Entity& e){
@@ -404,6 +438,15 @@ Id stack_inventory(Campaign& game,Entity& e){
     return e.id;
 }
 }
+void stash(Campaign& game,Id companion) {
+    auto e=game.get(companion);
+    if(!e || companion==Campaign::player || !game.party_member(companion))return;
+    // Iterate a snapshot because transfer mutates the source inventory.
+    const auto items=e->inventory;
+    for(auto id:items)if(auto item=game.get(id);item && item->owner==companion && !item->equipped)
+        game.transfer(id,Campaign::player);
+}
+
 Id Campaign::add_item(Id owner,const std::string& ref,int stack,std::uint32_t slot) {
     auto* holder=get(owner);
     if(!container(holder) || ref.empty() || !module.has(ref,2025,db.get()))return 0;
@@ -463,7 +506,10 @@ void Campaign::transfer(Id item,Id new_owner) {
     const Id old=e->owner;
     const bool was_party=party_member(old), now_party=party_member(new_owner);
     if(was_party && !now_party && (e->plot || e->item.plot))return;
-    if(auto owner=get(old))unlink(*owner,item);
+    auto previous=get(old);
+    const bool worn=previous && e->equipped;
+    auto needs=worn?dependents(*this,*previous):std::vector<Id>{};
+    if(previous)unlink(*previous,item);
     e->owner=new_owner;
     e->pose=dest->pose;
     e->equipped=0;
@@ -471,6 +517,7 @@ void Campaign::transfer(Id item,Id new_owner) {
         award(entities.at(player),e->item.stack);
         e->removed=true;
     } else dest->inventory.push_back(item);
+    if(worn)refresh_loadout(*this,*previous,needs);
     ++model_revision;
     if(began) {
         if(auto source=get(old))run(source->on_disturbed,old,{new_owner,item,1});
@@ -486,7 +533,12 @@ void Campaign::equip(Id owner,Id item,std::uint32_t slot) {
     auto* h=get(owner);
     if(!h || !e || e->kind!=ObjectKind::Item || h->kind!=ObjectKind::Creature)return;
     if(slot==0) {
-        if(e->owner==owner && e->equipped) {e->equipped=0;++model_revision;}
+        if(e->owner==owner && e->equipped) {
+            auto needs=dependents(*this,*h);
+            e->equipped=0;
+            refresh_loadout(*this,*h,needs,{item});
+            ++model_revision;
+        }
         return;
     }
     const auto& b=gear.base(e->item.base_item);
@@ -505,13 +557,20 @@ void Campaign::equip(Id owner,Id item,std::uint32_t slot) {
            b.ranged!=gear.base(main->item.base_item).ranged)return;
     }
     if(owner!=e->owner)transfer(item,owner);
+    if(e->removed || h->removed || owner!=e->owner)return;
+    auto needs=dependents(*this,*h);
+    std::vector<Id> displaced;
     for(auto id:h->inventory) {
         auto* held=get(id);
         if(!held || !held->equipped || held==e)continue;
         if(held->equipped==slot || (weapon_slot(slot) && weapon_slot(held->equipped) &&
-            (two_handed(b) || gear.base(held->item.base_item).ranged!=b.ranged)))held->equipped=0;
+            (two_handed(b) || gear.base(held->item.base_item).ranged!=b.ranged))) {
+            held->equipped=0;
+            displaced.push_back(id);
+        }
     }
     e->equipped=slot;
+    refresh_loadout(*this,*h,needs,std::move(displaced));
     ++model_revision;
 }
 
@@ -520,10 +579,14 @@ void Campaign::remove(Id id) {
     auto* e=get(id);
     if(!e)return;
     const Id owner=e->owner;
-    if(auto* parent=get(owner))unlink(*parent,id);
+    auto parent=get(owner);
+    const bool worn=parent && e->equipped;
+    auto needs=worn?dependents(*this,*parent):std::vector<Id>{};
+    if(parent)unlink(*parent,id);
     e->removed=true;
     e->equipped=0;
     e->active=false;
+    if(worn)refresh_loadout(*this,*parent,needs);
     if(loot==id)loot=0;
     if(focus==id)focus=0;
     if(leader==id)leader=player;
@@ -633,7 +696,7 @@ int item_power(const Entity& item) {
 }
 bool hostile_item(const Entity& item) {
     const int spell=item_power(item);
-    return (spell>=87 && spell<=95) || (spell>=116 && spell<=125);
+    return spell==80 || (spell>=87 && spell<=95) || (spell>=116 && spell<=125);
 }
 bool use_item(Campaign& game,Id user_id,Id item_id,Id target_id) {
     auto user=game.get(user_id),item=game.get(item_id);
@@ -644,6 +707,8 @@ bool use_item(Campaign& game,Id user_id,Id item_id,Id target_id) {
     auto property=cast_property(*item);
     if(!property)return false;
     const int kind=property->value,spell=property->subtype;
+    const auto& type=game.gear.base(item->item.base_item);
+    if(spell!=129 && ((type.race==1 && user->race!=6) || (type.race==2 && user->race!=5)))return false;
     if(kind!=1 && (!item->equipped || item->owner!=user_id))return false;
     if(!target_id)target_id=user_id;
     auto target=game.get(target_id);
@@ -652,12 +717,15 @@ bool use_item(Campaign& game,Id user_id,Id item_id,Id target_id) {
         auto spells=game.db->table("spells");
         auto ranges=game.db->table("ranges");
         auto range=folded(spells.get(spell,"range"));
-        auto limit=ranges.integer(range=="l"?4:range=="m"?3:2,"primaryrange",10);
+        const auto& distance=ranges.get(range=="l"?4:range=="m"?3:range=="t"?1:2,"primaryrange");
+        float limit=0;
+        auto parsed=std::from_chars(distance.data(),distance.data()+distance.size(),limit);
+        if(parsed.ec!=std::errc{} || !std::isfinite(limit) || limit<=0)return false;
         if(std::hypot(target->pose.x-user->pose.x,target->pose.y-user->pose.y)>limit ||
            (game.line_of_sight && !game.line_of_sight(user->pose,target->pose)))return false;
     }
     if((spell==84 || spell==127 || spell==128) && target->race!=5)return false;
-    if(spell>=64 && spell<=67 && target->race==5)return false;
+    if(spell>=64 && spell<=77 && target->race==5)return false;
     if(!game.magic.cast(game,user_id,target_id,spell,true,0,0,item_id))return false;
     item=game.get(item_id);
     if(!item || item->infinite || kind==13)return true;

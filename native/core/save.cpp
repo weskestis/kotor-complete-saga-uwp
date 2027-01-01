@@ -272,7 +272,8 @@ template<bool reading> class Codec {
             (*this)(v.id,v.owner,v.target,v.last_user,v.last_enemy,v.killed_by,v.name,v.encounter,
                     v.destroyable,v.raiseable,v.selectable_dead,v.drop,v.infinite,v.removed,v.open,
                     v.commandable,v.dying,v.spawned,v.xp,v.skill_points,v.slot,v.credits,v.ai,v.animation,v.cooldown,
-                    v.anim_time,v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
+                    v.anim_time,v.animation_start,v.animation_rate,v.animation_loop,
+                    v.equipped,v.item,v.inventory,v.flags,v.numbers,v.reputation,
                     v.last_damage,v.last_damage_type,v.last_attack_action,v.last_attack_result,v.last_damager,v.non_equippable);
             check(v.classes.size()<=8 && v.resref.size()<=16 && v.inventory.size()<=65536 &&
                   (v.equipped & (v.equipped-1u))==0,"Invalid saved entity");

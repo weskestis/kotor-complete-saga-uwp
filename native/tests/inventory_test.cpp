@@ -106,6 +106,15 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(!g.gear.allowed(g,t3,*g.get(armor)));
   auto droid=g.gear.stats(g,t3);
   require(droid.immune(1) && droid.immune(2) && droid.immune(6) && !droid.immune(31));
+  auto stimulant=g.add_item(pc.id,"g_i_adrnaline001");
+  auto repair=g.add_item(pc.id,"g_i_drdrepeqp001");
+  require(!use_item(g,t3.id,stimulant) && !use_item(g,pc.id,repair));
+  require(g.get(stimulant) && g.get(repair));
+  auto oil=g.add_item(pc.id,"g_i_drdutldev005");
+  require(oil && hostile_item(*g.get(oil)));
+  g.equip(t3.id,oil,128);
+  t3.pose.x=pc.pose.x+4;
+  require(!use_item(g,t3.id,oil,pc.id) && g.get(oil)->item.charges==10);
   auto plating=g.add_item(pc.id,"g_i_drdhvplat001");
   require(plating && !g.gear.slot(g,pc,*g.get(plating)));
   g.equip(t3.id,plating,g.gear.slot(g,t3,*g.get(plating)));
@@ -127,6 +136,14 @@ void test_inventory_pc(const std::filesystem::path& root){
   auto gear=g.gear.stats(g,carth);
   require(gear.resist(19,256)==4 && gear.resist(19,1024)==19 && gear.casting_mask==1);
   auto& mission=g.entities.at(add("p_mission"));
+  require(g.gear.stats(g,mission).can_stealth);
+  auto generator=g.owned(mission.id,"g_i_belt010");
+  mission.stealth=true;
+  g.equip(mission.id,generator,0);
+  require(!mission.stealth && !g.gear.stats(g,mission).can_stealth &&
+          g.get(generator)->owner==pc.id);
+  g.equip(mission.id,generator,1024);
+  require(g.gear.stats(g,mission).can_stealth);
   auto cannon=g.add_item(pc.id,"g_w_hvrptbltr002");
   require(!g.gear.slot(g,mission,*g.get(cannon)));
   mission.feats.push_back(16);
@@ -136,6 +153,15 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(g.gear.slot(g,mission,*g.get(cannon))==16);
   g.equip(mission.id,cannon,16);
   require(g.get(cannon)->equipped==16);
+  g.equip(mission.id,implant,0);
+  require(!g.get(cannon)->equipped && g.get(cannon)->owner==pc.id);
+  auto loot=g.add_item(mission.id,"g_i_medeqpmnt01",3);
+  stash(g,mission.id);
+  require(g.get(loot)->owner==pc.id && g.get(loot)->item.stack==3 &&
+          g.get(generator)->owner==mission.id && g.get(generator)->equipped==1024);
+  auto& juhani=g.entities.at(add("p_juhani"));
+  g.equip(juhani.id,g.owned(juhani.id,"g_i_belt008"),0);
+  require(g.gear.stats(g,juhani).can_stealth); // Force Camouflage
   auto& jolee=g.entities.at(add("p_jolee"));
   require(g.gear.stats(g,jolee).can_deflect && g.gear.stats(g,jolee).force_focus==2);
   auto saber=g.owned(jolee.id,"g_w_lghtsbr03");
@@ -143,6 +169,13 @@ void test_inventory_pc(const std::filesystem::path& root){
   g.equip(jolee.id,saber,0);
   int available=jolee.force;
   require(!g.magic.cast(g,jolee.id,pc.id,49) && jolee.force==available);
+  require(!g.magic.cast(g,jolee.id,pc.id,6)); // passive dialog power
+  jolee.alignment=100;
+  require(g.magic.cost(g,jolee,46)==10 && g.magic.cost(g,jolee,43)==35);
+  jolee.alignment=0;
+  require(g.magic.cost(g,jolee,46)==35 && g.magic.cost(g,jolee,43)==10);
+  jolee.alignment=50;
+  require(g.magic.cost(g,jolee,46)==20 && g.magic.cost(g,jolee,43)==20);
  }
  if(db->has("k_trp_generic",2010)) {
   Campaign field(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));

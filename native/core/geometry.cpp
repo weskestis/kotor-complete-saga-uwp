@@ -440,10 +440,11 @@ struct SceneCache {
     using Key=std::array<std::string,6>;
     std::map<Key,std::shared_ptr<const Geometry>> models;
     std::set<std::string> roomTextures,actorTextures;
-    TextureSource source;
+    std::unique_ptr<TextureSource> source;
+    const Resources* owner=nullptr;
     Size vertices,indices,sections,emitters,modelBytes=0;
     SceneCache(const Geometry& scene,const Resources& db)
-        :source(db),vertices(scene.vertices.size()),indices(scene.indices.size()),
+        :source(std::make_unique<TextureSource>(db)),owner(&db),vertices(scene.vertices.size()),indices(scene.indices.size()),
          sections(scene.sections.size()),emitters(scene.emitters.size()) {
         for(const auto& item:scene.textures) roomTextures.insert(item.first);
     }
@@ -481,7 +482,7 @@ Geometry load_geometry(const Resources& db, std::string layout) {
     }
     require(!scene.indices.empty(),"No visible room triangles in this layout");
     scene.cache=std::make_shared<SceneCache>(scene,db);
-    resolve(scene,scene.cache->source,0);
+    resolve(scene,*scene.cache->source,0);
     for(const auto& item:scene.textures) scene.cache->roomTextures.insert(item.first);
     return scene;
 }
@@ -516,12 +517,31 @@ std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,co
     // Use body and head height before attaching weapons.
     float height=0;
     for(const auto& p:g->vertices) height=std::max(height,p.z);
+    const auto bodyVertices=g->vertices.size();
     if(hook.hasRight && !spec.rightHand.empty())
         decode(*g,db.read(spec.rightHand,2002),db.read(spec.rightHand,3008),hook.right,0);
     if(hook.hasLeft && !spec.leftHand.empty())
         decode(*g,db.read(spec.leftHand,2002),db.read(spec.leftHand,3008),hook.left,0);
     auto motion=g->indices.empty()?std::shared_ptr<const Motion>{}:load_motion(scene.animations,db,spec);
     require(!motion || motion->influences().size()==g->vertices.size(),"Rig does not match model");
+    if(motion && motion->duration("cpause1")>=0) {
+        // Some droids and four-legged creatures retract extended parts
+        // in their idle clip. Frame that pose instead of the modelling pose.
+        Instance idle;
+        idle.clip="cpause1";
+        MotionState state;
+        std::vector<Bone> skin(motion->count());
+        motion->sample(idle,0,state,skin.data());
+        float visible=0;
+        for(Size i=0;i<bodyVertices;++i) {
+            const auto& weight=motion->influences()[i];
+            float z=0;
+            for(Size j=0;j<weight.weights.size();++j) if(weight.weights[j]>0)
+                z+=weight.weights[j]*skin[weight.nodes[j]].point(g->vertices[i]).z;
+            visible=std::max(visible,z);
+        }
+        if(visible>.1f && visible<=height*1.2f) height=visible;
+    }
     g->rigs.push_back({0,std::move(motion),spec.body,height});
     const auto size=g->vertices.size()*(sizeof(Position)+sizeof(Surface))+
         g->indices.size()*sizeof(std::uint32_t)+g->sections.size()*sizeof(Section)+g->emitters.size()*sizeof(Emitter);
@@ -542,6 +562,10 @@ void assemble(Geometry& scene,const Resources& db,const Models& models,bool repl
     require(scene.vertices.size()==scene.surfaces.size(),"Incomplete vertex attributes");
     if(!scene.cache) scene.cache=std::make_shared<SceneCache>(scene,db);
     auto& cache=*scene.cache;
+    if(cache.owner!=&db) {
+        cache.source=std::make_unique<TextureSource>(db);
+        cache.owner=&db;
+    }
     const Size vertices=replace?cache.vertices:scene.vertices.size();
     const Size indices=replace?cache.indices:scene.indices.size();
     const Size sections=replace?cache.sections:scene.sections.size();
@@ -587,7 +611,7 @@ void assemble(Geometry& scene,const Resources& db,const Models& models,bool repl
         next.instances.push_back(models[i].second);
     }
     std::set<std::string> used;
-    resolve(next,cache.source,0,&scene,&used);
+    resolve(next,*cache.source,0,&scene,&used);
     if(!replace) used.insert(cache.actorTextures.begin(),cache.actorTextures.end());
     for(const auto& key:cache.roomTextures) used.erase(key);
     Size bytes=0,count=0;

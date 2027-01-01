@@ -33,6 +33,10 @@ public:
         std::string title,icon,text;
     };
     std::vector<Move> moves;
+    struct Plan {Move action;Id target=0;};
+    std::map<Id,std::deque<Plan>> orders;
+    const std::deque<Plan>& plan() const;
+    void process_orders(float dt);
     void show_actions();
     void actions(const Buttons&);
     Pazaak cards;

@@ -47,6 +47,11 @@ public:
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
     const Resources& db,const ModelSpec& spec);
 std::shared_ptr<const Motion> load_room_motion(const std::vector<std::uint8_t>& mdl);
+// NWScript animation constants are a separate namespace from DLG and
+// animations.2da rows. A negative duration indicates an indefinite loop.
+float script_duration(const Motion* motion,int id,float speed,float requested);
+bool script_animation(const Motion* motion,int id,float speed,float elapsed,Instance& out);
+std::string placeable_clip(int animationState,bool open);
 
 struct RoomCursor {
     MotionState state;

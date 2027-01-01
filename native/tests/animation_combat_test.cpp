@@ -104,6 +104,19 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     combat.lightsaber(actors[0],false);
     frame(16);
     require(p.weaponClip=="powered","Release scripted blade control");
+    game.entities.at(actors[0]).target=0;
+    game.entities.at(actors[0]).hp=game.entities.at(actors[0]).max_hp;
+    p.clip="run";
+    combat.pose(game,scene,actors,specs);
+    require(p.clip=="runss" && p.clipTime==0,"Armed running cycle");
+    p.origin.y+=.4f;
+    p.clip="run";
+    combat.pose(game,scene,actors,specs);
+    require(p.clip=="runss" && p.clipTime>0 && p.clipTime<.3f,"Stride follows movement distance");
+    const auto phase=p.clipTime;
+    p.clip="run";
+    combat.pose(game,scene,actors,specs);
+    require(p.clipTime==phase,"No locomotion advance while stopped");
     // The long turquoise blade uses only the specialized blade node type.
     Geometry blades;
     append_model(blades,*db,{"pmbam","","pmhc01","","w_lghtsbr_008"},{});

@@ -30,6 +30,9 @@ struct Entity : ObjectSpawn {
     int skill_points=0;
     int xp=0, slot=0, credits=0, ai=0, animation=-1;
     float cooldown=0, anim_time=0;
+    double animation_start=0;
+    float animation_rate=1;
+    bool animation_loop=false;
     std::uint32_t equipped=0;
     ItemTemplate item;
     std::vector<Id> inventory;
@@ -129,6 +132,7 @@ public:
     std::function<void(const std::string&,const ncs::Call&)> observer;
     std::function<bool(const Pose&,const Pose&)> line_of_sight;
     std::function<void(Id,Id,int,bool,bool)> attack_event;
+    std::function<float(Id,int,float,float)> animation_duration;
     std::function<bool(Entity&,const Pose&,float)> navigate;
     bool advance(Entity& actor,const Pose& destination,float distance);
     std::map<Id,float> sound_variance;
@@ -202,6 +206,7 @@ private:
     void present();
     void process_talk();
     bool task_step(Task& task,float dt);
+    void play_animation(Entity& actor,int id,float rate,float seconds);
     int current_action(Id id) const;
     int perception(const Entity* source,const Entity* target) const;
     void perceive();
