@@ -559,6 +559,16 @@ struct Lab {
         camera.effect=video_effect;
     }
     void start(){
+        // Keep the current game and pause menu alive until the replacement
+        // slot and its area have both loaded successfully.
+        if(page==Page::Restore){
+            try{state->resume(save_file());}
+            catch(const std::exception& e){
+                page=play?Page::Game:Page::Title;
+                tell(string("Load failed. ")+e.what());notice=12;
+                return;
+            }
+        }
         silence();interrupted=false;playback.stop();playback.pause(false);
         screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
         preview.reset();preview_appearance=-1;preview_yaw=0;
@@ -567,7 +577,7 @@ struct Lab {
         if(page==Page::Start){
             state->choice=hero->choice;state->hero=hero->hero;
             state->start(hero->name,hero->appearance(),[&](k1::Entity& e){hero->apply(e);});
-        }else state->resume(save_file());
+        }
         play=std::make_unique<k1::Control>(*state);
         page=Page::Game;row=0;notice=0;deferred_save=false;
         auto& game=*state->game;

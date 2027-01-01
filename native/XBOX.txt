@@ -35,6 +35,9 @@ original game and earlier saves in their original location.
 3. Launch K1 Native or press A to check again. If interrupted, leave the
    same archive in place and relaunch. Existing files are checked before
    the import resumes. After a complete import, the app reads KOTOR1_PC.
+   A partial folder containing just chitin.key and dialog.tlk will no
+   longer hide your archive. If a file conflicts, back up the folder and
+   move the conflicting file aside before retrying.
    A partial K1PC.k1pack opens the old room preview only.
 
 4. Pick New Game. The default choices are playable. Use LB/RB to switch
@@ -65,11 +68,15 @@ original game and earlier saves in their original location.
    X uses an item. In containers, Y takes all, LB/RB switch between taking
    and giving, A moves the selected item and B closes the container.
    In conversations, up/down select a reply and A confirms.
+   When boarding the Ebon Hawk, center the left stick once before moving
+   away from the ramp. This prevents immediately triggering the exit.
 
 7. The five manual slots and autosave live in LocalState/Saves. Left/right
    selects the slot on the title and pause screens. Keep backups of this
    folder before uninstalling or changing builds. Native saves use an
    evolving format. Retail PC saves and other ports use different formats.
+   If a load fails in the pause menu, you can return to your current game.
+   Choose a different manual slot to save your progress.
 
 If testing a failure, record the area, action, last working slot, app version
 and exact message. Keep game files, keys, screenshots and saves private.

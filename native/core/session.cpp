@@ -57,9 +57,25 @@ void Session::start(std::string name,int visual,const std::function<void(Entity&
 }
 void Session::resume(const std::filesystem::path& file){
     auto restored=Campaign::restore(database,file);
-    combat={};room_clips.clear();head_overrides.clear();
+    // Area construction can still fail after a slot decodes. Temporarily
+    // retain the paused world without copying its textures. Bind the new
+    // callbacks to this Session so navigation and animation stay valid.
+    Session previous;
+    auto exchange_world=[&]{
+        using std::swap;
+        swap(game,previous.game);swap(geometry,previous.geometry);
+        swap(walk,previous.walk);swap(movement,previous.movement);
+        swap(navigator,previous.navigator);swap(mini,previous.mini);
+        swap(combat,previous.combat);swap(actors,previous.actors);
+        swap(specs,previous.specs);swap(layout,previous.layout);
+        swap(location,previous.location);swap(room_clips,previous.room_clips);
+        swap(head_overrides,previous.head_overrides);swap(drawn,previous.drawn);
+    };
+    previous.revision=revision;
+    exchange_world();
     game=std::move(restored);
-    refresh(true);
+    try{refresh(true);}
+    catch(...){exchange_world();revision=previous.revision;throw;}
 }
 void Session::travel(){
     if(!game||game->transition.module.empty()||!game->movies.empty())return;

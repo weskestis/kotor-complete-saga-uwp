@@ -2,6 +2,7 @@
 #include "save.hpp"
 #include "campaign.hpp"
 #include "appearance.hpp"
+#include "control.hpp"
 #include <chrono>
 #include <fstream>
 #include <iterator>
@@ -299,6 +300,48 @@ void test_save_pc(const fs::path& root) {
     g.save(slot);
     fs::resize_file(slot,11);
     require(Campaign::restore(db,slot)->get(Campaign::player)->credits==21,"Backup recovery failed");
+    {
+        Session session;
+        session.database=db;
+        session.appearance=std::make_unique<Appearance>(*db);
+        session.resume(slot);
+        Control controller(session);
+        controller.open(Panel::Pause);
+        auto* active=session.game.get();
+        auto& hero=active->entities.at(Campaign::player);
+        hero.credits=304;
+        const auto pose=hero.pose;
+        const auto items=hero.inventory;
+        const auto revision=session.revision;
+        // This valid save decodes before its scene exceeds the renderer limit.
+        // A failed load must put the old world and its callbacks back.
+        const auto crowded=dir.root/"crowded.k1save";
+        auto fixture=Campaign::restore(db,slot);
+        ObjectSpawn extra;
+        extra.appearance=hero.appearance;
+        extra.hp=extra.max_hp=10;
+        for(int i=0;i<2049;++i)fixture->add(extra);
+        fixture->save(crowded);
+        require(Campaign::restore(db,crowded)->entities.size()>2048,"Invalid crowded save fixture");
+        const auto* vertices=session.geometry.vertices.data();
+        bool rejected=false;
+        try{session.resume(crowded);}
+        catch(const std::exception& e){rejected=std::string(e.what())=="Too many actor instances";}
+        require(rejected&&session.game.get()==active&&session.revision==revision&&
+                session.geometry.vertices.data()==vertices&&hero.credits==304,
+                "Failed area load discarded the previous world");
+        session.pose(0);
+        fs::resize_file(backup,9);
+        rejects([&]{session.resume(slot);});
+        require(session.game.get()==active && controller.panel==Panel::Pause &&
+                hero.credits==304 && hero.pose.x==pose.x && hero.pose.y==pose.y &&
+                hero.inventory==items && session.revision==revision,
+                "Broken slot and backup discarded the paused session");
+        controller.open(Panel::Play);
+        session.game->save(dir.root/"recovered.k1save");
+        require(Campaign::restore(db,dir.root/"recovered.k1save")->get(Campaign::player)->credits==304,
+                "Cannot save progress after a failed load");
+    }
     fs::remove(backup);
     rejects([&]{Campaign::restore(db,slot);});
     g.save(slot);

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "galaxy.hpp"
 #include "campaign.hpp"
+#include "control.hpp"
+#include <cmath>
 #include <algorithm>
 #include <stdexcept>
 
@@ -8,10 +10,38 @@ namespace {
 void check(bool ok) {
     if(!ok)throw std::runtime_error("PC galaxy map mismatch");
 }
+void test_boarding(const std::filesystem::path& root) {
+    using namespace k1;
+    if(!std::filesystem::exists(root/"modules"/"korr_m33aa.rim"))return;
+    auto s=load_session(root);
+    s.game=std::make_unique<Campaign>(s.database,load_module(root,"korr_m33aa",s.database.get()),
+                                      s.hero,s.rules.choices.at(s.choice),"Tester",93);
+    auto& g=*s.game;
+    g.code="korr_m33aa";
+    g.story.numbers["k_current_planet"]=30;
+    g.story.numbers["k_future_planet"]=30;
+    g.story.numbers["k_kotor_master"]=30;
+    g.story.numbers["k_star_map"]=50;
+    g.story.visited.insert("ebo_m12aa");
+    Control pad(s);
+    g.interface_command=[&](const ncs::Call& c){return pad.handle(c);};
+    g.transition={"ebo_m12aa","K_EBN_RAMP_ENTRANCE",{}};
+    Buttons reverse;reverse.forward=-1.f;
+    for(int n=0;n<40;++n)pad.step(reverse,.05f);
+    auto ramp=g.get(g.find("K_EBN_RAMP_ENTRANCE"));
+    const auto& p=g.get(g.leader)->pose;
+    if(!ramp||g.code!="ebo_m12aa"||pad.panel!=Panel::Play||
+       std::hypot(ramp->pose.x-p.x,ramp->pose.y-p.y)>.05f)
+        throw std::runtime_error("Held stick walked back onto the boarding ramp");
+    pad.step({},.05f);
+    for(int n=0;n<10&&pad.panel==Panel::Play;++n)pad.step(reverse,.05f);
+    if(pad.panel!=Panel::Roster)throw std::runtime_error("Ramp exit failed after stick release");
+}
 }
 void test_galaxy_pc(const std::filesystem::path& root) {
     using namespace k1;
     if(!std::filesystem::exists(root/"modules"/"ebo_m12aa.rim"))return;
+    test_boarding(root);
     auto db=std::make_shared<Resources>(root);
     auto rules=load_rules(*db);
     auto origin=rules.choices[2];

@@ -93,6 +93,7 @@ private:
     std::vector<int> required_slots;
     std::map<Id,int> last_roster;
     Id pinned=0,tracked=0;
+    bool wait_for_stick_release=false;
     void select(int direction);
     void move(const Buttons& input,float dt);
     void items(const Buttons&);

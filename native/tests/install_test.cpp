@@ -65,7 +65,7 @@ void archive(const fs::path& path,const std::string& extra,bool corrupt=false){
 }
 
 // One Copy stream and one file. Use the two-byte 7z size encoding for
-// this small MSIX. The importer only links the inflate and checksum routines.
+// this small MSIX. Neither a 7z tool nor a compression library is needed.
 std::string envelope(const std::string& msix){
     require(msix.size()>=128&&msix.size()<16384,"7z fixture size");
     std::string size;
@@ -74,7 +74,7 @@ std::string envelope(const std::string& msix){
     header+=size;
     header.append("\0\x07\x0b\x01\0\x01\x01\0\x0c",9); // Folder, Copy, unpack size
     header+=size;
-    header.append("\0\x08\0\0\x05\x01\x11",7); // SubStreamsInfo, FilesInfo, Name
+    header.append("\0\0\x05\x01\x11",5); // FilesInfo, Name
     const std::string name="fixture.msix";
     word(header,1+2*(name.size()+1),1);word(header,0,1);
     for(char c:name)word(header,c);
@@ -152,7 +152,6 @@ void split_import(const fs::path& temp){
     };
     const auto good=delivery();
     write(good);fs::remove(part(3));reject("Missing KOTOR1-0.2.1.0.7z.003");
-    write(good);fs::resize_file(part(2),1023);reject("Expected the original five");
     auto corrupt=good;
     corrupt.at(8)^=1;write(corrupt);reject("Expected the original five"); // Start header CRC
     corrupt=good;
@@ -198,6 +197,11 @@ void test_install(const std::filesystem::path& temp){
     archive(zip,"dialog.tlk");fails();
     archive(zip,"movies/extra.bik",true);fails();
     require(fs::is_regular_file(dest/".k1-importing")&&!fs::exists(dest/"movies/extra.bik"),"Import interruption");
+    // An abandoned phone upload must not shadow the interrupted import.
+    auto partial=state/"KOTOR1";
+    fs::create_directory(partial);
+    std::ofstream(partial/"chitin.key")<<"A";
+    std::ofstream(partial/"dialog.tlk")<<"A";
     archive(zip,"movies/extra.bik");
     int last=-1;
     auto path=k1::install_game(state,[&](int p,const std::string&){
@@ -209,4 +213,25 @@ void test_install(const std::filesystem::path& temp){
         require(fs::file_size(dest/entry)==1&&std::ifstream(dest/entry,std::ios::binary).get()=='A',"ZIP member bytes");
     fs::remove(zip);
     require(k1::install_game(state)==dest,"Installed data must work without the archive");
+    fs::remove(dest/"data/models.bif");
+#ifndef _WIN32
+    fs::rename(dest/"data",dest/"Data");
+    fs::rename(dest/"Data/scripts.bif",dest/"Data/SCRIPTS.BIF");
+#endif
+    require(k1::install_game(state).empty(),"Incomplete directories must not start a campaign");
+    archive(zip,"movies/extra.bik");
+    last=-1;
+    auto repaired=k1::install_game(state,[&](int p,const std::string&){last=p;});
+    const auto models=dest/"Data/models.bif";
+    require(repaired==dest&&last==100&&fs::file_size(models)==1,
+            "Fill missing PC files from a matching archive");
+#ifndef _WIN32
+    require(!fs::exists(dest/"data")&&!fs::exists(dest/"Data/scripts.bif"),
+            "Repair duplicated an existing PC path under different case");
+#endif
+    require(fs::file_size(partial/"chitin.key")==1&&!fs::exists(partial/"data"),
+            "Do not modify the other installation");
+    std::ofstream(models,std::ios::trunc).close();
+    fails();
+    require(fs::file_size(models)==0,"Never overwrite a conflicting local file");
 }

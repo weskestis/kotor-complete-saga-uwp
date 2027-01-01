@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "control.hpp"
+#include "archive.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 namespace k1 {
 namespace {
+constexpr float movement_threshold=.02f;
 float distance(const Pose& a,const Pose& b){return std::hypot(a.x-b.x,a.y-b.y);}
 bool hostile(int reputation){return reputation>=0&&reputation<=10;}
 }
@@ -507,7 +509,7 @@ void Control::move(const Buttons& input,float dt){
     pitch=std::clamp(pitch+input.pitch*dt*1.45f,-.74f,.38f);
     float f=input.forward,r=input.side;
     const float length=std::hypot(f,r);
-    if(length<.02f)return;
+    if(wait_for_stick_release||length<movement_threshold)return;
     auto mod=g.magic.stats(g.leader);
     if(mod.rooted||mod.disabled)return;
     auto& leader=g.entities.at(g.leader);
@@ -703,6 +705,8 @@ void Control::process_orders(float dt){
 }
 void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
+    const bool moving=std::hypot(p.forward,p.side)>=movement_threshold;
+    if(!moving)wait_for_stick_release=false;
     if(timeout>0&&!(failed_lock&&g.talk.cursor.active))timeout=std::max(0.f,timeout-dt);
     if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
     if(panel==Panel::Map){
@@ -768,9 +772,15 @@ void Control::step(const Buttons& p,float dt) {
             orders.clear();orientation_lock.clear();head_lock.clear();hold_fade=false;
         }
         auto revision=s.revision;
+        const bool ramp=archive::lower(g.transition.waypoint)=="k_ebn_ramp_entrance";
         s.travel();
         // A film may be queued either before or after a module load.
-        if(s.revision!=revision)reset_view();
+        if(s.revision!=revision){
+            reset_view();
+            // Boarding resets the camera beside the exit trigger. The same
+            // stick position can now walk straight back onto the ramp.
+            wait_for_stick_release=ramp&&g.code=="ebo_m12aa"&&moving;
+        }
         if(!g.movies.empty())return;
     }
     if(!g.movies.empty())return;

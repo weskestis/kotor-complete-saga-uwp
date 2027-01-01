@@ -304,6 +304,53 @@ Source embedded(const Ranges& archive,std::vector<ZipEntry>* files=nullptr) {
     require(at==length-22 && (files?!files->empty():!src.empty()),error);
     return src;
 }
+// Use the same minimum set for an extracted install and a new data archive.
+// A phone transfer may leave only the two root files in an otherwise empty
+// directory. That must not suppress the archive importer on the next launch.
+constexpr const char* requiredFiles[]={
+    "dialog.tlk","chitin.key","data/models.bif","data/scripts.bif",
+    "data/2da.bif","data/templates.bif","modules/end_m01aa.rim",
+    "modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim",
+    "TexturePacks/swpc_tex_gui.erf","TexturePacks/swpc_tex_tpa.erf",
+    "data/sounds.bif","streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav",
+    "movies/hspace.bik","movies/01a.bik"
+};
+// Native Windows paths already fold case. On other hosts keep the original
+// spelling of a partial upload, including subdirectories shared by many files.
+struct LocalNames {
+#ifndef _WIN32
+    std::map<fs::path,std::map<std::string,fs::path>> entries;
+#endif
+    fs::path child(const fs::path& dir,const fs::path& name) {
+#ifdef _WIN32
+        return dir/name;
+#else
+        auto [it,first]=entries.try_emplace(dir);
+        auto& names=it->second;
+        if(first){
+            for(const auto& file:fs::directory_iterator(dir))
+                require(names.emplace(lower(file.path().filename().string()),file.path()).second,
+                        "Ambiguous case-insensitive file name in "+dir.filename().string());
+        }
+        return names.try_emplace(lower(name.string()),dir/name).first->second;
+#endif
+    }
+};
+bool installed(const fs::path& base) {
+    if(!isFolder(base)||existsHere(base/".k1-importing"))return false;
+    LocalNames names;
+    for(const auto* name:requiredFiles){
+        auto path=base;
+        const fs::path relative(name);
+        for(const auto& part:relative.parent_path()){
+            path=names.child(path,part);
+            if(!isFolder(path))return false;
+        }
+        path=names.child(path,relative.filename());
+        if(!plain(path)||!fs::file_size(path))return false;
+    }
+    return true;
+}
 class Reader {
     std::vector<Volume> volumes;
     size_t current = 0;
@@ -417,12 +464,8 @@ public:
         validate(paths);
     }
     static void validate(const std::map<std::string,U64>& paths) {
-        for (const char* s : {"dialog.tlk","chitin.key",
-             "data/models.bif","data/scripts.bif","data/2da.bif","data/templates.bif",
-             "modules/end_m01aa.rim","modules/end_m01aa_s.rim","modules/sta_m45ad_s.rim",
-             "texturepacks/swpc_tex_gui.erf","texturepacks/swpc_tex_tpa.erf","data/sounds.bif",
-             "streammusic/al_en_rmmtarlrg.wav","streammusic/57.wav","movies/hspace.bik","movies/01a.bik"}) {
-            auto entry = paths.find(s);
+        for (const char* s : requiredFiles) {
+            auto entry = paths.find(lower(s));
             require(entry != paths.end() && entry->second != 0,
                     std::string("Incomplete KOTOR1 pack, missing or empty ") + s);
         }
@@ -524,6 +567,7 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
         if (progress) progress(pct,"Installing KOTOR I  " + name);
     };
     std::set<fs::path> dirs;
+    LocalNames names;
     for (const auto& item : reader.items) {
         const auto name=lower(item.name);
         const auto ext=lower(fs::path(item.name).extension().string());
@@ -533,12 +577,13 @@ inline void install(Reader& reader, const fs::path& dest, std::ostream& log, con
             continue;
         }
         require(resource(ext),"Unsupported resource extension "+ext);
-        fs::path relative(item.name), path = dest / relative;
+        fs::path relative(item.name);
         auto dir = dest;
         for (const auto& parent : relative.parent_path()) {
-            dir /= parent;
+            dir=names.child(dir,parent);
             if (dirs.insert(dir).second) makeFolder(dir);
         }
+        const auto path=names.child(dir,relative.filename());
         if (!item.length) tick(0,item.name);
         if (existsHere(path)) {
             // A resume only skips files that have been verified on disk.
@@ -617,8 +662,7 @@ fs::path install_game(const fs::path& state,Progress progress) {
     using namespace bundle;
     const auto dest=state/"KOTOR1_PC";
     for(const auto& directory : {state/"KOTOR1",dest,state}) {
-        if(isFolder(directory) && !existsHere(directory/".k1-importing") &&
-           plain(directory/"chitin.key") && plain(directory/"dialog.tlk")) return directory;
+        if(installed(directory))return directory;
     }
     bool single=existsHere(state/partName(1,true));
     bool split=existsHere(state/partName(1,false));
