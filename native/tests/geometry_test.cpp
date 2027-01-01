@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../core/geometry.hpp"
+#include "../core/sightline.hpp"
 #include "../core/animation.hpp"
 #include "../core/cinematic.hpp"
 #include "../core/dialog.hpp"
@@ -556,6 +557,27 @@ void test_geometry() {
     textures();
     animation();
     camera_collision();
+    {
+        using namespace k1;
+        Position eye{0,-3,1.8f}, focus{0,0,1.2f};
+        check(companion_visibility(eye,focus,{0,-1.3f,0},1.8f)<.01f);
+        check(companion_visibility(eye,focus,{0,0,0},1.8f)<.01f);
+        check(companion_visibility(eye,focus,{.9f,-1.3f,0},1.8f)==1.f);
+        check(companion_visibility(eye,focus,{0,-1.3f,4},1.8f)==1.f);
+        check(companion_visibility(eye,focus,{0,-1.3f,-3},1.8f)==1.f);
+        check(companion_visibility(eye,focus,{0,-4,0},1.8f)==1.f);
+        check(companion_visibility(eye,focus,{0,1,0},1.8f)==1.f);
+        check(companion_visibility(eye,eye,{0,-3,0},1.8f)==1.f);
+        Instance a,b;
+        a.origin={0,-1.3f,0};b.origin={.5f,-1.3f,0};
+        a.field.opacity=.8f;b.field.opacity=.4f;
+        {
+            PartySightline draw;
+            draw.apply(a,eye,focus,1.8f);draw.apply(b,eye,focus,1.8f);
+            check(!a.visible&&b.visible&&b.field.opacity>0&&b.field.opacity<.4f);
+        }
+        check(a.visible&&b.visible&&a.field.opacity==.8f&&b.field.opacity==.4f);
+    }
     Data files;
     stub_index(files);
     files.layout("beginlayout\r\n roomcount 2\r\n left 10 5 -3\r\n right -10 4 1\r\n donelayout");

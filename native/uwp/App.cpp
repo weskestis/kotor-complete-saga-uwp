@@ -2,6 +2,7 @@
 // Native x64 CoreWindow host. LocalState is private to this package.
 #include "session.hpp"
 #include "control.hpp"
+#include "sightline.hpp"
 #include "chargen.hpp"
 #include "cinematic.hpp"
 #include "picture.hpp"
@@ -1372,6 +1373,8 @@ struct Lab {
                     g.rooms.load(g.dev.Get(),installed,state->geometry);
                     revision=state->revision;
                 }
+                k1::PartySightline view;
+                if(page==Page::Game)view.follow(*state,{camera.x,camera.y,camera.z});
                 g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,camera,&state->geometry.instances);
             }
         }catch(const std::exception& e){
