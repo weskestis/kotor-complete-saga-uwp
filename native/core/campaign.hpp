@@ -155,6 +155,7 @@ public:
     void tick(float seconds);
     Entity* get(Id);
     const Entity* get(Id) const;
+    Id dialog_actor(const std::string& name) const;
     Id find(const std::string& tag, int occurrence=0, int mask=-1) const;
     bool party_member(Id id) const;
     int reputation(const Entity* source,const Entity* target) const;

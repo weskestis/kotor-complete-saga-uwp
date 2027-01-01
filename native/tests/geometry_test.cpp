@@ -354,6 +354,33 @@ void animation() {
     pose.origin={1,2,3};
     check(!movie.actor("BattleScreen2",1,pose,&rig) && pose.origin.x==1);
     check(movie.actor("BattleScreen2",1,pose) && pose.clip=="cut002w");
+    {
+        k1::Conversation choice{true,0,{0,1}};
+        k1::Dialog list;
+        list.entries.resize(1);list.replies.resize(2);
+        list.entries[0].camera_angle=2;
+        list.entries[0].voice="line";
+        for(auto& item:list.replies) {
+            item.text="Answer";
+            item.camera_angle=6;
+            item.camera_id=23;
+        }
+        movie.begin(list.entries[0],area);
+        check(!movie.response(list,choice,area,1.05f,1,false));
+        check(!movie.response(list,choice,area,2,1,true));
+        check(movie.response(list,choice,area,2,1,false));
+        check(movie.camera(2,camera) && near(camera.z,3.5f));
+        check(!movie.speak(.1f,pose));
+        // Once the reply view is set it holds across a pause or reordering.
+        std::swap(choice.replies[0],choice.replies[1]);
+        check(movie.response(list,choice,area,3,1,true));
+        list.replies[0].camera_id=99;
+        movie.begin(list.entries[0],area);
+        check(!movie.response(list,choice,area,2,1,false));
+        list.replies[0].text=" ";
+        choice.replies={0};
+        check(!movie.response(list,choice,area,2,1,false));
+    }
     lips[217]=16;
     files.save("lips/Scene_LOC.MOD",lips);
     bool badLips=false;
@@ -702,9 +729,21 @@ void test_geometry_pc(const std::filesystem::path& root) {
             if(fs::exists(root/"lips"/"end_m01aa_loc.mod")) {
                 k1::DialogNode line;
                 line.voice="nm01aacut101000_";
+                line.camera_angle=1;
                 movie.begin(line,area);
+                check(movie.listener(12,0,1,12)==1);
+                k1::Instance companion;
+                movie.perform("player",false,false,true,1,.108f,companion,rig.motion.get());
+                check(companion.clip=="listen" && !companion.speech.weight);
                 k1::Instance pose;
-                pose.clip="tlknorm";pose.clipTime=.108f;
+                movie.perform("npc",true,true,false,1,.108f,pose,rig.motion.get());
+                check(pose.clip=="tlknorm" && pose.clipTime==1 && pose.speech.first==2);
+                // A long frame may leave body and audio clocks apart.
+                // End the speaking motion once the voice has finished.
+                movie.perform("npc",true,true,false,3,3,pose,rig.motion.get());
+                check(pose.clip=="listen" && !pose.speech.weight);
+                movie.perform("npc",true,true,false,.108f,.108f,pose,rig.motion.get());
+                pose.speech={};
                 k1::MotionState cursor;
                 rig.motion->sample(pose,.108f,cursor,rows.data());
                 const auto silent=rows;
@@ -714,6 +753,95 @@ void test_geometry_pc(const std::filesystem::path& root) {
                 for(std::size_t i=0;i<rows.size();++i)
                     if(std::memcmp(&silent[i],&rows[i],sizeof(k1::Bone))) ++changed;
                 check(changed>=5 && changed<=12);
+                const auto joint=[&](const char* name) {
+                    k1::Bone result;
+                    check(rig.motion->anchor_transform(name,cursor,result));
+                    return result;
+                };
+                const auto tilt=[&](const char* name) {
+                    const auto head=joint("head_g"),face=joint(name);
+                    float value=0;
+                    for(int i=0;i<3;++i) value+=head.m[i][1]*face.m[i][2];
+                    return value;
+                };
+                // The neutral LIP pose is at frame zero, followed by 15
+                // mouth shapes. Shape 2 and shape 3 differ by 2.6 degrees.
+                for(unsigned n:{0u,2u,3u}) {
+                    pose.speech={std::uint8_t(n),std::uint8_t(n),0,1};
+                    rig.motion->sample(pose,.108f,cursor,rows.data());
+                    const auto jaw=tilt("f_jaw_g");
+                    check(std::abs(jaw-(n==0?0.f:n==2?.051f:.097f))<.002f);
+                }
+                // The blink and brow channels must survive the LIP overlay.
+                pose.clipTime=7.2f;
+                rig.motion->sample(pose,7.2f,cursor,rows.data());
+                const auto lid=joint("eyellid"),brow=joint("f_mdbrw_g");
+                check(std::abs(tilt("eyellid"))>.55f);
+                pose.speech={};
+                rig.motion->sample(pose,7.2f,cursor,rows.data());
+                const auto lid2=joint("eyellid"),brow2=joint("f_mdbrw_g");
+                check(!std::memcmp(&lid,&lid2,sizeof(lid)) && !std::memcmp(&brow,&brow2,sizeof(brow)));
+                movie.begin(line,area);
+                check(movie.listener(37,0,1,12)==12);
+                line.animations={{"OWNER",10040}};
+                movie.begin(line,area);
+                check(movie.listener(12,37,1,12)==37);
+                movie.perform("npc",true,true,false,.5f,.108f,pose,rig.motion.get());
+                check(pose.clip=="tlkforce" && pose.speech.first==2);
+                k1::RoomCamera shot;
+                const k1::Movement empty;
+                check(movie.conversation(empty,{},1.8f,0,{0,2,0},1.8f,shot));
+                if(db.has("dialoganimations",2017)) check(shot.y>1.6f && shot.y<1.7f);
+            }
+            if(fs::exists(root/"modules"/"ebo_m12aa_s.rim")) {
+                const auto ship=k1::load_module(root,"ebo_m12aa",&db);
+                const auto gizka=k1::load_dialog(ship,db,"ebo46_gizka");
+                const auto sasha=k1::load_dialog(ship,db,"ebo46_sasha");
+                check(gizka.entries.at(0).cam_height==.8f && sasha.entries.at(1).target_height==-.15f);
+                k1::RoomCamera shot;
+                const k1::Movement empty;
+                movie.prepare(db,gizka);
+                movie.begin(gizka.entries.at(0),ship);
+                check(movie.conversation(empty,{},.6f,0,{0,2,0},1.8f,shot));
+                // Gizka adds an elevated eye and its victory gesture
+                // pulls the camera back by a further .8 metres.
+                check(shot.z>1.3f && shot.pitch<-.6f);
+                if(db.has("dialoganimations",2017)) check(shot.y>1.f && shot.pitch>-.73f);
+            }
+            if(fs::exists(root/"modules"/"end_m01ab_s.rim")) {
+                const auto bridge=k1::load_module(root,"end_m01ab",&db);
+                const auto carth=k1::load_dialog(bridge,db,"end_carth001");
+                check(carth.entries.at(1).camera_effect==-1 && carth.entries.at(3).camera_effect==0);
+                k1::RoomCamera shot;
+                movie.prepare(db,carth);
+                movie.begin(carth.entries.at(3),bridge);
+                check(movie.camera(0,shot));
+            }
+            {
+                const auto trask=k1::load_dialog(area,db,"end_trask01");
+                k1::Conversation choice{true,55,{74,72}};
+                movie.prepare(db,trask);
+                movie.begin(trask.entries.at(choice.entry),area);
+                check(!movie.response(trask,choice,area,3,4,false));
+                check(movie.response(trask,choice,area,5,4,false));
+                k1::Instance player;
+                movie.perform("player",false,true,false,5,5,player,rig.motion.get());
+                check(player.clip=="listen" && player.clipTime==0 && !player.speech.weight);
+            }
+            if(fs::exists(root/"modules"/"sta_m45ad_s.rim")) {
+                const auto summit=k1::load_module(root,"sta_m45ad",&db);
+                const auto exchange=k1::load_dialog(summit,db,"sta_firstjedi_co");
+                k1::Conversation choice{true,9,{19,18,11,10}};
+                movie.prepare(db,exchange);
+                movie.begin(exchange.entries.at(choice.entry),summit);
+                k1::RoomCamera first,answer;
+                check(movie.camera(0,first));
+                check(movie.response(exchange,choice,summit,12,10,false));
+                check(movie.camera(12,answer));
+                check(std::hypot(first.x-answer.x,first.y-answer.y)>.05f);
+                k1::Instance listener;
+                movie.perform("sta_45darthMalak",true,false,true,12,12,listener,rig.motion.get());
+                check(listener.clip=="kdtlksad" && listener.clipTime==12 && !listener.speech.weight);
             }
             std::size_t budget=1024*1024;
             auto track=k1::motion::load_hook(db,"m03mg_tr01","modelhook",budget);

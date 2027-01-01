@@ -282,20 +282,20 @@ bool Campaign::task_step(Task& task,float dt) {
         return now>=task.at || (away?dist(p,dest)>=range-.001f:dist(p,dest)<=range+.001f);
     }
     if(n=="ActionOpenDoor"||n=="ActionCloseDoor"){
-        // A door can grant scripted passage to an authorized visitor while
-        // staying locked. Retrying the visitor's failed security check here
-        // would recursively invoke the same OnFailToOpen handler.
-        if(actor->kind==ObjectKind::Door&&who(0)==actor->id)
-            change_open_state(*this,*actor,n=="ActionOpenDoor");
+        // A trigger, terminal or door script can grant passage while
+        // keeping a gate locked. Only a creature attempts the lock.
+        if(auto door=get(who(0));door&&door->kind==ObjectKind::Door&&actor->kind!=ObjectKind::Creature)
+            change_open_state(*this,*door,n=="ActionOpenDoor");
         else open_object(who(0),n=="ActionOpenDoor");
         return true;
     }
     if(n=="ActionInteractObject"){interact(who(0));return true;}
     if(n=="ActionUnlockObject"){
-        if(actor->id==who(0)&&(actor->kind==ObjectKind::Door||actor->kind==ObjectKind::Placeable)){
-            if(actor->locked){
-                actor->locked=false;
-                run(actor->on_unlock,actor->id,{leader});
+        auto lock=get(who(0));
+        if(lock&&actor->kind!=ObjectKind::Creature&&(lock->kind==ObjectKind::Door||lock->kind==ObjectKind::Placeable)){
+            if(lock->locked){
+                lock->locked=false;
+                run(lock->on_unlock,lock->id,{leader});
             }
         }else unlock(who(0));
         return true;
@@ -434,6 +434,9 @@ bool Campaign::interact(Id id) {
             if(!e->on_click.empty()){run(e->on_click,id,{leader});if(busy()||!queues[id].empty())return true;}
             if(!e->open)return open_object(id);
             if(!e->linked_module.empty()){transition={e->linked_module,e->linked_to,{}};return true;}
+            // Script-opened locks can require a one-time puzzle. A second
+            // interaction must not reseal the party behind the gate.
+            if(e->locked)return true;
             return open_object(id,false);
         case ObjectKind::Placeable:
             if(!e->on_used.empty())run(e->on_used,id,{leader});
@@ -753,9 +756,10 @@ void Campaign::tick(float seconds) {
         }
         tick_combat(dt);return;
     }
-    // Also check at rest, after a script moved the controlled party
-    // member, or as soon as a movie or a cutscene releases control.
-    if(!busy())regions();
+    // Wait until control returns before treating a staged teleport as
+    // arrival. During NoClicksFor a scene can still have a pending
+    // module transition and the trigger belongs to the return visit.
+    if(!busy()&&now>=input_after)regions();
     if(busy())return;
     const bool assess=now>=next_notice;
     if(assess) {

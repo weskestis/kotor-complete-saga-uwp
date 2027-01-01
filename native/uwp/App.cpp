@@ -653,11 +653,16 @@ struct Lab {
         camera={v.eye.x,v.eye.y,v.eye.z,v.yaw,v.pitch};
         camera.fov=state->geometry.environment.fov;
         if(state->mini.active())mini_camera(state->mini.view());
+        camera.effect=video_effect;
         if(g.talk.cursor.active&&g.talk.revision==shot){
+            const bool responding=movie.response(g.talk.data,g.talk.cursor,g.module,float(play->elapsed),
+                    float(playback.speech_length()),playback.speaking()||g.talk.paused);
             const bool directed=movie.camera(float(play->elapsed),camera);
-            auto speaker=g.get(g.talk.speaker);
+            const auto speakerId=responding?g.main_pc():g.talk.speaker;
+            auto speaker=g.get(speakerId);
             auto& node=g.talk.data.entries.at(g.talk.cursor.entry);
-            auto listener=g.get(movie.listener(g.talk.speaker,node.listener.empty()?0:g.find(node.listener),
+            auto listener=g.get(movie.listener(speakerId,responding?g.talk.speaker:
+                                               node.listener.empty()?0:g.dialog_actor(node.listener),
                                                g.leader,g.talk.owner));
             if(!directed&&!g.talk.data.animated_cut&&speaker&&listener&&speaker!=listener&&
                speaker->kind==k1::ObjectKind::Creature&&listener->kind==k1::ObjectKind::Creature){
@@ -688,8 +693,8 @@ struct Lab {
                 if(!play->head_lock.count(e->id))
                     pose.headYaw=std::clamp(std::atan2(std::sin(delta),std::cos(delta)),-.523599f,.523599f);
             }
+            camera.effect=!responding&&node.camera_effect>=0?node.camera_effect:video_effect;
         }
-        camera.effect=video_effect;
     }
     void step(){
         auto p=input();

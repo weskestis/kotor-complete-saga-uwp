@@ -417,10 +417,16 @@ struct Program final:Motion {
     bool animated(Size i) const noexcept override {
         return roomJoints.empty() || (i<roomJoints.size() && roomJoints[i].active);
     }
-    bool anchor(std::string_view tag,const MotionState& state,Position& result) const override {
+    bool anchor_transform(std::string_view tag,const MotionState& state,Bone& result) const override {
         auto it=anchors.find(tag);
         if(it==anchors.end() || it->second>=state.absolute.size()) return false;
-        result=state.absolute[it->second].point({});
+        result=state.absolute[it->second];
+        return true;
+    }
+    bool anchor(std::string_view tag,const MotionState& state,Position& result) const override {
+        Bone transform;
+        if(!anchor_transform(tag,state,transform)) return false;
+        result=transform.point({});
         return true;
     }
     Size count() const noexcept override {return joints.size();}
@@ -459,15 +465,18 @@ struct Program final:Motion {
             if(!part.weapon && !pose.stunt && !pose.layers.empty()) layers.selectFrom(lib,pose.layers);
             if(layers.materials || (next.clip && next.clip->materials)) state.modifiers.resize(joints.size());
             // The speech table is local to the live face, including when
-            // another skeleton is driving a cutscene. Each LIP shape spans
-            // one sixteenth of the talk clip.
+            // another skeleton is driving a cutscene. The original talk
+            // clips contain zero-based poses at 30 Hz. Frame zero is
+            // silence. Some heads omit the last frame.
             const auto& speech=pose.speech;
             Choice first,second;
             if(speech.weight>0 && !part.weapon) {
                 first=second=find(part.lib.get(),"talk");
                 if(first.clip) {
-                    first.seconds=(1+speech.first)*(first.clip->seconds/16.f);
-                    second.seconds=(1+speech.second)*(first.clip->seconds/16.f);
+                    const auto length=first.clip->seconds;
+                    const auto interval=std::abs(length-14.f/30.f)<.001f ? 1.f/30.f : length/15.f;
+                    first.seconds=std::min(length,speech.first*interval);
+                    second.seconds=std::min(length,speech.second*interval);
                 }
             }
             const float fade=next.clip ? next.clip->transitionTime : 0.f;
@@ -716,6 +725,10 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
         if(label<names) {
             const auto tag=mdl.name(mdl.d(labels+label*4));
             if(!weapon) {
+                if(tag=="head_g" || tag=="f_jaw_g" || tag=="f_lmc_g" || tag=="f_rmc_g" ||
+                   tag=="f_mdbrw_g" || tag=="f_lbrw_g" || tag=="f_rbrw_g" ||
+                   tag=="eyela" || tag=="eyera" || tag=="eyellid" || tag=="eyerlid")
+                    p.anchors[tag]=index;
                 int priority=tag=="hturn_g" ? 4 : tag=="head_g" ? 3 :
                     tag=="head" && !(mdl.word(node)&64u) ? 2 : tag=="headhook" ? 1 : 0;
                 if(priority>p.headPriority) {

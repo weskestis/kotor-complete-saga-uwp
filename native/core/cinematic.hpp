@@ -12,6 +12,7 @@ class Movement;
 struct Position;
 struct Dialog;
 struct DialogNode;
+struct Conversation;
 struct Instance;
 struct Module;
 namespace motion { struct Library; }
@@ -31,6 +32,10 @@ class Cinematic {
 public:
     void prepare(const Resources& db,const Dialog& dialog);
     void begin(const DialogNode& node,const Module& area);
+    // Once the line finishes, frame the player while choices remain on
+    // screen. This never selects a response or executes a reply script.
+    bool response(const Dialog&,const Conversation&,const Module&,float elapsed,
+                  float voiceDuration,bool blocked);
     float duration() const noexcept { return length_; }
     bool camera(float elapsed,RoomCamera& out) const;
     // Call when no animated or placed camera is active, with model heights
@@ -71,5 +76,7 @@ private:
     float cameraHeight_=0,targetHeight_=0,pullBack_=0;
     std::uint32_t previousSpeaker_=0,previousListener_=0;
     bool computer_=false,pairChanged_=false;
+    float responseAt_=-1;
+    bool hold_=false;
 };
 } // namespace k1

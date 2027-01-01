@@ -219,10 +219,20 @@ int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuati
     auto before=std::move(running);
     context=event;running=std::move(script);++depth;++scripts_run;
     int answer=0;
+    bool retire_self=false;
     try {
         auto handler=[&](const ncs::Call& cmd){
             ++commands_run;
             if(observer)observer(running,cmd);
+            // A conversation owner can remove its staged copy and then
+            // transfer the party in the same script. Retire that owner
+            // when the active invocation returns, keeping the remaining
+            // commands valid and other object removals synchronous.
+            if(cmd.name=="DestroyObject"&&cmd.args.size()>1&&
+               cmd.args[0].object==self&&cmd.args[1].f<=0){
+                retire_self=true;
+                return ncs::Value::zero(cmd.result);
+            }
             return dispatch(cmd);
         };
         ncs::VM vm(actions);
@@ -230,6 +240,7 @@ int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuati
         answer=result.value.i;
     } catch(const std::exception& e) { report(e.what()); }
     --depth;running=std::move(before);context=prior;
+    if(retire_self)remove(self);
     return answer;
 }
 void Campaign::add_quest(const std::string& category,int value,bool force) {
@@ -239,6 +250,12 @@ void Campaign::add_quest(const std::string& category,int value,bool force) {
         stage=value;
         growth.grant_xp(*this,growth.quest_xp(category,value));
     }
+}
+Id Campaign::dialog_actor(const std::string& name) const {
+    const auto tag=key(name);
+    if(tag=="player")return main_pc();
+    if(tag=="owner")return talk.owner;
+    return find(tag);
 }
 DialogCallbacks Campaign::callbacks() {
     return {
@@ -250,10 +267,7 @@ DialogCallbacks Campaign::callbacks() {
         [this](const std::string& action){run(action,talk.owner,{leader});},
         [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);},
         [this](const std::string& tag){
-            const auto name=key(tag);
-            if(name=="player")return get(main_pc())!=nullptr;
-            if(name=="owner")return get(talk.owner)!=nullptr;
-            return get(find(tag))!=nullptr;
+            return get(dialog_actor(tag))!=nullptr;
         }
     };
 }
@@ -268,7 +282,7 @@ void Campaign::present() {
         return;
     }
     const auto& entry=talk.data.entries.at(talk.cursor.entry);
-    const auto who=entry.speaker.empty()?talk.owner:key(entry.speaker)=="player"?main_pc():find(entry.speaker);
+    const auto who=entry.speaker.empty()?talk.owner:dialog_actor(entry.speaker);
     talk.speaker=who;
     auto e=get(who);
     talk.by=e?expand(e->name):entry.speaker;

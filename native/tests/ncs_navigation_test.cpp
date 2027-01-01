@@ -219,8 +219,11 @@ void test_navigation_pc(const std::filesystem::path& root){
     game.add(portal);
     auto arrival_mine=game.add(trap);
     ObjectSpawn destination;destination.kind=ObjectKind::Waypoint;destination.pose=point;
+    call("NoClicksFor",{V::real(.125f)});
     call("ActionJumpToObject",{V::obj(game.add(destination)),V::integer(1)});
     game.tick(.05f);game.tick(.05f);
+    check(game.get(arrival_mine)->trap&&d(pc.pose,point)<.001f,"Trigger fired during staged jump");
+    game.tick(.05f);
     check(!game.get(arrival_mine)->trap&&game.transition.module.empty(),"Arrival trigger or return portal");
     game.move_to(point.x+.1f,point.y,point.z,0);
     game.move_to(point.x+2,point.y,point.z,0);

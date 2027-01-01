@@ -25,6 +25,7 @@ struct DialogNode {
     std::vector<std::pair<std::string,int>> animations;
     std::vector<DialogLink> links;
     float cam_height=0,target_height=0;
+    int camera_effect=-1;
 };
 struct Dialog {
     std::string resref, on_end, on_abort, camera_model, vo_id, ambient;

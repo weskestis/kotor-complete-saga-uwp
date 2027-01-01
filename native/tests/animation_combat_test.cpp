@@ -70,6 +70,19 @@ void test_combat_view_pc(const std::filesystem::path& root) {
         return largest;
     };
     frame(0);
+    require(p.clipTime>=0 && victim.clipTime>=0 && p.clipTime!=victim.clipTime,
+            "Idle characters have independent blink phases");
+    const auto phaseBefore=p.clipTime;
+    combat.prepare(*db,scene,specs,actors);
+    frame(0);
+    require(p.clipTime==phaseBefore,"Idle motion survives an equipment refresh");
+    auto& heroActor=game.entities.at(actors[0]);
+    const auto hp=heroActor.hp;
+    heroActor.hp=1;
+    frame(.2);
+    require(p.clip=="pauseinj","Wounded character idle");
+    heroActor.hp=hp;
+    frame(0);
     require(p.weaponClip=="off" && bladeLength()<.001f,"Idle lightsaber blade");
     game.entities.at(actors[0]).target=actors[1];
     combat.strike(actors[0],actors[1],1,false,false,1);

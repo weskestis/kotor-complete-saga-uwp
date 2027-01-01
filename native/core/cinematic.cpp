@@ -184,6 +184,8 @@ void Cinematic::prepare(const Resources& db,const Dialog& dialog) {
 
 void Cinematic::begin(const DialogNode& node,const Module& area) {
     length_=0;
+    responseAt_=-1;
+    hold_=false;
     pairChanged_=true;
     voice_=lowered(node.sound);
     if(voice_.empty() || !lips_ || !lips_->lines.count(voice_)) voice_=lowered(node.voice);
@@ -245,6 +247,63 @@ void Cinematic::begin(const DialogNode& node,const Module& area) {
         }
         actors_[tag]=std::move(cue);
     }
+}
+
+bool Cinematic::response(const Dialog& dialog,const Conversation& cursor,const Module& area,
+                         float elapsed,float voiceDuration,bool blocked) {
+    if(responseAt_>=0) return true;
+    if(hold_ || blocked || computer_ || dialog.animated_cut || shot_.model ||
+       !cursor.active || cursor.entry>=dialog.entries.size() || cursor.replies.empty()) return false;
+    const auto& line=dialog.entries[cursor.entry];
+    // Give silent subtitles the same reading time as the advancing script.
+    // Under load the mixer can be ahead of game time, so wait for both.
+    float until=voiceDuration>0 ? voiceDuration+.12f :
+        line.text.empty() ? .35f : std::clamp(static_cast<float>(line.text.size())*.051f,1.65f,15.f);
+    if(line.delay!=0xffffffffu) until=std::max(until,static_cast<float>(line.delay));
+    if(line.wait_flags&8) until=std::max(until,line.fade_delay+line.fade_length);
+    if(elapsed<std::max(length_,until)) return false;
+    // A single view must work for the whole list. Highlighting another
+    // answer must not restart a gesture, cut a shot or imply a decision.
+    hold_=true;
+    const DialogNode* first=nullptr;
+    for(auto choice:cursor.replies) {
+        if(choice>=dialog.replies.size()) return false;
+        const auto& reply=dialog.replies[choice];
+        if(reply.text.find_first_not_of(" \t\r\n")==std::string::npos) return false;
+        if(!reply.camera_angle) continue;
+        if(reply.camera_angle==4 || reply.camera_angle==5) return false;
+        if(first && (first->camera_angle!=reply.camera_angle || first->camera_id!=reply.camera_id))
+            return false;
+        first=&reply;
+    }
+    if(placed_ && !first) return false;
+    DialogNode view;
+    view.speaker="player";
+    view.listener=line.speaker.empty() ? "owner" : line.speaker;
+    view.camera_angle=first?first->camera_angle:1;
+    if(first) {
+        view.camera_id=first->camera_id;
+        view.cam_height=first->cam_height;
+        view.target_height=first->target_height;
+        if(view.camera_angle==6 && std::none_of(area.cameras.begin(),area.cameras.end(),
+            [&](const auto& c){return c.id==view.camera_id;})) return false;
+    }
+    // NPCs such as a kneeling or prone speaker can keep an authored
+    // looping pose through the choice. Never act out the player's answer
+    // before it is chosen, or play a gesture unique to one branch.
+    for(const auto& gesture:dialog.replies[cursor.replies.front()].animations) {
+        if(participantKey(gesture.first)=="player") continue;
+        const auto cue=actions_.find(gesture.second);
+        if(cue==actions_.end() || !cue->second.loop) continue;
+        const bool common=std::all_of(cursor.replies.begin(),cursor.replies.end(),[&](const auto i){
+            const auto& gestures=dialog.replies[i].animations;
+            return std::find(gestures.begin(),gestures.end(),gesture)!=gestures.end();
+        });
+        if(common) view.animations.push_back(gesture);
+    }
+    begin(view,area);
+    responseAt_=elapsed;
+    return true;
 }
 
 bool Cinematic::camera(float elapsed,RoomCamera& out) const {
@@ -344,15 +403,25 @@ void Cinematic::perform(std::string participant,bool owner,bool speaking,bool li
                         float elapsed,float speechTime,Instance& out,const Motion* rig) const {
     bool directed=actor(std::move(participant),elapsed,out,rig);
     if(owner) directed=actor("owner",elapsed,out,rig)||directed;
+    if(responseAt_>=0) {
+        // Party replies are silent. Keep both faces alive while the
+        // player reads instead of playing a speaking loop.
+        listening=listening || speaking;
+        speaking=false;
+        elapsed=std::max(0.f,elapsed-responseAt_);
+    }
+    if(!speaking) out.speech={};
     const bool voiced=speaking && speak(speechTime,out);
     if(!rig || directed || out.stunt || computer_ || (!speaking && !listening)) return;
-    if(out.clip!="pause1" && out.clip!="tlknorm" && out.clip!="listen" && !out.clip.empty()) return;
+    const bool injured=out.clip=="pauseinj" || out.clip=="talkinj" || out.clip=="listeninj";
+    if(!injured && out.clip!="pause1" && out.clip!="tlknorm" && out.clip!="listen" && !out.clip.empty()) return;
     bool finished=false;
     if(speaking && !voiced && lips_) {
         const auto line=lips_->lines.find(voice_);
         finished=line!=lips_->lines.end() && speechTime>=line->second.length;
     }
     const char* gesture=speaking && !finished ? "tlknorm" : "listen";
+    if(injured) gesture=speaking && !finished ? "talkinj" : "listeninj";
     if(rig->duration(gesture)<0)return;
     out.clip=gesture;
     out.clipTime=std::max(0.f,elapsed);

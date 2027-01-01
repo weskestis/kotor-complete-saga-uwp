@@ -49,6 +49,7 @@ DialogNode parse_node(const Gff& g, const Resources* db, U32 row, bool entry,
     n.fov=g.number(row,"CamFieldOfView");
     n.cam_height=g.number(row,"CamHeightOffset");
     n.target_height=g.number(row,"TarHeightOffset");
+    n.camera_effect=g.integer(row,"CamVidEffect",-1);
     const auto actors=g.list("AnimList",false,row);
     ensure(actors.size()<=128,"Oversized dialogue animation");
     std::size_t used=n.text.size()+n.speaker.size()+n.listener.size()+n.quest.size();

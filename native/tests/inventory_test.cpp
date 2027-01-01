@@ -353,6 +353,44 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(use_item(g,pc.id,device) && distant->dying && g.get(device));
  }
  {
+  // On the final beach the scene owner dismisses its own copy, then
+  // sends the party to the ship. The rest of its script must still run.
+  Campaign g(db,load_module(root,"unk_m41aa",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));
+  g.code="unk_m41aa";
+  ObjectSpawn extra;extra.kind=ObjectKind::Creature;extra.tag="Carth";
+  auto carth=g.add(extra);
+  require(g.find("carth")==carth);
+  g.run("k_punk_finale04",carth,{g.player});
+  require(!g.get(carth)&&g.transition.module=="ebo_m41aa"&&g.faults.empty());
+ }
+ {
+  // A pressure plate opens the catacomb door without clearing its lock.
+  // Manual interaction before solving must leave that same door closed.
+  Campaign g(db,load_module(root,"unk_m44ab",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));
+  g.code="unk_m44ab";
+  g.begin();
+  auto door=g.get(g.find("unk44_massdoor"));
+  require(door&&door->locked&&!door->open);
+  g.interact(door->id);
+  for(int i=0;i<40;++i){
+      if(g.talk.cursor.active&&!g.talk.paused)g.reply(0);
+      g.tick(.05f);
+  }
+  require(!door->open&&!g.story.flags["unk_tiles"]);
+  for(int i:{7,4,1,4,5,6,9,6,3}){
+      auto pad=g.get(g.find("kFloorPanel0"+std::to_string(i)));
+      require(pad&&!pad->polygon.empty());
+      float x=0,y=0,z=0;
+      for(auto& v:pad->polygon){x+=v.x;y+=v.y;z+=v.z;}
+      float n=static_cast<float>(pad->polygon.size());
+      g.move_to(x/n,y/n,z/n,0);
+      for(int step=0;step<10;++step)g.tick(.05f);
+  }
+  require(g.story.flags["unk_tiles"]&&door->open&&!g.talk.cursor.active);
+  g.interact(door->id);
+  require(door->open);
+ }
+ {
   // A direct click on the map misses the separate approach trigger used
   // by both return airlocks. Exercise its scene and the real door script.
   Campaign g(db,load_module(root,"manm28ad",db.get()),actor,origin,"Tester",looks.player(origin.profession,origin.gender));

@@ -49,6 +49,7 @@ public:
     }
     virtual bool animated(std::size_t) const noexcept { return true; }
     virtual bool anchor(std::string_view,const MotionState&,Position&) const {return false;}
+    virtual bool anchor_transform(std::string_view,const MotionState&,Bone&) const {return false;}
     virtual void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const=0;
 };
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
