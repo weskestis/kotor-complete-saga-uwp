@@ -2,7 +2,7 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.5.2.1
+## Series X build 0.5.2.2
 
 Import checks both RIM files for all 117 English PC 1.03 modules. An opening-only folder or a missing later pair no longer hides a usable game archive or a complete recovery installation. Opening dialogue can resolve its shared script even if the next area is stored at the top level. Nonempty files in a manual installation are checked for presence, while the archive importer verifies file checksums during extraction.
 
@@ -14,7 +14,7 @@ Press RB in Options at the title screen or while paused. Choose 16:9 Widescreen 
 
 Widescreen uses a full-width perspective. Classic masks the sides of the same vertical field of view. A single transform scales the interface uniformly around the center. Movies fit inside the selected aspect and keep their proportions. Camera projection compensates for the UI transform to keep turret markers on target. Earlier profiles retain their resolution, settings and movie unlocks when upgraded. The native campaign save format is unchanged.
 
-Menus now fit long labels within their columns, indicate which part of a long list is visible and separate notifications from selections. The map legend can scroll through every visible note. The galaxy preview follows the highlighted destination even when the list excludes locked planets. The Windows graphics tests draw pause and display screens using DirectWrite and Direct2D on WARP, then check pixel locations for all 24 display combinations.
+The character creation screen keeps the rotation hint above the model and leaves space for boots. Menus now fit long labels within their columns, indicate which part of a long list is visible and separate notifications from selections. The map legend can scroll through every visible note. The galaxy preview follows the highlighted destination even when the list excludes locked planets. The Windows graphics tests draw pause and display screens using DirectWrite and Direct2D on WARP, then check pixel locations for all 24 display combinations.
 
 The Undercity cleanup script now keeps its raw object tags off the HUD. This build also updates campaign truces, NPC door checks, reflected damage, dialogue eye contact, voice selection, camera fallback and audio recovery after suspension. The renderer batches compatible opaque sections, builds missing mip levels, respects cutout shadows and loads the swoop dashboard prompt from the GUI texture pack.
 

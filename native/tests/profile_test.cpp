@@ -100,7 +100,7 @@ void test_profile(const std::filesystem::path& scratch){
                       d.safe_percent==100u-5u*margin);
                 UiViewport ui(d);
                 const auto close=[](float a,float b){return std::abs(a-b)<.001f;};
-                check(close(d.ui_dpi()/96.f*1080,height)&&close(ui.x(960),960)&&close(ui.y(540),540));
+                check(close(d.ui_dpi()/96.f*1080,float(height))&&close(ui.x(960),960)&&close(ui.y(540),540));
                 check(ui.x(0)>=ui.inset&&ui.y(0)>=0&&ui.x(1920)<=1920-ui.inset&&ui.y(1080)<=1080);
                 check(close(ui.x(250)-ui.x(100),ui.y(250)-ui.y(100)));
                 check(close(ui.x(1830)+ui.x(90),1920)&&close(ui.y(1015)+ui.y(65),1080));
@@ -110,6 +110,11 @@ void test_profile(const std::filesystem::path& scratch){
                           r.left>=ui.inset-.001f&&r.top>=-.001f&&close((r.right-r.left)/(r.bottom-r.top),w/480.f));
                 }
                 float x=0,y=0;
+                // The rotated preview stays in its column even on the
+                // smallest UI. A low point must clear the panel baseline.
+                const float shift=ui.x(1583)/960.f-1;
+                check(ui.project(0,-.28f,1,ui.preview_fov(32),0,shift,x,y)&&close(x,1583)&&y<1015);
+                check(ui.project(0,.23f,1,ui.preview_fov(32),0,shift,x,y)&&close(x,1583)&&y>135);
                 check(ui.project(1,.5f,2,90,0,0,x,y)&&close(ui.x(x),1230)&&close(ui.y(y),405));
                 check(ui.project(1,.5f,2,90,1.57079633f,.1f,x,y)&&close(ui.x(x),1191)&&close(ui.y(y),810));
                 check(!ui.project(0,0,-1,60,0,0,x,y)&&!ui.project(20,0,1,75,0,0,x,y));

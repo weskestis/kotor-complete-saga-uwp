@@ -38,6 +38,11 @@ struct UiViewport {
     float y(float v) const {return height*.5f+(v-height*.5f)*scale;}
     float content_width() const {return width-2*inset;}
     float aspect() const {return content_width()/height;}
+    // Leave room for animated poses, the prompt and the bottom TV margin.
+    // Scale the projection about its optical center, just like the UI.
+    float preview_fov(float degrees) const {
+        return 2*std::atan(std::tan(degrees*.00872664626f)/(scale*.88f))*57.2957795f;
+    }
     struct Rect {float left,top,right,bottom;};
     Rect movie(unsigned w,unsigned h) const {
         if(!w||!h)return {};

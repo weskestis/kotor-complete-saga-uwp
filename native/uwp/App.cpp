@@ -981,8 +981,8 @@ struct Lab {
         g.fill(990,282,202,202,0x214359);
         g.picture(*state->database,c.portrait_ref(),995,287,192,192);
         if(model_drawn){
-            g.fill(1340,926,487,74,bg,.83f);
-            g.centered(940,26,dim,"Right stick    Rotate",1583,450);
+            g.fill(1340,65,487,70,bg,.83f);
+            g.centered(82,26,dim,"Right stick    Rotate",1583,450);
         }else{
             g.picture(*state->database,c.portrait_ref(),1360,313,428,428);
             g.centered(776,34,paper,c.name,1574,525);
@@ -1055,8 +1055,8 @@ struct Lab {
         g.label(140,top+14,24,gold,d.by,1380);
         g.paragraph(140,top+54,size,paper,d.caption,1627,caption,scrollCaption);
         if(scrollCaption||scrollReply)g.label(140,986,23,dim,"Right stick    Scroll",520);
-        if(!d.paused)g.label(choices?1390:1576,986,23,mint,
-            choices?"D-pad    Select       A    Reply":"A    Continue",choices?378:192);
+        if(!d.paused)g.label(choices?1390.f:1576.f,986,23,mint,
+            choices?"D-pad    Select       A    Reply":"A    Continue",choices?378.f:192.f);
         if(!choices)return;
         float y=top+66+caption;
         for(std::size_t i=0;i<count;++i){
@@ -1332,8 +1332,8 @@ struct Lab {
             auto& next=play->plan().front().action;
             g.fill(709,914,717,68,bg,.87f);
             const bool icon=g.picture(*game.db,next.icon,721,920,56,56);
-            g.label(icon?791:730,930,24,gold,"Next   "+next.title+"     /     "+
-                    to_string(play->plan().size())+" queued",icon?618:675);
+            g.label(icon?791.f:730.f,930,24,gold,"Next   "+next.title+"     /     "+
+                    to_string(play->plan().size())+" queued",icon?618.f:675.f);
         }
     }
     void hud(Screen& g) {
@@ -1419,9 +1419,7 @@ struct Lab {
                         }
                         const k1::UiViewport ui(g.display);
                         auto view=k1::chargen_camera(*preview,ui.aspect(),ui.x(1583)/W);
-                        // Keep the preview model within its column when the
-                        // menu shrinks, including boots above the rotate hint.
-                        view.fov=2*std::atan(std::tan(view.fov*.00872664626f)/ui.scale)*57.2957795f;
+                        view.fov=ui.preview_fov(view.fov);
                         auto objects=preview->instances;
                         objects.front().yaw+=preview_yaw;
                         g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&objects);
