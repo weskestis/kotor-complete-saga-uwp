@@ -59,6 +59,14 @@ void test_dialog() {
     require(!c.active && actions.size()==6 && actions.back()=="abort");
     d.starts={{0,"locked"}};
     require(!c.start(d,cb) && !c.active);
+    d.starts={{1,""},{0,""}};
+    d.entries[1].speaker="companion";
+    cb.speaker=[](const std::string&){return false;};
+    require(c.start(d,cb) && c.entry==0);
+    c.abort(d,cb);
+    cb.speaker=[](const std::string& tag){return tag=="companion";};
+    require(c.start(d,cb) && c.entry==1);
+    c.abort(d,cb);
     rejects([&]{ parse_dialog({}); });
     rejects([&]{ parse_dialog({'D','L','G',' ','V','3','.','2'}); });
     ObjectSpawn trigger;
@@ -94,6 +102,18 @@ void test_dialog_pc(const std::filesystem::path& root) {
     raw.pop_back();
     rejects([&]{parse_dialog(raw,&db);});
     if(!db.has("g_w_blstrpstl001",2025)) return; // 0.3.0 room-only fixture
+    if(std::filesystem::exists(root/"modules"/"tat_m20aa.rim")) {
+        const auto sand=load_module(root,"tat_m20aa",&db);
+        auto guard=load_dialog(sand,db,"tat20_09first_01");
+        bool translator=false;
+        cb.speaker=[&](const std::string& tag){return tag!="HK47" || translator;};
+        require(c.start(guard,cb) && c.advance(guard,0,cb) && c.entry==1);
+        c.abort(guard,cb);
+        translator=true;
+        require(c.start(guard,cb) && c.advance(guard,0,cb) && c.entry==4);
+        c.abort(guard,cb);
+        cb.speaker={};
+    }
     std::size_t areas=0, objects=0, dialogs=0, entries=0, replies=0, items=0;
     std::size_t script_refs=0,empty_refs=0,cross_refs=0,unresolved=0;
     std::set<std::string> mounted_elsewhere;

@@ -149,6 +149,12 @@ struct Particles {
 private:
     static Position place(const Instance& pose,Position p) {
         const float s=std::sin(pose.yaw),c=std::cos(pose.yaw);
+        if(pose.roll!=0 || pose.pitch!=0) {
+            const auto cr=std::cos(pose.roll),sr=std::sin(pose.roll);
+            const auto cp=std::cos(pose.pitch),sp=std::sin(pose.pitch);
+            const float z=cr*p.z+sr*p.x;
+            p={cr*p.x-sr*p.z,cp*p.y-sp*z,sp*p.y+cp*z};
+        }
         return {pose.origin.x+c*p.x+s*p.y,pose.origin.y+c*p.y-s*p.x,pose.origin.z+p.z+pose.lift};
     }
     void spawn(const Emitter& e,const std::vector<Instance>& poses,unsigned seed,float age,

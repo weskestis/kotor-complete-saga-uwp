@@ -20,7 +20,7 @@ cbuffer Material : register(b1)
     float4 tint;        // RGB and mode. Negative W selects geometry inspection.
     float4 features;    // base texture, baked light, cube reflection, clamp UV
     float4 tilt;        // cos(pitch), sin(pitch), cos(roll), sin(roll)
-    float4 surfaceMode; // opacity, particle geometry, receives fog, reserved
+    float4 surfaceMode; // opacity, particle geometry, receives fog, fitted 4:3 backdrop
     float4 lights[4];   // Two pairs of position/radius and color/strength
     float4 bump;        // Water opacity, normal slice, normal scale, normal texture present
     float4 offsetUV;

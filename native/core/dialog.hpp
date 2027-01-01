@@ -40,6 +40,7 @@ struct DialogCallbacks {
     std::function<bool(const std::string&)> condition;
     std::function<void(const std::string&)> action;
     std::function<void(const DialogNode&)> visit; // journal, plot, camera, voice
+    std::function<bool(const std::string&)> speaker{}; // availability of optional participants
 };
 // Entry is an index into Dialog::entries. Each replies element indexes
 // Dialog::replies. A single empty reply is a continuation. If there are no

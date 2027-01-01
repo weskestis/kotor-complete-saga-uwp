@@ -3,6 +3,7 @@
 // and src/RoomLoader.cpp at 85cb0bb. No VM addresses or legacy renderer state.
 #include "geometry.hpp"
 #include "animation.hpp"
+#include "cinematic.hpp"
 #include "resources.hpp"
 #include <algorithm>
 #include <cmath>
@@ -95,8 +96,8 @@ struct Transform {
 };
 
 struct Attachments {
-    Transform head{},right{},left{};
-    bool hasRight=false,hasLeft=false;
+    Transform head{},right{},left{},mask{};
+    bool hasRight=false,hasLeft=false,hasMask=false;
     bool character=false;
 };
 struct Model {
@@ -110,6 +111,7 @@ struct Model {
     std::string proxy{};
     bool effectsOnly=false;
     std::uint32_t room=0,firstJoint=0;
+    bool title=false;
 
     // Static MDL property tracks have the same descriptor layout as the
     // motion curves. Read only the default value on the rest-pose node.
@@ -325,7 +327,7 @@ struct Model {
         const auto flags=mdl.word(at);
         const Size startMesh=scene.sections.size(),startLight=scene.lights.size(),startEffect=scene.emitters.size();
         if(proxy.empty() && (flags&4)) emitter(at,pose);
-        if(proxy.empty() && (flags&2) && object<0) light(at,pose);
+        if(proxy.empty() && (flags&2) && (object<0 || title)) light(at,pose);
         // Separate PC heads attach in the animated hierarchy's headhook space.
         if(object>=0 || !proxy.empty()) {
             const Size names=mdl.dword(184), n=mdl.dword(188), index=mdl.word(at+4);
@@ -335,6 +337,9 @@ struct Model {
                 if(label=="headhook") hooks.head=pose;
                 else if(label=="rhand") {hooks.right=pose; hooks.hasRight=true;}
                 else if(label=="lhand") {hooks.left=pose; hooks.hasLeft=true;}
+                else if(label=="gogglehook" || (label=="maskhook" && !hooks.hasMask)) {
+                    hooks.mask=pose;hooks.hasMask=true;
+                }
             }
         }
         // Include skinned actor surfaces in their rest pose. Room models keep
@@ -370,6 +375,7 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
     Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
     model.hooks.character=body.data[80]==4;
+    model.title=object>=0 && body.name(8,32)=="mainmenu";
     model.proxy=proxy;
     if(object<0 && proxy.empty() && body.dword(92)) {
         if(auto motion=load_room_motion(mdl)) {
@@ -419,6 +425,63 @@ void resolve(Geometry& scene,TextureSource& source,Size start,const Geometry* ex
     }
     for(const auto& fx:scene.emitters) get(fx.texture);
 }
+
+std::shared_ptr<const Visibility> roomVisibility(const Resources& db,const std::string& layout,
+                                                const std::vector<std::string>& names) {
+    if(names.size()<3 || !db.has(layout,3001)) return {};
+    const auto vis=db.read(layout,3001);
+    if(vis.empty() || vis.size()>1024*1024) return {};
+    std::map<std::string,std::uint32_t> ids;
+    for(Size i=0;i<names.size();++i) ids.emplace(names[i],static_cast<std::uint32_t>(i+1));
+    auto id=[&](std::string name) {
+        for(auto& c:name) if(c>='A' && c<='Z') c=char(c+32);
+        const auto found=ids.find(name);
+        return found==ids.end()?0u:found->second;
+    };
+    std::vector<Visibility::Mask> lists(names.size()+1);
+    std::istringstream in(std::string(vis.begin(),vis.end()));
+    in.imbue(std::locale::classic());
+    std::string label;
+    while(in>>label) {
+        unsigned count=0;
+        if(!(in>>count) || count>512) return {};
+        const auto row=id(label);
+        if(row) lists[row].set(row);
+        for(unsigned i=0;i<count;++i) {
+            if(!(in>>label)) return {};
+            if(row) lists[row].set(id(label));
+        }
+    }
+    auto result=std::make_shared<Visibility>();
+    Visibility::Mask always;
+    always.set();
+    for(const auto& [name,index]:ids) {
+        if(!lists[index].any() || !db.has(name,2016)) continue;
+        // WOKs hold world-space coordinates. Broad extents are deliberate:
+        // overlapping rooms keep both sight lines through seams and stairs.
+        const auto wok=db.read(name,2016);
+        if(wok.size()<136 || std::memcmp(wok.data(),"BWM V1.0",8)!=0) continue;
+        const View data{wok.data(),wok.size()};
+        const Size count=data.dword(72),vertices=data.dword(76);
+        if(!count || count>393216 || vertices<136 || vertices>wok.size() || count>(wok.size()-vertices)/12)
+            continue;
+        Visibility::Room room;
+        room.index=index;
+        room.lo=room.hi=data.vector(vertices);
+        for(Size i=1;i<count;++i) {
+            const auto p=data.vector(vertices+12*i);
+            room.lo={std::min(room.lo.x,p.x),std::min(room.lo.y,p.y),std::min(room.lo.z,p.z)};
+            room.hi={std::max(room.hi.x,p.x),std::max(room.hi.y,p.y),std::max(room.hi.z,p.z)};
+        }
+        room.hi.z+=2.5f;
+        room.visible=lists[index];
+        result->rooms.push_back(std::move(room));
+        always.reset(index);
+    }
+    if(result->rooms.size()<2) return {};
+    for(auto& room:result->rooms) room.visible|=always;
+    return result;
+}
 } // namespace
 
 std::vector<Position> collision_mesh(const Resources& db,const std::string& model,const std::string& label) {
@@ -447,11 +510,12 @@ std::vector<Emitter> load_emitters(const Resources& db,const std::string& model)
 }
 
 struct SceneCache {
-    using Key=std::array<std::string,6>;
+    using Key=std::array<std::string,7>;
     std::map<Key,std::shared_ptr<const Geometry>> models;
     std::set<std::string> roomTextures,actorTextures;
     std::unique_ptr<TextureSource> source;
     const Resources* owner=nullptr;
+    RoomCamera menu{};
     Size vertices,indices,sections,emitters,modelBytes=0;
     SceneCache(const Geometry& scene,const Resources& db)
         :source(std::make_unique<TextureSource>(db)),owner(&db),vertices(scene.vertices.size()),indices(scene.indices.size()),
@@ -460,8 +524,102 @@ struct SceneCache {
     }
 };
 
+namespace {
+RoomCamera modelCamera(const Resources& db,const std::string& model) {
+    Size budget=16*1024*1024;
+    const auto source=motion::load_hook(db,model,"camerahook",budget);
+    Bone hook;
+    require(motion::sample_hook(source,"",0,false,hook),"Missing menu camera");
+    const auto& m=hook.m;
+    RoomCamera camera{m[0][3],m[1][3],m[2][3]};
+    camera.yaw=std::atan2(-m[0][2],-m[1][2]);
+    camera.pitch=std::atan2(-m[2][2],std::hypot(m[0][2],m[1][2]));
+    camera.fov=22.5f;
+    camera.far_clip=64.f;
+    return camera;
+}
+} // namespace
+
+Geometry load_title_scene(const Resources& db) {
+    Geometry scene;
+    decode(scene,db.read("mainmenu",2002),db.read("mainmenu",3008),{},0);
+    require(!scene.indices.empty(),"Empty main menu model");
+    auto motion=load_motion(scene.animations,db,{"mainmenu","","",""});
+    require(motion && motion->influences().size()==scene.vertices.size(),"Invalid main menu motion");
+    scene.rigs.push_back({0,std::move(motion),"mainmenu",2.25f});
+    scene.instances.emplace_back();
+    scene.instances.front().clip="default";
+    for(auto& section:scene.sections) {
+        if(section.base=="loadscreen3") {
+            // The original 4:3 card behind the title character covers the
+            // viewport. Fit just this card as the viewport becomes wider.
+            section.cockpit=true;
+            section.background=true;
+        }
+    }
+    scene.cache=std::make_shared<SceneCache>(scene,db);
+    resolve(scene,*scene.cache->source,0);
+    TextureSource gui(db,true);
+    resolve(scene,gui,0);
+
+    // This model contains its own camera, two key lights, environmental
+    // geometry and a fully skinned character. Its camera hook is static.
+    scene.cache->menu=modelCamera(db,"mainmenu");
+    return scene;
+}
+
+RoomCamera title_camera(const Geometry& scene,float aspect) {
+    require(scene.cache && !scene.rigs.empty() && scene.rigs.front().body=="mainmenu","Invalid title scene");
+    auto camera=scene.cache->menu;
+    if(aspect>0 && aspect<4.f/3.f)
+        camera.fov=2*std::atan(std::tan(camera.fov*.00872664626f)*(4.f/3.f)/aspect)*57.2957795f;
+    return camera;
+}
+
+Geometry load_chargen_scene(const Resources& db,int appearance) {
+    Geometry scene;
+    const auto actors=db.table("appearance"),heads=db.table("heads");
+    require(appearance>=0 && static_cast<Size>(appearance)<actors.rows(),"Invalid character preview");
+    const auto head=actors.integer(appearance,"normalhead",-1);
+    require(head>=0 && static_cast<Size>(head)<heads.rows(),"Missing preview head");
+    auto lower=[](std::string s) {
+        for(auto& c:s) if(c>='A' && c<='Z') c=char(c+32);
+        return s;
+    };
+    ModelSpec spec{lower(actors.get(appearance,"modelb")),lower(actors.get(appearance,"texb"))+"01",
+                   lower(heads.get(head,"head")),""};
+    // cgbody_light holds a mounting camera, three lights and two mist
+    // emitters. Its MDX is empty and no walk surface is required.
+    decode(scene,db.read("cgbody_light",2002),{},{});
+    for(auto& light:scene.lights) light.brightness=.3f*std::sqrt(light.brightness);
+    scene.cache=std::make_shared<SceneCache>(scene,db);
+    scene.cache->menu=modelCamera(db,"cgbody_light");
+    if(!scene.cache->source->has(spec.skin)) spec.skin.clear();
+    resolve(scene,*scene.cache->source,0);
+    for(const auto& entry:scene.textures) scene.cache->roomTextures.insert(entry.first);
+    Instance actor;
+    actor.yaw=1.5707963268f;
+    actor.clip="pause1";
+    append_model(scene,db,spec,std::move(actor));
+    return scene;
+}
+
+RoomCamera chargen_camera(const Geometry& scene,float aspect,float center) {
+    require(scene.cache && !scene.rigs.empty(),"Invalid preview scene");
+    auto camera=scene.cache->menu;
+    const auto height=std::clamp(scene.rigs[0].height,1.f,3.f);
+    const auto distance=std::max(1.f,std::hypot(camera.x,camera.y));
+    // Center on the class's animated body, with 15% headroom and enough
+    // space for the boots. A lens shift keeps wide panels undistorted.
+    camera.pitch=std::atan2(.56f*height-camera.z,distance);
+    const auto frame=height*.625f*std::max(1.f,1.26f/std::max(.5f,aspect));
+    camera.fov=2*std::atan(frame/distance)*57.2957795f;
+    camera.offsetX=std::clamp(2*center-1,-.85f,.85f);
+    return camera;
+}
+
 Geometry load_geometry(const Resources& db, std::string layout) {
-    const auto lyt=db.read(std::move(layout),3000);
+    const auto lyt=db.read(layout,3000);
     require(lyt.size()<=1024*1024,"Oversized PC layout");
     std::istringstream input(std::string(lyt.begin(),lyt.end()));
     input.imbue(std::locale::classic());
@@ -470,6 +628,7 @@ Geometry load_geometry(const Resources& db, std::string layout) {
     unsigned count=0;
     require((input>>count) && count && count<=512,"Invalid PC layout room count");
     Geometry scene;
+    std::vector<std::string> names;
     for (unsigned i=0; i<count; ++i) {
         std::string name;
         Position origin;
@@ -479,18 +638,28 @@ Geometry load_geometry(const Resources& db, std::string layout) {
         try {
             Transform root;
             root.origin=origin;
-            const auto prev=scene.roomMotions.size();
+            const auto prev=scene.roomMotions.size(),first=scene.sections.size();
+            const auto emitted=scene.emitters.size();
             decode(scene,db.read(name,2002),db.read(name,3008),root);
-            if(scene.roomMotions.size()>prev) {
-                for(auto& c:name) if(c>='A' && c<='Z') c=char(c+32);
-                scene.roomMotions.back()->name=name;
-            }
+            for(auto& c:name) if(c>='A' && c<='Z') c=char(c+32);
+            names.push_back(name);
+            if(scene.roomMotions.size()>prev) scene.roomMotions.back()->name=name;
             ++scene.rooms;
+            for(Size j=first;j<scene.sections.size();++j)
+                scene.sections[j].areaRoom=static_cast<std::uint32_t>(scene.rooms);
+            for(Size j=emitted;j<scene.emitters.size();++j)
+                scene.emitters[j].areaRoom=static_cast<std::uint32_t>(scene.rooms);
         } catch (const std::runtime_error& e) {
             throw std::runtime_error(name+": "+e.what());
         }
     }
     require(!scene.indices.empty(),"No visible room triangles in this layout");
+    try {
+        scene.visibility=roomVisibility(db,layout,names);
+    } catch(const std::runtime_error&) {
+        // Optional VIS rows must never remove rooms from a partial install.
+        scene.visibility.reset();
+    }
     scene.cache=std::make_shared<SceneCache>(scene,db);
     resolve(scene,*scene.cache->source,0);
     for(const auto& item:scene.textures) scene.cache->roomTextures.insert(item.first);
@@ -519,7 +688,7 @@ namespace {
 using Models=std::vector<std::pair<ModelSpec,Instance>>;
 std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,const ModelSpec& spec) {
     auto& cache=*scene.cache;
-    const SceneCache::Key key{spec.body,spec.skin,spec.head,spec.face,spec.rightHand,spec.leftHand};
+    const SceneCache::Key key{spec.body,spec.skin,spec.head,spec.face,spec.rightHand,spec.leftHand,spec.mask};
     if(auto it=cache.models.find(key);it!=cache.models.end()) return it->second;
     auto g=std::make_shared<Geometry>();
     std::uint32_t cursor=0;
@@ -527,13 +696,15 @@ std::shared_ptr<const Geometry> prototype(Geometry& scene,const Resources& db,co
         return decode(*g,db.read(name,2002),db.read(name,3008),at,0,skin,{},&cursor);
     };
     const auto hook=add(spec.body,{},spec.skin);
-    if(!spec.head.empty()) add(spec.head,hook.head,spec.face);
+    Attachments face;
+    if(!spec.head.empty()) face=add(spec.head,hook.head,spec.face);
     // Use body and head height before attaching weapons.
     float height=0;
     for(const auto& p:g->vertices) height=std::max(height,p.z);
     const auto bodyVertices=g->vertices.size();
     if(hook.hasRight && !spec.rightHand.empty()) add(spec.rightHand,hook.right,{});
     if(hook.hasLeft && !spec.leftHand.empty()) add(spec.leftHand,hook.left,{});
+    if(face.hasMask && !spec.mask.empty()) add(spec.mask,face.mask,{});
     auto motion=g->indices.empty()?std::shared_ptr<const Motion>{}:load_motion(scene.animations,db,spec);
     require(!motion || motion->influences().size()==g->vertices.size(),"Rig does not match model");
     require(!motion || motion->count()==cursor,"Rig does not match actor nodes");

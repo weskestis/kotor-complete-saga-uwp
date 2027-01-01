@@ -19,7 +19,7 @@ Instance transform(const Entity& e) {
     return inst;
 }
 bool same(const ModelSpec& a,const ModelSpec& b) {
-    return a.body==b.body&&a.skin==b.skin&&a.head==b.head&&a.face==b.face&&a.rightHand==b.rightHand&&a.leftHand==b.leftHand;
+    return a.body==b.body&&a.skin==b.skin&&a.head==b.head&&a.face==b.face&&a.rightHand==b.rightHand&&a.leftHand==b.leftHand&&a.mask==b.mask;
 }
 }
 void Session::choose(std::size_t slot) {

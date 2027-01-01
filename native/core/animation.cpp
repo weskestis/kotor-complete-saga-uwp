@@ -510,7 +510,7 @@ struct Program final:Motion {
 
 struct AnimationCache {
     std::map<std::string,std::shared_ptr<const motion::Library>> libraries;
-    std::map<std::array<std::string,4>,std::shared_ptr<const Motion>> programs;
+    std::map<std::array<std::string,5>,std::shared_ptr<const Motion>> programs;
     std::size_t sourceBytes=0;
 };
 
@@ -586,7 +586,7 @@ void weights(Program& program,Reader mdl,Reader mdx,Size node,Size index,Size fi
     }
 }
 
-struct Hooks {Size head=absent,right=absent,left=absent;};
+struct Hooks {Size head=absent,right=absent,left=absent,mask=absent;};
 Pose bindPose(Reader mdl,Size node) {
     return {mdl.vec(node+16),unit({mdl.f(node+28),mdl.f(node+32),mdl.f(node+36),mdl.f(node+40)})};
 }
@@ -694,6 +694,7 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
                 if(tag=="headhook") hooks->head=index;
                 else if(tag=="rhand") hooks->right=index;
                 else if(tag=="lhand") hooks->left=index;
+                else if(tag=="gogglehook" || (tag=="maskhook" && hooks->mask==absent)) hooks->mask=index;
                 if(tag=="rhand" || tag=="lhand" || tag=="impact" || tag=="headhook" || tag=="bullethook")
                     p.anchors[tag]=index;
             } else if(weapon && (tag=="bullethook" || tag=="muzzlehook")) p.anchors[left ? "left"+tag : tag]=index;
@@ -800,15 +801,17 @@ std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache
     const Resources& db,const ModelSpec& spec) {
     using namespace motion;
     if(!cache) cache=std::make_shared<AnimationCache>();
-    const std::array<std::string,4> key={lower(spec.body),lower(spec.head),lower(spec.rightHand),lower(spec.leftHand)};
+    const std::array<std::string,5> key={lower(spec.body),lower(spec.head),lower(spec.rightHand),
+                                         lower(spec.leftHand),lower(spec.mask)};
     if(auto hit=cache->programs.find(key);hit!=cache->programs.end()) return hit->second;
     auto program=std::make_shared<Program>();
     std::vector<Bone> bind;
-    Hooks hooks;
+    Hooks hooks,face;
     part(*cache,*program,db,key[0],bind,absent,&hooks);
-    if(!key[1].empty()) part(*cache,*program,db,key[1],bind,hooks.head,nullptr);
+    if(!key[1].empty()) part(*cache,*program,db,key[1],bind,hooks.head,&face);
     if(!key[2].empty() && hooks.right!=absent) part(*cache,*program,db,key[2],bind,hooks.right,nullptr,true);
     if(!key[3].empty() && hooks.left!=absent) part(*cache,*program,db,key[3],bind,hooks.left,nullptr,true,true);
+    if(!key[4].empty() && face.mask!=absent) part(*cache,*program,db,key[4],bind,face.mask,nullptr,true);
     bool hasMotion=false;
     for(const auto& p:program->parts) if(p.lib->parent || !p.lib->clips.empty()) hasMotion=true;
     if(!hasMotion) program.reset();

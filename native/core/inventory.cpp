@@ -417,8 +417,11 @@ void refresh_loadout(Campaign& game,Entity& owner,const std::vector<Id>& depende
 Id stack_inventory(Campaign& game,Entity& e){
     if(!game.party_member(e.owner)||e.equipped||e.removed||e.item.upgrades||e.infinite||
        !e.flags.empty()||!e.numbers.empty())return e.id;
-    const auto limit=game.gear.base(e.item.base_item).max_stack;
-    if(limit<=1)return e.id;
+    const auto& base=game.gear.base(e.item.base_item);
+    const auto limit=base.max_stack;
+    // Each piece of equipment has its own slot, charges and upgrades.
+    // Keep independently looted disguises and dual weapons addressable.
+    if(limit<=1||base.mask)return e.id;
     auto container=game.get(e.owner);
     if(!container)return e.id;
     for(auto id:container->inventory){
@@ -555,6 +558,19 @@ void Campaign::equip(Id owner,Id item,std::uint32_t slot) {
         }
         if(!main || two_handed(gear.base(main->item.base_item)) ||
            b.ranged!=gear.base(main->item.base_item).ranged)return;
+    }
+    // Explicit script quantities and older saves can still contain stacks
+    // of gear. Equip only one, leaving the remainder in the source bag.
+    if(e->item.stack>1) {
+        auto bag=get(e->owner);
+        if(!bag || !next_id || entities.size()>=65536)return;
+        const auto spare=next_id++;
+        auto& rest=entities.emplace(spare,*e).first->second;
+        rest.id=spare;
+        rest.equipped=0;
+        --rest.item.stack;
+        e->item.stack=1;
+        bag->inventory.push_back(spare);
     }
     if(owner!=e->owner)transfer(item,owner);
     if(e->removed || h->removed || owner!=e->owner)return;

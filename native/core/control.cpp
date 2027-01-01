@@ -306,6 +306,10 @@ void Control::update_camera(){
     auto view=s.movement.follow(s.geometry,{p.x,p.y,p.z},h,yaw,pitch);
     camera={view.eye,view.yaw,view.pitch};
 }
+bool Control::destructible(const Entity& e){
+    return e.kind==ObjectKind::Placeable && !e.removed && e.active &&
+           !e.plot && !e.dying && e.hp>0 && (!e.on_damaged.empty()||!e.on_death.empty());
+}
 void Control::select(int direction) {
     auto& g=*s.game;auto pc=g.get(g.leader);
     if(!pc)return;
@@ -322,9 +326,10 @@ void Control::select(int direction) {
             if(e.dying&&(e.inventory.empty()||g.party_member(id)))continue;
             if(!e.dying&&g.party_member(id)&&e.conversation.empty())continue;
         }else if(!door&&e.kind!=ObjectKind::Item&&!(e.kind==ObjectKind::Trigger&&e.trap&&e.trap_known)&&
-                 !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty())))continue;
+                 !(e.kind==ObjectKind::Placeable&&(e.usable||e.has_inventory||!e.on_used.empty()||
+                                                  destructible(e))))continue;
         float d=distance(p,e.pose);
-        if(d>(hostile_target?18:7))continue;
+        if(d>((hostile_target||destructible(e))?18:7))continue;
         float a=std::atan2(e.pose.x-p.x,e.pose.y-p.y)-yaw;
         a=std::atan2(std::sin(a),std::cos(a));
         if(std::abs(a)>1.64f&&d>1.f)continue;
@@ -390,7 +395,8 @@ void Control::world(const Buttons& p,float dt) {
     auto e=g.get(target);
     if(!e||(!p.a&&!p.x))return;
     auto& pc=g.entities.at(g.leader);
-    if(e->kind==ObjectKind::Creature&&!e->dying&&hostile(g.reputation(&pc,e))){
+    if((e->kind==ObjectKind::Creature&&!e->dying&&hostile(g.reputation(&pc,e)))||
+       (p.x&&!e->locked&&destructible(*e))){
         orders.erase(g.leader);g.attack(g.leader,e->id);return;
     }
     if(distance(pc.pose,e->pose)>3.5f){message("Move closer");return;}
@@ -470,7 +476,8 @@ void Control::actions(const Buttons& p){
         open(Panel::Play);return;
     }
     auto e=game.get(target);
-    if(move.offensive&&(!e||e->dying||e->kind!=ObjectKind::Creature||!hostile(game.reputation(pc,e)))){
+    if(move.offensive&&(!e||e->dying||((move.power||!destructible(*e))&&
+       (e->kind!=ObjectKind::Creature||!hostile(game.reputation(pc,e)))))){
         message("Select a hostile target with LB or RB first");return;
     }
     auto dest=move.offensive?e:pc;
@@ -493,7 +500,8 @@ void Control::process_orders(float dt){
         auto& action=queue.front();
         auto& move=action.action;
         auto dest=game.get(action.target);
-        if(!dest||dest->dying||!dest->active||(move.offensive&&!hostile(game.reputation(pc,dest)))){
+        if(!dest||dest->dying||!dest->active||(move.offensive&&
+           (move.power||!destructible(*dest))&&!hostile(game.reputation(pc,dest)))){
             queue.pop_front();continue;
         }
         if(move.power){

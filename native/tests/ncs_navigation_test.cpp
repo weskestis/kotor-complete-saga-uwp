@@ -129,6 +129,27 @@ void test_navigation_pc(const std::filesystem::path& root){
     check(npc.dying&&npc.killed_by==pc.id,"Cinematic attack during pause");
     check(!call("GetIsDead",{subject}).i,"Incapacitated party member counted as dead");
     game.talk.cursor.active=game.talk.paused=false;
+    auto sentry=ally;sentry.tag="GuardSubject";sentry.faction=1;
+    auto guard_id=game.add(sentry);
+    auto guard=game.get(guard_id);
+    auto guard_value=V::obj(guard_id);
+    guard->target=companion;npc.target=guard_id;
+    call("AdjustReputation",{observer,guard_value,V::integer(50)});
+    check(game.reputation(&npc,guard)==50&&game.reputation(guard,&npc)==50&&!npc.target&&!guard->target,
+          "Friendly reputation not applied across the party");
+    call("AdjustReputation",{observer,guard_value,V::integer(-50)});
+    check(game.reputation(&npc,guard)==0&&game.reputation(guard,&npc)==0,"Reputation adjustment reversal");
+    guard->dying=true;guard->anim_time=0;
+    auto by_tag=std::vector<V>{V::string("guardsubject"),V::integer(0)};
+    check(!call("GetObjectByTag",by_tag).object,"Expired creature still registered by tag");
+    guard->destroyable=false;
+    check(call("GetObjectByTag",by_tag).object==guard_id,"Persistent corpse lost its tag");
+    auto enemy_filter=std::vector<V>{V::integer(3),V::integer(1),observer,V::integer(1)};
+    check(!call("GetNearestCreature",enemy_filter).object,"Defeated guard blocked nearest enemy search");
+    enemy_filter.insert(enemy_filter.end(),{V::integer(4),V::integer(0)});
+    check(call("GetNearestCreature",enemy_filter).object!=0,"Explicit dead creature search");
+    guard->removed=true;
+    pc.reputation.clear();
     game.story.party={pc.id};
     pc.hp=pc.max_hp=100;
     auto point=node(7);

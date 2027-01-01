@@ -131,6 +131,10 @@ int wmain(int argc, wchar_t** argv) try {
     need((redPixel&0x00ffffffu)==0x00800000u,"BC1 or baked lightmap sample");
     need(((mixPixel>>16)&255)>=63 && ((mixPixel>>16)&255)<=65 &&
          (mixPixel&255)>=63 && (mixPixel&255)<=65,"BC3 alpha depth pass");
+    k1::RoomCamera preview;
+    preview.offsetX=-.5f;
+    const auto recentered=frame(preview);
+    need(recentered[80*240+120]==mixPixel && recentered[80*240+170]==redPixel,"Preview lens shift");
     k1::RoomCamera monitor;
     monitor.effect=0;
     const auto filtered=frame(monitor);

@@ -129,6 +129,16 @@ void test_controller_pc(const std::filesystem::path& root){
     pc->cooldown=0;pad.process_orders(.05f);
     need(pc->target==dummy&&pad.plan().size()==2,"Queued attack");
     press(&Buttons::b);need(pad.plan().empty(),"Cancel orders");
+    ObjectSpawn device;device.kind=ObjectKind::Placeable;device.usable=false;
+    device.max_hp=device.hp=100;device.on_death="test";device.pose=pc->pose;device.pose.y+=1;
+    auto fixture=g.add(device);
+    auto& unit=g.entities.at(fixture);
+    need(Control::destructible(unit),"Destructible scene target");
+    unit.plot=true;need(!Control::destructible(unit),"Protect plot objects");
+    unit.plot=false;pc->cooldown=3;
+    look(fixture);need(pad.target==fixture,"Focus non-usable device");
+    press(&Buttons::x);need(pc->target==fixture,"Weapon attack on device");
+    press(&Buttons::b);
     // The party screen can be opened just before a cutscene actor is
     // replaced with a stored copy of the same companion.
     ncs::Call roster;roster.name="ShowPartySelectionGUI";

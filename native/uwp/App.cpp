@@ -6,6 +6,7 @@
 #include "cinematic.hpp"
 #include "picture.hpp"
 #include "Playback.hpp"
+#include "profile.hpp"
 #include "install.hpp"
 #include <atomic>
 #include "pack.hpp"
@@ -176,7 +177,7 @@ struct Screen {
         d2->DrawTextLayout(D2D1::Point2F(x,y-offset),box.layout.Get(),brush.Get());
         d2->PopAxisAlignedClip();
     }
-    void centered(float y,int size,unsigned color,const string& s){
+    void centered(float y,int size,unsigned color,const string& s,float center=W/2.f,float width=W-246.f){
         auto& fmt=formats[500+size];
         if(!fmt){
             check(fonts->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
@@ -185,7 +186,7 @@ struct Screen {
         }
         auto u=wide(s);
         brush->SetColor(D2D1::ColorF(color));
-        d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),D2D1::RectF(123,y,W-123,y+58),
+        d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),D2D1::RectF(center-width*.5f,y,center+width*.5f,y+58),
             brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
     void choice(float x,float y,float w,const string& s,bool focus,bool enabled=true){
@@ -282,6 +283,13 @@ struct Lab {
     std::unique_ptr<k1::Control> play;
     k1::Playback playback;
     k1::Credits credits;
+    k1::Profile profile;
+    std::unique_ptr<k1::GuiLayout> menu;
+    std::unique_ptr<k1::Geometry> opening;
+    bool title_drawn=false,model_drawn=false;
+    int preview_appearance=-1;
+    float preview_yaw=0;
+    std::unique_ptr<k1::Geometry> preview;
     std::unique_ptr<k1::GuiIcons> library;
     bool go_title=false,loaded_save=false;
     k1::Cinematic movie;
@@ -328,11 +336,11 @@ struct Lab {
         if(rumble_left>0){vibrate();rumble_left=0;}
     }
     void interrupt(){
-        if(page!=Page::Game)return;
+        if(page!=Page::Game&&page!=Page::Replay&&page!=Page::Settings){playback.pause(true);return;}
         silence();playback.pause(true);interrupted=true;
     }
     void vibration(){
-        if(page!=Page::Game||play->paused()||interrupted){silence();return;}
+        if(!profile.value(k1::Profile::Rumble)||page!=Page::Game||play->paused()||interrupted){silence();return;}
         auto& pattern=state->game->rumble;
         if(pattern>=0){
             rumble_left=.19f;
@@ -344,7 +352,7 @@ struct Lab {
         }
     }
     Clock::time_point tick=Clock::now();
-    enum class Page {Title, Character, Start, Restore, Game, Preview} page=Page::Title;
+    enum class Page {Title, Character, Start, Restore, Game, Preview, Movies, Replay, Settings, Quit} page=Page::Title;
     std::size_t row=0,tab=0;
     unsigned slot=1;
     int fixed_camera=-1,video_effect=-1;
@@ -387,6 +395,7 @@ struct Lab {
             if(state->full()){
                 hero=std::make_unique<k1::Chargen>(*state->database,state->rules);
                 library=std::make_unique<k1::GuiIcons>(*state->database);
+                menu_resources();
             }
             page=Page::Title;row=0;
         }catch(const std::exception& e){state.reset();status=e.what();}
@@ -405,7 +414,7 @@ struct Lab {
         using B=GamepadButtons;
         const auto arrows=static_cast<unsigned>(B::DPadUp)|static_cast<unsigned>(B::DPadDown)|
                           static_cast<unsigned>(B::DPadLeft)|static_cast<unsigned>(B::DPadRight);
-        const bool cursor=page==Page::Character || (page==Page::Game&&play&&!interrupted&&
+        const bool cursor=page==Page::Character||page==Page::Settings||page==Page::Movies|| (page==Page::Game&&play&&!interrupted&&
                           (play->paused()||state->game->talk.responses.size()>1));
         edge|=repeat.update(cursor?(bits&arrows):0,dt);
         auto hit=[edge](GamepadButtons b){return (edge&static_cast<unsigned>(b))!=0;};
@@ -424,6 +433,7 @@ struct Lab {
     void character(const Buttons& p){
         auto& c=*hero;
         if(typing){key_press(c,p);return;}
+        preview_yaw=std::remainder(preview_yaw+p.yaw*3.1f*dt,6.2831853f);
         if(p.b){page=Page::Title;row=0;return;}
         if(p.a&&tab==0&&row==3){edit.clear();typing=true;upper=true;key_index=0;return;}
         if(p.lb||p.rb){tab=k1::Control::cycle(tab,3,p.rb?1:-1);row=0;}
@@ -451,18 +461,66 @@ struct Lab {
             page=Page::Start;
         }
     }
+    void save_preferences(){
+        try{
+            if(profile.save(local/"K1Profile.txt"))return;
+        }catch(const std::exception&){}
+        tell("Settings could not be saved.");
+    }
+    void menu_resources(){
+        profile.load(local/"K1Profile.txt");
+        playback.settings(profile);
+        try{
+            if(state->media)profile.catalog(*state->database,*state->media);
+            menu=std::make_unique<k1::GuiLayout>(*state->database,"mainmenu");
+        }catch(const std::exception&){menu.reset();}
+        try{
+            opening=std::make_unique<k1::Geometry>(k1::load_title_scene(*state->database));
+        }catch(const std::exception&){opening.reset();}
+    }
+    void configure(const Buttons& p){
+        if(p.menu||p.b){
+            save_preferences();
+            page=play?Page::Game:Page::Title;
+            row=3;return;
+        }
+        row=k1::Control::cycle(row,k1::Profile::Count,int(p.down)-int(p.up));
+        if(p.y)profile.defaults();
+        else profile.adjust(static_cast<k1::Profile::Option>(row),int(p.a||p.right)-int(p.left));
+        if(p.a||p.y||p.left||p.right){
+            playback.settings(profile);
+            if(!play)playback.cue(*state,"gui_button");
+        }
+    }
+    void films(const Buttons& p){
+        if(p.b||p.menu){page=Page::Title;row=2;return;}
+        auto count=profile.movies.size();if(!count)return;
+        row=k1::Control::cycle(row,count,int(p.down)-int(p.up));
+        if(p.rb)row=std::min(count-1,row+10);
+        if(p.lb)row=row>=10?row-10:0;
+        if(!p.a)return;
+        const auto& film=profile.movies[row];
+        if(!film.available){tell("Watch this movie in the campaign to unlock it.");return;}
+        clip=film.ref;page=Page::Replay;notice=0;
+        playback.replay(*state,clip,0,false);
+    }
     void title(const Buttons& p) {
         if(!state->full()){
             if(p.a){auto& e=state->area.entry;camera={e.x,e.y,e.z+1.62f,std::atan2(e.dir_x,e.dir_y),0};page=Page::Preview;}
             return;
         }
+        playback.title(*state);
         if(p.left||p.right)slot=static_cast<unsigned>(k1::Control::cycle(slot,6,p.right?1:-1));
-        if(p.down||p.up)row=1-row;
-        if(p.a||p.menu){
-            if(row==1){if(!has_save()){tell("Empty save slot");return;}page=Page::Restore;}
-            else {page=Page::Character;row=0;tab=0;}
-            playback.cue(*state,"gui_button");
+        row=k1::Control::cycle(row,5,int(p.down)-int(p.up));
+        if(!p.a&&!p.menu)return;
+        switch(row){
+            case 0:page=Page::Character;row=0;tab=0;break;
+            case 1:if(!has_save()){tell("Empty save slot");return;}page=Page::Restore;break;
+            case 2:page=Page::Movies;row=0;break;
+            case 3:page=Page::Settings;row=0;break;
+            case 4:page=Page::Quit;break;
         }
+        playback.cue(*state,"gui_button");
     }
     void to_title(){
         silence();interrupted=false;playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
@@ -471,6 +529,7 @@ struct Lab {
     void start(){
         silence();interrupted=false;playback.stop();playback.pause(false);
         screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
+        preview.reset();preview_appearance=-1;preview_yaw=0;
         fixed_camera=video_effect=-1;
         loaded_save=page==Page::Restore;credits.cancel();go_title=false;
         if(page==Page::Start){
@@ -502,7 +561,7 @@ struct Lab {
     void pause_menu(const Buttons& p){
         if(p.b||p.menu){play->open(Panel::Play);return;}
         auto& selected=play->row;
-        selected=k1::Control::cycle(selected,7,int(p.down)-int(p.up));
+        selected=k1::Control::cycle(selected,8,int(p.down)-int(p.up));
         if(p.left||p.right)slot=static_cast<unsigned>(k1::Control::cycle(slot,6,p.right?1:-1));
         if(!p.a)return;
         switch(selected){
@@ -517,7 +576,8 @@ struct Lab {
                 }else tell("Wait for combat or the current scene to end.");
                 break;
             case 5:if(has_save())page=Page::Restore;else tell("Empty save slot");break;
-            case 6:to_title();break;
+            case 6:page=Page::Settings;row=0;break;
+            case 7:to_title();break;
         }
     }
     void update_shot(Buttons& input){
@@ -559,6 +619,7 @@ struct Lab {
         loaded_save=false;
         if(!g.movies.empty()){
             playback.pause(false);
+            if(profile.unlock(g.movies.front()))save_preferences();
             playback.tick(*state,dt,p.a||p.b||p.menu);
             return;
         }
@@ -576,7 +637,10 @@ struct Lab {
         }
         if(page!=Page::Game)return;
         playback.pause(play->paused());
-        if(!play->paused())playback.tick(*state,dt);
+        if(!play->paused()){
+            if(!g.movies.empty()&&profile.unlock(g.movies.front()))save_preferences();
+            playback.tick(*state,dt);
+        }
         if(last_area!=g.code){
             last_area=g.code;deferred_save=true;
         }
@@ -629,21 +693,35 @@ struct Lab {
         screen->scroll_by=-p.pitch*dt*502.f;
         if(p.up||p.down||p.lb||p.rb||p.b||p.a)screen->scroll_offset=0;
         if(!state){if(p.a)import_pc();return;}
-        if(page==Page::Game){
+        if(page==Page::Game||page==Page::Replay||page==Page::Settings){
             if(!connected)interrupt();
             if(interrupted){
                 if(connected&&(p.a||p.menu)){
                     interrupted=false;
-                    playback.pause(play->paused()&&state->game->movies.empty());
+                    playback.pause(play&&play->paused()&&state->game->movies.empty());
                     tick=Clock::now();
                 }
                 return;
             }
         }
         switch(page){
-        case Page::Title:title(p);break;
+        case Page::Title:playback.pause(false);title(p);break;
+        case Page::Movies:playback.pause(false);films(p);break;
+        case Page::Settings:configure(p);break;
+        case Page::Quit:
+            if(p.b)page=Page::Title;
+            else if(p.a)CoreApplication::Exit();
+            break;
+        case Page::Replay:
+            if(!playback.replay(*state,clip,dt,p.b||p.a||p.menu)){page=Page::Movies;clip.clear();}
+            break;
         case Page::Character:character(p);break;
-        case Page::Game:adventure(p);vibration();break;
+        case Page::Game:
+            if(play->panel==Panel::Play&&!state->mini.active()&&!state->game->busy()){
+                p.yaw*=profile.scale(k1::Profile::Turn);
+                p.pitch*=profile.scale(k1::Profile::Tilt)*(profile.value(k1::Profile::Invert)?-1.f:1.f);
+            }
+            adventure(p);vibration();break;
         case Page::Restore:case Page::Start:start();break;
         case Page::Preview:
             if(p.b){page=Page::Title;return;}
@@ -672,7 +750,74 @@ struct Lab {
         g.divider(148,914,1624);
         g.label(148,937,26,dim,hints,1640);
     }
+    void main_menu(Screen& g){
+        constexpr float cx=1170;
+        if(!title_drawn){
+            g.d2->Clear(D2D1::ColorF(bg));
+            g.picture(*state->database,"load_end_m01aa",0,0,1440,1080,.38f);
+        }
+        auto artwork=[&](const string& tag,const string& fallback){
+            auto c=menu?menu->find(tag):nullptr;
+            return c&&!c->border.fill.empty()?c->border.fill:fallback;
+        };
+        if(!g.picture(*state->database,artwork("LBL_GAMELOGO","logo_sw_02"),cx-334,1,668,668))
+            g.centered(298,44,gold,"Knights of the Old Republic",cx,750);
+        g.picture(*state->database,artwork("LBL_MENUBG","lbl_mmenubut"),cx-288,489,576,288);
+        const char* refs[]={"BTN_NEWGAME","BTN_LOADGAME","BTN_MOVIES","BTN_OPTIONS","BTN_EXIT"};
+        const char* names[]={"New Game","Load Game","Movies","Options","Quit"};
+        for(unsigned i=0;i<5;++i){
+            auto entry=menu?menu->find(refs[i]):nullptr;
+            string text=entry&&!entry->text.empty()?entry->text:names[i];
+            float y=502+54.f*i;
+            if(row==i){
+                g.fill(cx-226,y,452,48,0x135265,.85f);
+                g.fill(cx-226,y,3,48,0x55d4e9);
+                g.fill(cx+223,y,3,48,0x55d4e9);
+            }
+            g.centered(y+2,30,row==i?0xf7df8f:0x6fdbed,text,cx,432);
+        }
+        if(row==1){
+            g.centered(826,30,paper,slot_name()+(has_save()?"     •     Save available":"     •     Empty"),cx,800);
+            g.centered(884,24,dim,"Left / Right    Change slot         A    Load",cx,810);
+        }else{
+            g.picture(*state->database,artwork("LBL_BW","lbl_bwlogo"),cx-188,837,242,60);
+            g.picture(*state->database,artwork("LBL_LUCAS","lbl_lucasarts"),cx+84,812,112,112);
+        }
+    }
+    void settings_menu(Screen& g){
+        g.d2->Clear(D2D1::ColorF(bg));
+        heading(g,"OPTIONS","Sound and controller","Left / Right    Adjust          Y    Restore defaults          B    Save and return");
+        const char* labels[]={"Music","Dialogue","Sound effects","Movie sound","Horizontal sensitivity",
+                              "Vertical sensitivity","Invert vertical look","Controller vibration"};
+        for(int i=0;i<k1::Profile::Count;++i){
+            auto opt=static_cast<k1::Profile::Option>(i);
+            float y=274+75.f*i;
+            int value=profile.value(opt);
+            bool toggle=i>=k1::Profile::Invert;
+            g.choice(152,y,710,labels[i],row==std::size_t(i));
+            if(!toggle)g.meter(915,y+19,542,value,i<k1::Profile::Turn?10:20,mint);
+            g.label(1516,y+4,30,paper,toggle?string(value?"On":"Off"):to_string(value*10)+"%");
+        }
+    }
+    void theater(Screen& g){
+        g.d2->Clear(D2D1::ColorF(bg));
+        heading(g,"MAIN MENU","Movies","A    Play or skip          LB / RB    Page          B    Return");
+        const auto& choices=profile.movies;
+        if(choices.empty()){g.label(160,300,30,dim,"No movies found");return;}
+        auto start=first(row,choices.size());
+        for(auto i=start;i<choices.size()&&i<start+10;++i){
+            const auto& film=choices[i];
+            g.choice(146,284+60.f*(i-start),776,film.available?film.title:"Locked",i==row,film.available);
+        }
+        if(row>=choices.size())return;
+        const auto& film=choices[row];
+        g.label(988,303,24,mint,to_string(row+1)+"  /  "+to_string(choices.size()));
+        g.label(986,366,35,paper,film.available?film.title:"Locked",733);
+        g.paragraph(988,462,27,dim,film.available?film.description:
+                    "Watch this movie in the campaign to unlock it here.",700,349,true);
+    }
     void welcome(Screen& g) {
+        if(state&&state->full()&&page==Page::Title){main_menu(g);return;}
         g.d2->Clear(D2D1::ColorF(bg));
         if(state&&state->full()){
             g.picture(*state->database,"load_end_m01aa",490,40,1400,1000,.55f);
@@ -698,11 +843,6 @@ struct Lab {
             g.label(149,850,29,mint,"A    View room");
         }else if(page==Page::Restore||page==Page::Start) {
             g.label(149,638,44,mint,page==Page::Start?"Starting new game…":"Loading "+slot_name()+"…");
-        }else{
-            g.choice(149,589,585,"New Game",row==0);
-            g.choice(149,656,585,"Load Game       ‹  "+slot_name()+"  ›",row==1,has_save());
-            g.label(149,736,24,dim,has_save()?"Save available":"Empty slot");
-            g.label(149,916,26,mint,"A   Select             Left / Right   Change save slot");
         }
     }
     void creation(Screen& g) {
@@ -725,26 +865,35 @@ struct Lab {
             return;
         }
         string cls=(heroClass.gender?"Female  ":"Male  ")+state->rules.classes[heroClass.profession].name;
-        g.d2->Clear(D2D1::ColorF(bg));
-        heading(g,"NEW GAME      /      "+to_string(tab+1)+"   OF   3",
-             tab==0?"Character":tab==1?"Attributes":"Skills",
-             "LB / RB    Page          D-pad    Select & change          Y    Recommended          B    Back          Menu    Start game");
+        if(!model_drawn)g.d2->Clear(D2D1::ColorF(bg));
+        g.fill(90,65,1175,950,bg,.96f);
+        g.fill(90,65,1175,3,mint);
+        g.label(148,102,23,mint,"NEW GAME       /       "+to_string(tab+1)+"   OF   3");
+        g.label(146,140,51,paper,tab==0?"Character":tab==1?"Attributes":"Skills");
+        g.divider(148,232,1062);
+        g.divider(148,910,1062);
+        g.label(148,930,23,dim,"LB / RB   Page       D-pad   Adjust       Y   Recommended       B   Back       Menu   Start game",1080);
         auto& ch=c.hero;
         const auto feat=c.selected_feat>=0?&c.feats.at(c.selected_feat):nullptr;
-        g.fill(1012,282,198,198,0x214359);
-        g.picture(*state->database,c.portrait_ref(),1015,285,192,192);
-        g.label(1250,318,37,paper,c.name,495);
-        g.label(1250,376,28,mint,cls,495);
+        g.fill(990,282,202,202,0x214359);
+        g.picture(*state->database,c.portrait_ref(),995,287,192,192);
+        if(model_drawn){
+            g.fill(1340,926,487,74,bg,.83f);
+            g.centered(940,26,dim,"Right stick    Rotate",1583,450);
+        }else{
+            g.picture(*state->database,c.portrait_ref(),1360,313,428,428);
+            g.centered(776,34,paper,c.name,1574,525);
+        }
         if(tab==0) {
             g.choice(148,306,780,"Class             "+cls,row==0);
             g.choice(148,370,780,"Portrait         "+to_string(c.face+1),row==1);
             g.choice(148,434,780,"Feat               "+(feat?feat->name:string("Choose attributes first")),row==2);
             g.choice(148,498,780,"Name            "+c.name,row==3);
-            g.label(148,636,24,dim,"A on Name    Type name          X    Generate a name");
+            g.label(148,577,23,dim,"A on Name    Type a name            X    Generate a name");
             if(feat){
-                g.picture(*state->database,feat->icon,1012,534,64,64);
-                g.label(1098,542,33,gold,feat->name,645);
-                g.paragraph(1012,627,24,paper,feat->description,720,237,true);
+                g.picture(*state->database,feat->icon,148,652,64,64);
+                g.label(243,658,32,gold,feat->name,958);
+                g.paragraph(149,737,25,paper,feat->description,1045,137,true);
             }
         }else if(tab==1){
             for(std::size_t i=0;i<6;i++){
@@ -754,8 +903,8 @@ struct Lab {
                 g.label(762,y+7,28,mint,sign(ch.modifier(static_cast<k1::Ability>(i))));
             }
             g.label(148,770,28,gold,to_string(c.points())+" attribute points left");
-            g.label(1012,552,29,paper,"Next increase costs "+to_string(c.cost(row))+" points");
-            g.label(1012,640,27,dim,"X    Reset attributes");
+            g.paragraph(961,552,25,paper,"Next increase costs "+to_string(c.cost(row))+" points",251,119);
+            g.label(965,711,23,dim,"X    Reset attributes");
         }else{
             for(std::size_t i=0;i<ch.ranks.size();++i){
                 float y=281+i*61.f;
@@ -764,8 +913,8 @@ struct Lab {
                 g.label(762,y+7,28,mint,sign(ch.skill_value(state->rules,i)));
             }
             g.label(148,808,28,gold,to_string(ch.points)+" skill points left");
-            g.label(1012,552,29,paper,"Cost per rank     "+to_string(ch.skill_cost(state->rules,row)));
-            g.label(1012,640,27,dim,"X    Refund selected skill");
+            g.label(960,552,26,paper,"Cost per rank     "+to_string(ch.skill_cost(state->rules,row)));
+            g.paragraph(961,641,24,dim,"X    Refund selected skill",248,126);
         }
     }
     void dialogue(Screen& g,const k1::DialogueState& d){
@@ -812,8 +961,8 @@ struct Lab {
         auto pc=game.get(game.leader);
         if(p==Panel::Pause){
             heading(g,"PAUSED",state->location,"A    Select             Left / Right    Save slot             B    Return");
-            string labels[]={"Resume","Inventory","Party","Journal","Save     "+slot_name(),"Load     "+slot_name(),"Main menu"};
-            for(int i=0;i<7;++i)g.choice(148,292+68.f*i,730,labels[i],n==std::size_t(i),
+            string labels[]={"Resume","Inventory","Party","Journal","Save     "+slot_name(),"Load     "+slot_name(),"Options","Main menu"};
+            for(int i=0;i<8;++i)g.choice(148,292+68.f*i,730,labels[i],n==std::size_t(i),
                 i==5?has_save():i!=4||(slot&&game.can_save()));
             g.label(1000,314,38,paper,pc->name);
             g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP");
@@ -1019,12 +1168,13 @@ struct Lab {
             if(pc->max_force>0)g.meter(128,950,351,pc->force,pc->max_force,0x6ca1ff);
             if(auto e=game.get(play->target)){
                 const bool foe=game.reputation(pc,e)<=10&&e->kind==k1::ObjectKind::Creature&&!e->dying;
+                const bool object=!e->locked&&k1::Control::destructible(*e);
                 const auto accent=foe?0xff8263:mint;
                 g.fill(660,82,600,108,bg,.9f);
                 g.fill(660,82,5,108,accent);
                 g.label(685,93,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,547);
-                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":e->locked?"X    Security         A    Open":"A    Interact        LB / RB    Target");
-                if(foe)g.meter(660,190,600,e->hp,e->max_hp,accent);
+                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":e->locked?"X    Security         A    Open":"A    Interact        LB / RB    Target");
+                if(foe||object)g.meter(660,190,600,e->hp,e->max_hp,accent);
             }
             if(pc->stealth)g.label(128,764,26,mint,"STEALTH");
             if(!play->plan().empty()){
@@ -1044,6 +1194,44 @@ struct Lab {
         auto& g=*screen;
         try{
             load_ready();step();
+            title_drawn=false;model_drawn=false;
+            if(page==Page::Character&&!typing){
+                const int current=hero->appearance();
+                try{
+                    if(preview_appearance!=current){
+                        preview_appearance=current;
+                        g.rooms.reset();revision=0;preview.reset();
+                        preview=std::make_unique<k1::Geometry>(k1::load_chargen_scene(*state->database,current));
+                    }
+                    if(preview&&!preview->instances.empty()){
+                        if(!g.rooms.ready()||revision!=~std::uint64_t(1)){
+                            g.rooms.reset();g.rooms.load(g.dev.Get(),installed,*preview);
+                            revision=~std::uint64_t(1);
+                        }
+                        auto view=k1::chargen_camera(*preview,float(W)/float(H));
+                        auto objects=preview->instances;
+                        objects.front().yaw+=preview_yaw;
+                        g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,view,&objects);
+                        model_drawn=true;
+                    }
+                }catch(const std::exception&){
+                    g.rooms.reset();revision=0;preview.reset();
+                }
+            }
+            if(page==Page::Title&&opening){
+                try{
+                    if(!g.rooms.ready()||revision!=~std::uint64_t(0)){
+                        g.rooms.reset();
+                        g.rooms.load(g.dev.Get(),installed,*opening);
+                        revision=~std::uint64_t(0);
+                    }
+                    auto view=k1::title_camera(*opening,float(W)/float(H));
+                    g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,view,&opening->instances);
+                    title_drawn=true;
+                }catch(const std::exception&){
+                    g.rooms.reset();revision=0;opening.reset();
+                }
+            }
             if((page==Page::Game||page==Page::Preview)&&!playback.picture()){
                 if(!g.rooms.ready()||revision!=state->revision){
                     g.rooms.load(g.dev.Get(),installed,state->geometry);
@@ -1059,10 +1247,19 @@ struct Lab {
         if(page==Page::Game){
             if(auto frame=playback.picture())g.film(*frame);
             else hud(g);
+        }else if(page==Page::Settings)settings_menu(g);
+        else if(page==Page::Movies)theater(g);
+        else if(page==Page::Replay){
+            if(auto frame=playback.picture())g.film(*frame);
+            else g.d2->Clear(D2D1::ColorF(0,0,0));
+        }else if(page==Page::Quit){
+            g.d2->Clear(D2D1::ColorF(bg));
+            g.centered(445,45,paper,"Quit to the Xbox dashboard?");
+            g.centered(542,30,mint,"A    Quit          B    Cancel");
         }else if(page==Page::Character)creation(g);
         else if(page==Page::Preview)g.label(120,944,26,mint,"Room preview     /     B    Return");
         else welcome(g);
-        if(interrupted&&page==Page::Game){
+        if(interrupted&&(page==Page::Game||page==Page::Replay||page==Page::Settings)){
             g.fill(0,0,W,H,bg,.85f);
             g.centered(445,45,paper,connected?"Game paused":"Reconnect your controller");
             g.centered(542,30,mint,"A    Continue");

@@ -79,6 +79,36 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ if(std::filesystem::exists(root/"modules"/"tat_m18aa.rim")) {
+  Campaign game(db,load_module(root,"tat_m18aa",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  auto& pc=game.entities.at(Campaign::player);
+  auto companion=game.add(game.module.spawn(ObjectKind::Creature,"p_juhani",db.get()));
+  game.story.party.push_back(companion);
+  std::vector<Id> clothes;
+  for(int i=0;i<2;++i) {
+   auto id=game.add(game.module.spawn(ObjectKind::Creature,"g_tuskenmale003",db.get()));
+   auto items=game.get(id)->inventory;
+   for(auto item:items) {
+    auto obj=game.get(item);
+    if(obj->resref=="g_w_rptnblstr01")require(!obj->drop);
+    if(obj->resref=="tat17_sandperdis") {
+     require(obj->drop);
+     game.transfer(item,pc.id);
+     clothes.push_back(item);
+    }
+   }
+  }
+  require(clothes.size()==2 && game.get(clothes[0]) && game.get(clothes[1]));
+  game.equip(pc.id,clothes[0],2);
+  game.equip(companion,clothes[1],2);
+  require(game.get(clothes[0])->equipped==2 && game.get(clothes[1])->equipped==2 &&
+          game.get(clothes[0])->owner==pc.id && game.get(clothes[1])->owner==companion);
+  auto blaster=game.add_item(pc.id,"g_w_blstrpstl001",2);
+  game.equip(pc.id,blaster,16);
+  auto other=pc.inventory.back();
+  require(other!=blaster && game.get(blaster)->item.stack==1 && game.get(other)->item.stack==1 &&
+          game.get(other)->resref=="g_w_blstrpstl001" && !game.get(other)->equipped);
+ }
  if(std::filesystem::exists(root/"modules"/"tar_m02ad.rim")) {
   Campaign g(db,load_module(root,"tar_m02ad",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
   auto& pc=g.entities.at(Campaign::player);

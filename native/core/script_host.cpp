@@ -63,11 +63,25 @@ bool senses(int mask,int criteria) {
 int credit(int previous,long long increment) {
     return static_cast<int>(std::clamp<long long>(previous+increment,0,std::numeric_limits<int>::max()));
 }
+// Destroyable creatures leave the script tag registry when their death
+// animation completes. Keep their inventory reachable as loot. A script may
+// opt into a persistent corpse with SetIsDestroyable(FALSE).
+bool expired_creature(const Campaign& world,const Entity& e){
+    return e.kind==ObjectKind::Creature&&e.dying&&e.destroyable&&
+           e.anim_time<=0&&!world.party_member(e.id);
+}
 }
 int Campaign::reputation(const Entity* source,const Entity* target) const {
     if(!source||!target||source->removed||target->removed)return -1;
     if(source==target)return 100;
     int src=source->faction,dst=target->faction;
+    // The PC's faction adjustments govern the whole travelling party,
+    // including target acquisition by companions and their opponents.
+    const bool from_party=party_member(source->id),to_party=party_member(target->id);
+    if(from_party!=to_party)if(auto pc=get(player)){
+        auto it=pc->reputation.find(from_party?dst:src);
+        if(it!=pc->reputation.end())return it->second;
+    }
     if(auto it=target->reputation.find(src);it!=target->reputation.end())return it->second;
     // A truce is local to the surrendering creature. Recording the reverse
     // override on an enemy would also pacify every other NPC in this faction.
@@ -504,7 +518,15 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetModuleItemAcquiredFrom"||n=="GetModuleItemLostBy"||n=="GetItemActivator")return V::obj(context.who);
     if(n=="GetIsObjectValid")return answer(who(0)!=nullptr);
     if(n=="GetObjectType")return answer(who(0)?static_cast<int>(who(0)->kind):0);
-    if(n=="GetObjectByTag")return V::obj(find(str(0),num(1)));
+    if(n=="GetObjectByTag"){
+        const auto tag=s0();
+        int nth=num(1);
+        if(!tag.empty()&&nth>=0)for(auto& [id,e]:entities){
+            if(e.removed||(!e.active&&e.kind==ObjectKind::Creature)||expired_creature(*this,e))continue;
+            if(fold(e.tag)==tag&&nth--==0)return V::obj(id);
+        }
+        return V::obj(0);
+    }
     if(n=="GetWaypointByTag")return V::obj(find(str(0),0,static_cast<int>(ObjectKind::Waypoint)));
     if(n=="GetTag"||n=="GetName"||n=="GetResRef") {
         auto e=who(0);if(!e)return V::string("");
@@ -740,7 +762,15 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         if(target&&source) {
             int score=std::clamp(reputation(source,target)+std::clamp(num(2),-100,100),0,100);
             target->reputation[source->faction]=score;
-            if(score>10)for(auto& [id,e]:entities)if(e.faction==source->faction&&e.target==target->id)e.target=0;
+            if(score>10)for(auto& [id,e]:entities){
+                if(!e.target)continue;
+                const bool shared=target->id==player;
+                if(e.faction==source->faction&&(e.target==target->id||(shared&&party_member(e.target))))
+                    e.target=0;
+                else if(shared&&party_member(id)){
+                    if(auto opponent=get(e.target);opponent&&opponent->faction==source->faction)e.target=0;
+                }
+            }
         }
         return done;
     }
@@ -843,16 +873,22 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         if(!from&&!loc)return V::obj(0);
         auto origin=loc?locations[obj(ix)]:from->pose;
         int mask=creatures?1:by_tag?-1:num(0);
+        bool include_dead=false;
+        if(creatures)for(auto k:{0,4,6})
+            if(k+1<static_cast<int>(a.size())&&num(k)==4&&!num(k+1))include_dead=true;
         std::vector<std::pair<float,Id>> matches;
         for(auto& [id,e]:entities) {
             if(e.removed||!e.active||e.owner||&e==from||id==module_id||id==area||!(mask&static_cast<int>(e.kind)))continue;
-            if(by_tag&&fold(e.tag)!=s0())continue;
+            if(by_tag&&(expired_creature(*this,e)||fold(e.tag)!=s0()))continue;
             if(creatures) {
+                // Hostile searches must stop counting defeated guards. A
+                // script may still explicitly request nonliving creatures.
+                if(e.dying&&!include_dead)continue;
                 bool matched=true;
                 for(auto k:{0,4,6})if(k+1<static_cast<int>(a.size())) {
                     int t=num(k),v=num(k+1);
                     if(t==0 && e.race!=v)matched=false;
-                    if(t==1 && ((v!=0)!=(id==player)))matched=false;
+                    if(t==1 && ((v!=0)!=(id==player||id==leader)))matched=false;
                     if(t==2 && std::none_of(e.classes.begin(),e.classes.end(),[&](const auto& cls){return cls.id==v;}))matched=false;
                     if(t==3 && relation(reputation(from?from:self,&e))!=v)matched=false;
                     if(t==4 && e.dying==(v!=0))matched=false;

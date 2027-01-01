@@ -45,6 +45,7 @@ public:
     std::map<Id,std::deque<Plan>> orders;
     const std::deque<Plan>& plan() const;
     void process_orders(float dt);
+    static bool destructible(const Entity& e);
     void show_actions();
     void actions(const Buttons&);
     Pazaak cards;

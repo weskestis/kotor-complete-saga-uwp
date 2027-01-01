@@ -48,6 +48,8 @@ python3 native/tools/pack_pc.py /path/to/game /tmp/K1PC.k1pack
 K1_REFERENCE=/path/to/reconstruction bash native/test.sh /path/to/game /tmp/K1PC.k1pack --story
 ```
 
+The optional story test uses controller input for the opening ship, a native save round trip and the first apartment raid. Separate level-20 encounter fixtures initialize the final area with gear, supplies and either prior story choice. These replay the fight and require all eight recovery phases, both ending routes, movie dispatch, credits and the return-to-title command. The test consumes movie events without rendering them. It does not test the intervening campaign or real hardware.
+
 The differential harness selects hash-checked function bodies into a temporary file and adapts pointer access for the reference fixture only. It compares the typed port against the reconstruction across 10,000 generated level and skill sequences using the PC tables. This does not establish equivalence to a complete retail playthrough. Xbox deployment, controller behavior and real hardware performance still require console testing.
 
 This repository retains its GPL-3.0 license. Game materials belong to their respective rights holders.

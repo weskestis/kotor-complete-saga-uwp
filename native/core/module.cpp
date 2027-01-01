@@ -39,10 +39,13 @@ void items(const Gff& g,ObjectSpawn& o) {
     auto bag=g.list("ItemList");
     auto worn=g.list("Equip_ItemList");
     ensure(bag.size()<=512 && worn.size()<=64,"Oversized inventory");
+    // UTCs omit the field for creature gear intended to disappear on
+    // death. Lootable items explicitly set Dropable, including disguises.
+    const int fallback=o.kind==ObjectKind::Creature?0:1;
     for (auto r:bag)
-        o.items.push_back({g.ref(r,"InventoryRes"),0,g.integer(r,"Dropable",1)!=0,g.integer(r,"Infinite")!=0});
+        o.items.push_back({g.ref(r,"InventoryRes"),0,g.integer(r,"Dropable",fallback)!=0,g.integer(r,"Infinite")!=0});
     for (auto r:worn)
-        o.items.push_back({g.ref(r,"EquippedRes"),g.kind(r),g.integer(r,"Dropable",1)!=0,false});
+        o.items.push_back({g.ref(r,"EquippedRes"),g.kind(r),g.integer(r,"Dropable",fallback)!=0,false});
 }
 
 void creature(const Gff& g,ObjectSpawn& o) {

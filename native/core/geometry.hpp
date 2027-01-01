@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "texture.hpp"
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -11,6 +12,7 @@
 namespace k1 {
 class Resources;
 class Motion;
+struct RoomCamera;
 struct Module;
 struct AnimationCache;
 struct SceneCache;
@@ -56,6 +58,7 @@ struct Instance {
 struct ModelSpec {
     std::string body, skin, head, face;
     std::string rightHand{}, leftHand{};
+    std::string mask{};
 };
 struct RoomMotion {
     std::string name;
@@ -91,6 +94,7 @@ struct Section {
     float scrollU=0,scrollV=0,jitter=0,jitterSpeed=0;
     Position emission{};
     bool cockpit=false;
+    std::uint32_t areaRoom=0;
 };
 struct PointLight {
     Position origin{},color{1,1,1};
@@ -113,6 +117,41 @@ struct Emitter {
     float fps=0;
     Appearance start{},mid{},end{};
     RoomJoint joint{};
+    std::uint32_t areaRoom=0;
+};
+
+// PC VIS rows describe sets of potentially visible LYT rooms. The camera
+// can cross a doorway independently of the player. Combine nearby rows,
+// keeping room zero (actors and unknown geometry) and unlisted scenery.
+struct Visibility {
+    using Mask=std::bitset<513>;
+    struct Room {
+        Position lo,hi;
+        std::uint32_t index=0;
+        Mask visible{};
+        bool contains(Position p,float margin) const {
+            return p.x>=lo.x-margin && p.x<=hi.x+margin && p.y>=lo.y-margin && p.y<=hi.y+margin &&
+                   p.z>=lo.z-margin && p.z<=hi.z+margin;
+        }
+    };
+    std::vector<Room> rooms;
+    Mask camera(Position eye,Position forward) const {
+        Mask result;
+        const auto ahead=Position{eye.x+3*forward.x,eye.y+3*forward.y,eye.z+3*forward.z};
+        for(const auto& room:rooms) {
+            if(room.contains(eye,1.f) || room.contains(ahead,1.f)) result|=room.visible;
+        }
+        if(result.none()) result.set();
+        return result;
+    }
+    bool actor(const Mask& mask,Position feet,float margin=1.f) const {
+        bool placed=false;
+        for(const auto& room:rooms) if(room.contains(feet,margin)) {
+            placed=true;
+            if(mask[room.index]) return true;
+        }
+        return !placed;
+    }
 };
 
 // Room positions are already in world coordinates. Actor sections use
@@ -139,9 +178,14 @@ struct Geometry {
     std::vector<std::shared_ptr<RoomMotion>> roomMotions;
     AreaEnvironment environment{};
     std::shared_ptr<SceneCache> cache{};
+    std::shared_ptr<const Visibility> visibility{};
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
+Geometry load_title_scene(const Resources& db);
+RoomCamera title_camera(const Geometry& scene,float aspect);
+Geometry load_chargen_scene(const Resources& db,int appearance);
+RoomCamera chargen_camera(const Geometry& scene,float aspect,float center=.83f);
 bool play_room(Geometry& scene,const std::string& room,int animation,float speed=1.f,bool loop=true);
 void apply_environment(Geometry& scene,const Resources& db,const Module& module);
 float model_height(const Geometry& scene,const std::vector<std::uint32_t>& actors,std::uint32_t actor);

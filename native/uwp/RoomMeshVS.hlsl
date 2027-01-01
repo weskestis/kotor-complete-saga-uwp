@@ -42,5 +42,10 @@ Output main(float3 position : POSITION, float3 normal : NORMAL, float4 uv : TEXC
     output.spriteColor = weights;
     output.screen = shadowSource.w > 0 ? float4(shadowClip(output.world),1) :
                     mul(float4(output.world, 1), viewProjection);
+    if (surfaceMode.w > 0)
+    {
+        float aspectScale = .75 * up.w / right.w;
+        output.screen.xy *= max(float2(1,1),float2(aspectScale,1 / aspectScale));
+    }
     return output;
 }

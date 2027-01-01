@@ -183,6 +183,14 @@ Resources::Resources(const std::filesystem::path& root) : root_(root) {
             data_.emplace(hit->first,hit->second);
     }
     if (files.count("override")) overrides_ = list(files.at("override"), false);
+    // The PC menu lives in its own pair of archives outside chitin.key.
+    // Keep those paths separate from loose MDL/MDX replacements.
+    if (files.count("rims")) {
+        auto rims=list(files.at("rims"),false);
+        for (const char* name:{"mainmenu.rim","mainmenudx.rim"})
+            if (auto it=rims.find(name);it!=rims.end())
+                overrides_.emplace(std::string("rims/")+name,it->second);
+    }
 
     if (files.count("dialog.tlk")) {
         File dialog(files.at("dialog.tlk"));
@@ -228,6 +236,8 @@ bool Resources::has(std::string ref, std::uint16_t type) const {
     ref=lower(std::move(ref));
     if (const auto ext=extension(type))
         if (overrides_.count(ref+"."+ext)) return true;
+    if (ref=="mainmenu"&&(type==2002||type==3008)&&
+        overrides_.count(type==2002?"rims/mainmenu.rim":"rims/mainmenudx.rim"))return true;
     const auto it=index_.find({ref,type});
     return it!=index_.end() && data_.count(archives_[it->second>>20].name)!=0;
 }
@@ -242,6 +252,24 @@ std::vector<std::uint8_t> Resources::read(std::string ref, std::uint16_t type) c
         if (hit != overrides_.end()) {
             File f(hit->second);
             return f.part(0, f.size, limit);
+        }
+    }
+    if (ref=="mainmenu"&&(type==2002||type==3008)) {
+        const auto archive=overrides_.find(type==2002?"rims/mainmenu.rim":"rims/mainmenudx.rim");
+        if (archive!=overrides_.end()) {
+            File file(archive->second);
+            const auto header=file.part(0,120,120);
+            magic(header,"RIM V1.0","Unsupported menu archive version");
+            const auto count=le32(header,12),offset=le32(header,16);
+            check(count&&count<=65536&&offset>=120,"Invalid menu directory");
+            const auto index=file.part(offset,count*32ull,2*MiB);
+            for (std::size_t p=0;p<index.size();p+=32) {
+                if (le32(index,p+16)!=type||field(index,p,16)!=ref)continue;
+                const auto start=le32(index,p+24),size=le32(index,p+28);
+                check(start>=offset+index.size()&&size,"Invalid menu model");
+                return file.part(start,size,limit);
+            }
+            throw std::runtime_error("Missing menu model");
         }
     }
     const auto hit = index_.find({ref,type});

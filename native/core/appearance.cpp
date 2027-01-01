@@ -89,11 +89,14 @@ ModelSpec Appearance::model(const Campaign& game,const Entity& e) const {
         if(id)spec.body=field(props_,id,"modelname");
     } else if(e.kind==ObjectKind::Creature) {
         std::string variation="a";
+        std::string mask;
         int tex=e.texture_variation;
         for(auto item_id:e.inventory) {
             auto held=game.get(item_id);
             if(!held || !held->equipped)continue;
             const auto& item=held->item;
+            if(held->equipped==1 && field(items_,item.base_item,"itemclass")=="i_mask")
+                mask=weapon(item.base_item,item.model_variation);
             if(held->equipped==2) {
                 auto suffix=field(items_,item.base_item,"bodyvar");
                 if(suffix.size()==1 && suffix[0]>='a' && suffix[0]<='j')variation=suffix;
@@ -125,6 +128,7 @@ ModelSpec Appearance::model(const Campaign& game,const Entity& e) const {
             spec.head=field(heads_,head,"head");
             if(!exists(spec.head))spec.head.clear();
             if(!spec.head.empty()) {
+                if(id==e.appearance) spec.mask=mask;
                 const char* column=e.alignment<10?"headtexvvve":e.alignment<20?"headtexvve":
                     e.alignment<30?"headtexve":e.alignment<40?"headtexe":
                     e.alignment>80?"headtexvg":e.alignment>60?"headtexg":nullptr;

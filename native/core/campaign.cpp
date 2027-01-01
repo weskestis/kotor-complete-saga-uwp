@@ -240,7 +240,13 @@ DialogCallbacks Campaign::callbacks() {
     return {
         [this](const std::string& pred){return pred.empty()||run(pred,talk.owner,{leader})!=0;},
         [this](const std::string& action){run(action,talk.owner,{leader});},
-        [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);}
+        [this](const DialogNode& n){if(!n.quest.empty())add_quest(n.quest,n.quest_entry);},
+        [this](const std::string& tag){
+            const auto name=key(tag);
+            if(name=="player")return get(player)!=nullptr;
+            if(name=="owner")return get(talk.owner)!=nullptr;
+            return get(find(tag))!=nullptr;
+        }
     };
 }
 void Campaign::present() {

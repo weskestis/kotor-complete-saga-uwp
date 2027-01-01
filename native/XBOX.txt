@@ -35,10 +35,14 @@ original game and earlier saves in their original location.
 4. Pick New Game. The default choices are playable. Use LB/RB to switch
    pages, the D-pad to edit, Y for recommendations and Menu to start.
    On the Name row use A to type a name and Menu to accept it.
+   Use the right stick to rotate your character. Hold the D-pad to scroll
+   through long lists. Options adjusts sound, vibration and camera speed.
+   Movies replays unlocked cinematics. A or B skips the current movie.
 
 5. Use the left stick to move and the right stick to look. Click the left
    stick for the map and the right stick for actions. Select a target with
-   LB/RB. A interacts or attacks. X attempts security. B cancels an attack.
+   LB/RB. A interacts or attacks. X attempts security on locks or attacks
+   a destructible device. B cancels an attack.
    Left/right switch leader. Up opens the party and X starts level up.
    Down opens the journal. Menu opens pause, save and load.
    In actions, X queues up to four moves. View removes the last move.

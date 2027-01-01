@@ -458,6 +458,32 @@ void test_geometry_pc(const std::filesystem::path& root) {
         }
         check(baked==61916*3 && scene.textures.size()==127 && scene.textures.at("cm_endar").cube);
         check(scene.emitters.size()==12 && scene.lights.size()==134);
+        if(fs::exists(root/"rims"/"mainmenu.rim") && fs::exists(root/"rims"/"mainmenudx.rim") &&
+           fs::exists(root/"TexturePacks"/"swpc_tex_gui.erf")) {
+            const auto title=k1::load_title_scene(db);
+            const auto cam=k1::title_camera(title,16.f/9.f);
+            check(title.vertices.size()==3816 && title.indices.size()==3618*3);
+            check(title.lights.size()==2 && title.emitters.size()==6 && title.textures.count("loadscreen3") &&
+                  title.textures.count("innermenu") && title.textures.count("n_darthmalak01"));
+            check(std::abs(cam.y+6.11356f)<.001f && std::abs(cam.pitch)<.001f && cam.fov==22.5f);
+            const auto& motion=*title.rigs.at(0).motion;
+            check(motion.duration("default")==16.f && title.instances.at(0).loop);
+            k1::MotionState state;
+            std::vector<k1::Bone> start(motion.count()),later(motion.count());
+            motion.sample(title.instances[0],0,state,start.data());
+            motion.sample(title.instances[0],9,state,later.data());
+            float change=0;
+            for(std::size_t j=0;j<motion.count();++j)
+                change=std::max(change,std::abs(start[j].m[0][3]-later[j].m[0][3]));
+            check(change>.01f);
+        }
+        if(db.has("m01aa",3001) && db.has("m01aa_08c",2016)) {
+            check(scene.visibility && scene.visibility->rooms.size()>10);
+            const auto seen=scene.visibility->camera({17.44f,20.1f,0},{1,0,0});
+            check(!seen[1] && !scene.visibility->actor(seen,{39,130,0}));
+            check(scene.visibility->actor(seen,{17,20,-1.3f}) &&
+                  scene.visibility->camera({-10000,0,0},{}).all());
+        }
         std::size_t lit=0,casters=0;
         for(const auto& section:scene.sections) if(section.emission.x>.1f) ++lit;
         for(const auto& lamp:scene.lights) if(lamp.shadow) ++casters;

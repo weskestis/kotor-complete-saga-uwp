@@ -6,6 +6,7 @@
 #include "../media/Decoder.hpp"
 namespace k1 {
 struct Session;
+class Profile;
 class Playback {
     struct Impl;
     std::unique_ptr<Impl> p;
@@ -18,6 +19,9 @@ public:
     void cue(Session& session,const std::string& ref);
     bool command(const ncs::Call& c);
     void stop();
+    void settings(const Profile& preferences);
+    bool replay(Session& session,const std::string& ref,float dt,bool skip);
+    void title(Session& session);
     void pause(bool paused);
     bool speaking() const;
     double speech_length() const;

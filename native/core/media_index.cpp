@@ -35,6 +35,8 @@ MediaIndex::MediaIndex(const Resources& db)
 fs::path MediaIndex::movie(std::string ref) const {
     auto file=find(movies_,ref);
     if(file.empty()&&ref=="5_9")file=find(movies_,"05_9");
+    if(file.empty()&&ref=="05_1")file=find(movies_,"05_1c");
+    if(file.empty()&&ref=="57")file=find(movies_,"56b");
     return file;
 }
 fs::path MediaIndex::speech(std::string ref) const {

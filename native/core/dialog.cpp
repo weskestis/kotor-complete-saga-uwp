@@ -75,8 +75,12 @@ void play(const DialogNode& node, const DialogCallbacks& cb) {
 bool enter(Conversation& c, const Dialog& d, const std::vector<DialogLink>& links,
            const DialogCallbacks& cb) {
     for (const auto& link : links) {
-        if (!enabled(link,cb)) continue;
         const auto& n=d.entries.at(link.index);
+        // A set of alternatives may encode companion interjections solely
+        // by speaker tag, with no explicit conditional script. A single
+        // entry can also be a disembodied voice or a scripted cutaway.
+        if (&link!=&links.back() && !n.speaker.empty() && cb.speaker && !cb.speaker(n.speaker))continue;
+        if (!enabled(link,cb)) continue;
         c.entry=link.index;
         c.active=true;
         play(n,cb);

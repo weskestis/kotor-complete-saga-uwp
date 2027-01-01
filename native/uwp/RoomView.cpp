@@ -77,10 +77,11 @@ void placeActor(Material& data,const Instance& pose) {
 }
 struct Draw {
     UINT start=0, count=0, frames=1, fps=0;
+    UINT areaRoom=0;
     int object=-1;
     Material data;
     Blend blend=Blend::Opaque;
-    bool decal=false;
+    bool decal=false,rigid=false;
     std::array<ID3D11ShaderResourceView*,3> inputs{};
     ID3D11ShaderResourceView* normal=nullptr;
     UINT bumpFrames=1,bumpFps=0;
@@ -180,7 +181,9 @@ Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
     const float farPlane=std::clamp(camera.far_clip,nearPlane+.1f,1000000.f);
     const auto projection = XMMatrixPerspectiveFovRH(fov, aspect, nearPlane, farPlane);
     Frame result{};
-    XMStoreFloat4x4(&result.viewProjection, XMMatrixMultiply(view, projection));
+    const auto offset=XMMatrixTranslation(camera.offsetX,0,0);
+    XMStoreFloat4x4(&result.viewProjection,XMMatrixMultiply(XMMatrixMultiply(view,projection),offset));
+    result.display.z=camera.offsetX;
     XMStoreFloat4(&result.eye, eye);
     XMStoreFloat4(&result.forward, forward);
     result.eye.w=nearPlane;
@@ -219,6 +222,8 @@ struct RoomView::Impl {
     std::vector<Draw> batches;
     std::vector<Instance> instances;
     AreaEnvironment environment;
+    std::shared_ptr<const Visibility> visibility;
+    std::vector<unsigned char> visibleActors;
     std::vector<PointLight> areaLights,restLights;
     std::vector<materials::Illumination> actorLights;
     std::vector<Emitter> emitters,restEmitters;
@@ -376,7 +381,7 @@ struct RoomView::Impl {
             if(draw.object<0 || draw.decal || draw.blend==Blend::Add) continue;
             const auto id=static_cast<UINT>(draw.object);
             const auto& pose=objects[id];
-            if(!pose.visible || !rigs[id].castsShadow || (!pose.stunt && !area.contains(pose.origin,rigs[id].height)))
+            if(!visibleActors[id] || !rigs[id].castsShadow || (!pose.stunt && !area.contains(pose.origin,rigs[id].height)))
                 continue;
             const auto mod=modifier(draw.joint,draw.object);
             if((mod.opacity>=0 ? mod.opacity : draw.data.surfaceMode.x)<.5f) continue;
@@ -394,7 +399,7 @@ struct RoomView::Impl {
         view.shadowSource.w=0;
         ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
     }
-    void animateRooms(float time) {
+    void animateRooms(float time,const Visibility::Mask& seen) {
         for(auto& room:rooms)
             room.cursor.sample(*room.source,time,rows.data()+room.offset);
         for(std::size_t i=0;i<restLights.size();++i) {
@@ -408,6 +413,14 @@ struct RoomView::Impl {
         }
         for(std::size_t i=0;i<emitters.size();++i) {
             const auto& rest=restEmitters[i];
+            auto& effect=emitters[i];
+            const auto owner=static_cast<UINT>(rest.object);
+            if((rest.areaRoom<seen.size() && !seen[rest.areaRoom]) ||
+               (owner<visibleActors.size() && !visibleActors[owner])) {
+                effect.life=0;
+                continue;
+            }
+            effect.life=rest.life;
             UINT index=0;
             if(rest.joint.room) index=row(rest.joint);
             else {
@@ -417,7 +430,6 @@ struct RoomView::Impl {
             }
             const auto mod=modifier(rest.joint,rest.object);
             const auto& node=rows[index];
-            auto& effect=emitters[i];
             effect.origin=node.point(rest.origin);
             auto rotate=[&](Position p){return materials::sub(node.point(p),node.point({}));};
             effect.x=rotate(rest.x);effect.y=rotate(rest.y);effect.z=rotate(rest.z);
@@ -486,12 +498,21 @@ struct RoomView::Impl {
     void render(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,
                 const Frame& view,const std::vector<Instance>& objects) {
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+        Visibility::Mask seen;
+        if(visibility) seen=visibility->camera({view.eye.x,view.eye.y,view.eye.z},
+                                               {view.forward.x,view.forward.y,view.forward.z});
+        else seen.set();
+        for(std::size_t i=0;i<objects.size();++i) {
+            const auto& actor=objects[i];
+            const bool world=actor.stunt || actor.clip.compare(0,3,"cut")==0;
+            visibleActors[i]=actor.visible && (!visibility || world || visibility->actor(seen,actor.origin));
+        }
         for(std::size_t i=0;i<rigs.size();++i) {
-            if(!objects[i].visible || !rigs[i].motion) continue;
+            if(!visibleActors[i] || !rigs[i].motion) continue;
             rigs[i].motion->sample(objects[i],static_cast<float>(elapsed),playback[i],rows.data()+offsets[i]-1);
         }
-        animateRooms(static_cast<float>(elapsed));
-        for(std::size_t i=0;i<objects.size();++i) if(objects[i].visible) {
+        animateRooms(static_cast<float>(elapsed),seen);
+        for(std::size_t i=0;i<objects.size();++i) if(visibleActors[i]) {
             auto center=objects[i].origin;
             center.z+=1;
             if(objects[i].stunt && i<playback.size() && playback[i].absolute.size()>2)
@@ -537,6 +558,7 @@ struct RoomView::Impl {
         const auto& f=view.forward;
         for(std::size_t i=0;i<batches.size();++i) {
             const auto& draw=batches[i];
+            if(!seen[draw.areaRoom] || (draw.object>=0 && !visibleActors[static_cast<UINT>(draw.object)])) continue;
             float opacity=draw.data.surfaceMode.x;
             auto center=draw.center;
             auto radius=draw.radius;
@@ -544,8 +566,9 @@ struct RoomView::Impl {
                 const auto mod=modifier(draw.joint,draw.object);
                 if(mod.opacity>=0) opacity=mod.opacity;
             }
-            if(draw.joint.room) {
-                const auto& node=rows[row(draw.joint)];
+            if(draw.joint.room || draw.rigid) {
+                const auto index=draw.rigid ? offsets[static_cast<UINT>(draw.object)]-1+draw.joint.node : row(draw.joint);
+                const auto& node=rows[index];
                 center=node.point(center);
                 const auto& m=node.m[0];
                 radius*=std::sqrt(m[0]*m[0]+m[1]*m[1]+m[2]*m[2]);
@@ -568,13 +591,13 @@ struct RoomView::Impl {
             const float viewDepth=f.x*x+f.y*y+f.z*z;
             // Room bounds are rigid. Animated actors can move away from their
             // bind-pose sphere, especially a hand, a door or a fallen body.
-            const bool dynamic=draw.object>=0 && draw.data.rotation.w>0;
+            const bool dynamic=draw.object>=0 && draw.data.rotation.w>0 && !draw.rigid;
             if(!dynamic && (viewDepth+radius<view.eye.w || viewDepth-radius>view.forward.w)) continue;
             const auto outside=[&](const DirectX::XMFLOAT4& axis) {
                 const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
                 return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+radius*std::sqrt(size2*(1+size2));
             };
-            if(!dynamic && (outside(view.right) || outside(view.up))) continue;
+            if(!dynamic && ((view.display.z==0 && outside(view.right)) || outside(view.up))) continue;
             if(draw.blend==Blend::Add || draw.blend==Blend::Alpha || opacity<1)
                 transparent.emplace_back(-viewDepth,i);
             else submit(draw);
@@ -683,6 +706,8 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
         check(device->CreateDepthStencilState(&ds,next->transparentDepth.GetAddressOf()),"Cannot set transparent depth");
     }
     next->instances=mesh.instances;
+    next->visibility=mesh.visibility;
+    next->visibleActors.resize(mesh.instances.size());
     next->environment=mesh.environment;
     if(mesh.environment.shadowOpacity>0 && std::any_of(mesh.rigs.begin(),mesh.rigs.end(),
         [](const Geometry::Rig& rig){return rig.castsShadow;})) {
@@ -715,11 +740,13 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
                 throw std::runtime_error("Invalid room mesh section");
             Draw draw;
             draw.start=part.start; draw.count=part.count;
+            draw.areaRoom=part.areaRoom<=512 ? part.areaRoom : 0;
             draw.object=part.object;
             draw.joint=part.joint;
             draw.scrollU=part.scrollU;draw.scrollV=part.scrollV;
             draw.jitter=part.jitter;draw.jitterSpeed=part.jitterSpeed;
             draw.data.surfaceMode.z=part.fog ? 1.f : 0.f;
+            draw.data.surfaceMode.w=part.cockpit && part.background ? 1.f : 0.f;
             draw.data.emission={part.emission.x,part.emission.y,part.emission.z,part.cockpit ? 1.f : 0.f};
             draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
             if(draw.object>=0) draw.data.rotation.w=static_cast<float>(next->offsets[static_cast<UINT>(draw.object)]);
@@ -760,9 +787,19 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             draw.data.surfaceMode.x=part.opacity;
             draw.data.tint={part.tint.x,part.tint.y,part.tint.z,float(static_cast<int>(draw.blend))};
             Position lo=mesh.vertices[mesh.indices[at]],hi=lo;
+            const auto actor=static_cast<UINT>(draw.object);
+            const auto* rig=actor<mesh.rigs.size() ? &mesh.rigs[actor] : nullptr;
+            draw.rigid=rig && rig->motion && draw.joint.node<rig->motion->count();
             const auto end=at+part.count;
             while(at<end) {
-                const auto& p=mesh.vertices[mesh.indices[at++]];
+                const auto index=mesh.indices[at++];
+                if(draw.rigid) {
+                    const auto& weights=rig->motion->influences();
+                    const auto local=index-rig->first;
+                    draw.rigid=local<weights.size() && weights[local].weights[0]==1.f &&
+                               weights[local].nodes[0]==draw.joint.node;
+                }
+                const auto& p=mesh.vertices[index];
                 lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
                 hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
             }

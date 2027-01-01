@@ -21,6 +21,9 @@ void test_inventory_pc(const fs::path&);
 void test_save_pc(const fs::path&);
 void test_campaign_pc(const fs::path&);
 void test_bitmaps();
+void test_profile(const fs::path&);
+void test_menu_pc(const fs::path&);
+void test_endings_pc(const fs::path&);
 void test_story_pc(const fs::path&,const fs::path&);
 void test_controller_pc(const fs::path&);
 void test_minigames_pc(const fs::path&);
@@ -103,7 +106,7 @@ int main(int argc,char** argv) {
     try {
         test_resources(); test_module(); test_geometry(); test_rules(); test_walk();test_dialog();test_ncs();test_bitmaps();test_pazaak();
         Temp tmp;
-        test_install(tmp.path);
+        test_install(tmp.path);test_profile(tmp.path);
         auto bad=tmp.path/"invalid.pack";
         std::ofstream(bad,std::ios::binary).write("K1PC0002\x33\x00\x00\x00\x01",13);
         bool rejected=false;
@@ -111,7 +114,10 @@ int main(int argc,char** argv) {
         require(rejected && !fs::exists(tmp.path/"bad"),"Incomplete pack accepted or not cleaned");
         if(argc>=2) {test_private(argv[1]);test_geometry_pc(argv[1]);test_walk_pc(argv[1]);test_dialog_pc(argv[1]);test_ncs_pc(argv[1]);
             test_chargen_pc(argv[1]);test_effects_pc(argv[1]);test_inventory_pc(argv[1]);test_campaign_pc(argv[1]);test_progression_pc(argv[1]);test_save_pc(argv[1]);test_pazaak_pc(argv[1]);test_controller_pc(argv[1]);test_minigames_pc(argv[1]);test_navigation_pc(argv[1]);test_automap_pc(argv[1]);test_gui_pc(argv[1]);test_combat_view_pc(argv[1]);test_upgrade_pc(argv[1]);test_galaxy_pc(argv[1]);}
-        if(argc>=4&&std::string(argv[3])=="--story")test_story_pc(argv[1],tmp.path);
+        if(argc>=4&&std::string(argv[3])=="--story"){
+            test_menu_pc(argv[1]);test_story_pc(argv[1],tmp.path);
+            test_endings_pc(argv[1]);
+        }
         if(argc>=3) {
             k1::unpack_pc(argv[2],tmp.path/"small");
             test_private(tmp.path/"small");

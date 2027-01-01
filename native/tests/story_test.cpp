@@ -16,8 +16,14 @@ struct Replay {
     Campaign& g;
     Control pad;
     unsigned films=0;
+    Credits credits;
+    bool roll=false,ended=false;
     explicit Replay(Session& s):session(s),g(*s.game),pad(s) {
         g.interface_command=[this](const ncs::Call& c){
+            if(c.name=="StartCreditSequence"){roll=credits.begin(*g.db,c);return roll;}
+            if(c.name=="IsCreditSequenceInProgress")return credits.active();
+            if(c.name=="EndGame"){ended=!c.args.at(0).i;return true;}
+            if(c.name=="GetLoadFromSaveGame")return false;
             if(pad.handle(c))return true;
             return c.name=="SetDialogPlaceableCamera"||c.name=="DoSinglePlayerAutoSave"||
                 c.name=="SetLockHeadFollowInDialog"||c.name=="SetLockOrientationInDialog"||
@@ -33,6 +39,8 @@ struct Replay {
     }
     void frame(Buttons input={}){
         // The external video player consumes a film before the next game tick.
+        if(ended)return;
+        if(credits.active()){credits.tick(.05f);g.tick(.05f);return;}
         if(!g.movies.empty()){++films;g.movies.pop_front();}
         else pad.step(input,.05f);
         check(pad.panel!=Panel::Dead,"party defeated");
@@ -104,6 +112,28 @@ struct Replay {
         g.save(path);
         std::cout<<"Controller checkpoint "<<g.code<<", level "<<g.get(g.player)->level()
                  <<", "<<g.get(g.player)->xp<<" XP\n"<<std::flush;
+    }
+    void use(Id item){
+        if(!g.get(item)||g.busy()||pad.panel!=Panel::Play)return;
+        press(&Buttons::y);
+        if(pad.panel!=Panel::Inventory)return;
+        auto it=std::find(pad.list.begin(),pad.list.end(),item);
+        if(it!=pad.list.end()){
+            auto steps=it-pad.list.begin();
+            while(steps-->0)press(&Buttons::down);
+            press(&Buttons::x);
+        }
+        if(pad.panel==Panel::Inventory)press(&Buttons::b);
+    }
+    void cast(int power){
+        if(g.busy()||pad.panel!=Panel::Play)return;
+        press(&Buttons::powers);
+        if(pad.panel!=Panel::Abilities)return;
+        auto it=std::find_if(pad.moves.begin(),pad.moves.end(),[&](auto& v){return v.power&&v.id==power;});
+        if(it==pad.moves.end()){press(&Buttons::b);return;}
+        auto steps=it-pad.moves.begin();
+        while(steps-->0)press(&Buttons::down);
+        accept();
     }
     void first_area(){
         wait(520);
@@ -182,4 +212,105 @@ void test_story_pc(const std::filesystem::path& root,const std::filesystem::path
     s.resume(slot);
     if(s.game->code!="tar_m02aa"||s.game->get(Campaign::player)->level()!=2)
         throw std::runtime_error("Story save lost party progress");
+}
+
+
+// Isolated encounter fixture. The player, gear and prior campaign choice
+// are staged here. From room entry on, use ordinary controller inputs,
+// including shield activations, healing, Force powers and dialogue.
+void test_endings_pc(const std::filesystem::path& root){
+    using namespace k1;
+    for(int choice:{1,2}){
+        auto s=load_session(root);
+        Chargen c(*s.database,s.rules);
+        s.hero=c.hero;s.choice=c.choice;
+        s.game=std::make_unique<Campaign>(s.database,load_module(root,"sta_m45ad",s.database.get()),
+                                          c.hero,s.rules.choices.at(c.choice),"Tester",c.appearance());
+        auto& g=*s.game;
+        g.code="sta_m45ad";
+        auto& pc=*g.get(g.player);
+        c.apply(pc);
+        g.story.numbers["g_finalchoice"]=choice;
+        g.growth.grant_xp(g,190000);
+        auto level=[&]{
+            LevelChoice manual;manual.ability=Str;
+            auto options=g.growth.options(g,pc,-1,manual);
+            for(int i=0;i<4&&options.feat_count;i++){
+                bool added=false;
+                for(auto id:{3,9,85,36,50,17,83,84,123,124,11,91,53}){
+                    if(std::any_of(options.feats.begin(),options.feats.end(),[&](auto& feat){return feat.id==id;})){
+                        manual.feats.push_back(id);added=true;break;
+                    }
+                }
+                if(!added)break;
+                options=g.growth.options(g,pc,-1,manual);
+            }
+            for(int i=0;i<5&&options.power_count;i++){
+                bool added=false;
+                for(auto id:{8,34,37,42,40,22,33,36,10,28,41,20,18,19,4}){
+                    if(std::any_of(options.powers.begin(),options.powers.end(),[&](auto& spell){return spell.id==id;})){
+                        manual.powers.push_back(id);added=true;break;
+                    }
+                }
+                if(!added)break;
+                options=g.growth.options(g,pc,-1,manual);
+            }
+            return g.growth.level_up(g,pc,-1,manual)||g.growth.level_up(g,pc);
+        };
+        while(pc.level()<8&&level()){}
+        g.growth.grant_jedi(g,pc,3);
+        while(pc.level()<20&&level()){}
+        if(pc.level()!=20)throw std::runtime_error("Encounter fixture level");
+        pc.alignment=choice==1?5:95;
+        auto equip=[&](const char* ref,int slot){
+            auto id=g.add_item(g.player,ref);
+            g.equip(g.player,id,slot);
+            if(!id||g.get(id)->equipped!=unsigned(slot))throw std::runtime_error(std::string("Encounter fixture equipment ")+ref);
+            return id;
+        };
+        equip("g_w_lghtsbr01",16);equip("g_w_shortsbr01",32);equip(choice==1?"g_a_mstrrobe06":"g_a_mstrrobe07",2);
+        equip("g_i_gauntlet07",8);equip("g_i_belt012",1024);equip(choice==1?"g_i_mask15":"g_i_mask22",1);
+        auto shield=equip("g_i_frarmbnds09",128);
+        auto heal=g.add_item(g.player,"g_i_medeqpmnt03",45);
+        auto str=g.add_item(g.player,"g_i_adrnaline004",6);
+        auto dex=g.add_item(g.player,"g_i_adrnaline005",6);
+        auto shot=g.add_item(g.player,"g_i_cmbtshot003",6);
+        g.begin();s.refresh(true);
+        Replay r(s);
+        auto boss=r.find("sta_45darthMalak");
+        r.wait(41);r.interact("k45_door_malak",260);r.forward(49);r.wait(350);
+        r.use(str);r.use(dex);r.use(shot);r.use(shield);r.cast(37);r.wait(61);
+        r.approach(boss);r.wait(6);
+        double lastStim=-100,lastSpeed=-100,lastShield=-100,lastHeal=-100;
+        for(int round=0;round<800&&!r.ended&&!r.roll;++round){
+            auto enemy=g.get(boss);
+            if(g.code=="sta_m45ad"&&enemy&&!enemy->dying&&!g.busy()&&!g.restricted&&
+               r.pad.panel==Panel::Play){
+                if(pc.hp<160&&g.get(heal)&&g.now-lastHeal>1){
+                    r.use(heal);lastHeal=g.now;
+                }else if(g.reputation(&pc,enemy)<=10||pc.target==boss||enemy->target==pc.id){
+                    if(g.now-lastShield>12&&g.get(shield)){r.use(shield);lastShield=g.now;}
+                    if(g.now-lastStim>110&&g.get(str)){
+                        r.use(str);r.use(dex);r.use(shot);lastStim=g.now;
+                    }
+                    if(!g.magic.stats(pc.id).attacks&&g.now-lastSpeed>8&&pc.force>=g.magic.cost(g,pc,37)){
+                        r.cast(37);lastSpeed=g.now;r.wait(58);
+                    }else if(!pc.target){
+                        r.approach(boss);
+                        if(!g.busy()&&g.get(boss)){
+                            r.face(boss);
+                            if(r.pad.target==boss&&!g.busy())r.accept();
+                        }
+                    }
+                }
+            }
+            r.wait(30);
+        }
+        r.wait(8000);
+        r.check(g.story.flags["sta_malak_dead"]&&g.story.numbers["k_end_malak_jedi_used"]==8,
+                "Encounter did not finish all phases");
+        r.check(r.ended&&r.roll&&r.films>=2&&g.code==(choice==1?"stunt_55a":"stunt_57"),"Ending handoff");
+        r.check(g.faults.empty()&&g.missing.empty(),"Unhandled ending command");
+        std::cout<<"Isolated ending "<<choice<<" reached credits and EndGame, movies "<<r.films<<"\n"<<std::flush;
+    }
 }
