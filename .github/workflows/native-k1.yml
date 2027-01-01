@@ -2,7 +2,7 @@ name: K1 Native Lab x64
 on:
   workflow_dispatch:
   push:
-    branches: ['codex/k1-native-x64']
+    branches: ['codex/k1-native-x64', 'codex/k1-native-series-x']
     paths: ['native/**', '.github/workflows/native-k1.yml']
 
 permissions:

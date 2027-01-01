@@ -593,13 +593,16 @@ struct Program final:Motion {
                     m[1][3]+=(target.y-m[1][3])*travel;
                     m[2][3]+=(target.z-m[2][3])*travel+.8f*travel*(1.f-travel);
                 }
-                if(i==head && !pose.stunt && pose.headYaw!=0 && std::isfinite(pose.headYaw)) {
-                    // Rotate around the actor's up axis at the evaluated
-                    // neck pivot. Facial channels inherit this rotation.
+                if(i==head && !pose.stunt && (pose.headYaw!=0 || pose.headPitch!=0) &&
+                   std::isfinite(pose.headYaw) && std::isfinite(pose.headPitch)) {
+                    // Pitch about local right before turning about up. Only
+                    // rotate the basis so the neck pivot stays on the body.
                     const auto c=std::cos(pose.headYaw),s=std::sin(pose.headYaw);
+                    const auto cp=std::cos(pose.headPitch),sp=std::sin(pose.headPitch);
                     auto& m=state.absolute[i].m;
                     for(int k=0;k<3;++k) {
-                        const auto x=m[0][k],y=m[1][k];
+                        const auto x=m[0][k],y=cp*m[1][k]-sp*m[2][k];
+                        m[2][k]=sp*m[1][k]+cp*m[2][k];
                         m[0][k]=c*x+s*y;
                         m[1][k]=c*y-s*x;
                     }

@@ -16,14 +16,22 @@ float characterShadow(float3 world)
     float edge = max(abs(projected.x),abs(projected.y));
     if (edge > 1 || projected.z < 0 || projected.z > 1) return 1;
     float2 uv = projected.xy * float2(.5,-.5) + .5;
-    float depth = projected.z - .001;
-    // Four bilinear comparisons for a small penumbra across the floor.
-    float2 d = float2(.0007,.0007);
+    // Each depth unit represents 32 metres in shadowClip. Find the closest
+    // caster across this texel footprint. Uncovered floor and distant decks
+    // need no comparison taps. Keep the contact bias under a centimetre.
+    float4 block = shadowMap.GatherRed(clampSampler,uv);
+    float nearest = min(min(block.x,block.y),min(block.z,block.w));
+    float separation = 32 * (projected.z - nearest);
+    [branch] if (separation <= .006 || separation >= 7) return 1;
+    float depth = projected.z - .006 / 32;
+    // Retain crisp foot contact, softening silhouettes above the floor.
+    float2 d = lerp(.00018,.00087,saturate(separation*.65));
     float lit = shadowMap.SampleCmpLevelZero(shadowSampler,uv-d,depth);
     lit += shadowMap.SampleCmpLevelZero(shadowSampler,uv+d,depth);
     lit += shadowMap.SampleCmpLevelZero(shadowSampler,uv+float2(d.x,-d.y),depth);
     lit += shadowMap.SampleCmpLevelZero(shadowSampler,uv+float2(-d.x,d.y),depth);
-    return 1 - (1 - .25 * lit) * shadowSource.z * saturate((1-edge)*6);
+    float floorWeight = 1 - smoothstep(3.5,7.0,separation);
+    return 1 - (1 - .25 * lit) * shadowSource.z * saturate((1-edge)*6) * floorWeight;
 }
 
 float3 localLight(float3 world, float3 n, float4 source, float4 color)
@@ -58,6 +66,12 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         if (features.w > 0) base = colorTexture.Sample(clampSampler, uvw);
         else base = colorTexture.Sample(repeatSampler, uvw);
     }
+    // The depth-only pass binds this shader only for masked materials.
+    // Test the same texture slice and animated UVs as the main pass.
+    [branch] if (shadowSource.w > 0) {
+        clip(base.a - .5);
+        return 0;
+    }
     [branch] if (surfaceMode.y > 0) return base * spriteColor;
     if (dot(normal, normal) > .0001) n = normalize(normal);
     if (dot(n, viewer) < 0) n = -n;
@@ -89,10 +103,18 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     {
         // Movable meshes do not include baked lightmap coordinates.
         float3 viewDir = viewer * rsqrt(max(dot(viewer,viewer), .001));
-        float key = saturate(dot(n, normalize(float3(-.35,-.24,.75) + .35*viewDir)));
-        light = float3(.54,.57,.60) * atmosphere.xyz + key * float3(.66,.65,.60) + .18*saturate(dot(viewDir,n));
+        float3 overhead = shadowSource.z > 0 ? float3(shadowSource.xy,1) : float3(-.42,-.25,1);
+        float key = saturate(dot(n, normalize(overhead + .38*viewDir)));
+        float3 ambient = lerp(float3(.45,.44,.42),float3(.63,.70,.78),.5+.5*n.z);
+        light = ambient * atmosphere.xyz + key * float3(.66,.65,.60) + .18*saturate(dot(viewDir,n));
         float3 local = localLight(world,n,lights[0],lights[1]) + localLight(world,n,lights[2],lights[3]);
         light = light * (1 - .3*saturate(max(local.r,max(local.g,local.b)))) + local;
+        // Keep cloth and face textures readable in overlapping key lights.
+        // Apply one shoulder to RGB, before emissive equipment and weapons.
+        float3 diffuse = base.rgb * tint.rgb * light;
+        float peak = max(diffuse.r,max(diffuse.g,diffuse.b));
+        float excess = max(0, peak - .82);
+        light *= 1 - (excess * excess) / ((.18 + excess) * max(.82,peak));
     }
     [branch] if (shadowSource.z > 0 && rotation.z == 0 && n.z > .15)
         light *= characterShadow(world);

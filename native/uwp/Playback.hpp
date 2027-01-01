@@ -25,6 +25,8 @@ public:
     void pause(bool paused);
     bool speaking() const;
     double speech_length() const;
+    const std::string& speech_ref() const;
+    float speech_level() const;
     float speech_time(float fallback) const;
     const media::Picture* picture() const;
     const std::string& warning() const;

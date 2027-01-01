@@ -227,7 +227,10 @@ void Campaign::tick_combat(float dt) {
         }
         e.stealth=false;
         auto strike=[&](const WeaponStats& weapon,bool offhand) {
-            if(!get(t->id)||t->dying||e.dying||e.removed)return;
+            // A damage callback can stop a duel, open a dialogue or swap
+            // opponents. Do not deliver the rest of a flurry to the old one.
+            if(!get(t->id)||t->dying||e.dying||e.removed||e.target!=t->id||
+               !t->active||!e.active||(!staged&&busy()))return;
             const int str=mod(e.abilities[Str]+w.abilities[Str]+buff.abilities[Str]);
             const auto aim=mod(e.abilities[Dex]+w.abilities[Dex]+buff.abilities[Dex]);
             const bool saber=weapon.base_item>=8&&weapon.base_item<=10;
@@ -255,8 +258,10 @@ void Campaign::tick_combat(float dt) {
                     int value=weapon.flat+buff.damage;
                     for(int i=0;i<weapon.dice;++i)value+=roll(weapon.die);
                     for(auto [num,sides]:weapon.bonus_dice)for(int i=0;i<num;++i)value+=roll(sides);
-                    value=defense.resist(std::max(1,value),weapon.damage_type);
-                    value=magic.absorb(t->id,value,weapon.damage_type);
+                    // The bolt returns to its source. Only the original
+                    // shooter's resistance and shield can absorb that hit.
+                    value=w.resist(std::max(1,value),weapon.damage_type);
+                    value=magic.absorb(id,value,weapon.damage_type);
                     if(attack_event)attack_event(t->id,id,1,true,false);
                     damage(id,adjusted_damage(id,value),t->id,weapon.damage_type);
                 }

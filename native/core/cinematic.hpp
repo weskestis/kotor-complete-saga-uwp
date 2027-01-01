@@ -48,6 +48,10 @@ public:
     // Keys are case-insensitive DLG tags, including PLAYER.
     bool actor(std::string participant,float elapsed,Instance& out,const Motion* rig=nullptr) const;
     bool speak(float elapsed,Instance& speaker) const;
+    // The media lookup may use a different resource from the DLG sound.
+    // Sample the original PCM before applying the user's volume control.
+    void set_voice(const std::string& decoded,float seconds,float level);
+    static float gaze(float distance,float eyeDifference) noexcept;
     std::uint32_t listener(std::uint32_t speaker,std::uint32_t explicitListener,
                            std::uint32_t leader,std::uint32_t owner);
     void perform(std::string participant,bool owner,bool speaking,bool listening,
@@ -68,6 +72,9 @@ private:
     struct Lips;
     std::shared_ptr<const Lips> lips_;
     std::string voice_;
+    std::string decoded_;
+    float voiceSeconds_=0,voiceLevel_=0;
+    bool hasCaption_=false,playbackKnown_=false;
     RoomCamera view_{};
     Cue shot_;
     float length_=0;

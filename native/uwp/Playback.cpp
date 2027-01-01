@@ -2,6 +2,7 @@
 #include "Playback.hpp"
 #include "profile.hpp"
 #include "session.hpp"
+#include "voice_level.hpp"
 #include <Windows.h>
 #include <xaudio2.h>
 #include <wrl/client.h>
@@ -86,6 +87,10 @@ public:
         XAUDIO2_VOICE_STATE state{};
         voice->GetState(&state,0);
         return double(state.SamplesPlayed)/hz;
+    }
+    float level() const {
+        if(buffers.empty() || !active())return 0;
+        return voice_level(buffers.front()->samples,hz,nch,position());
     }
     void pitch(float factor){if(voice)voice->SetFrequencyRatio(std::clamp(factor,.05f,4.f));}
     void volume(float gain){if(voice)voice->SetVolume(gain);}
@@ -178,6 +183,7 @@ struct Playback::Impl {
     using Clock=std::chrono::steady_clock;
     Clock::time_point last{};
     double time=0, speech=0;
+    std::string spoken_ref;
     bool eof=false,paused=false;
     std::uint64_t line=0;
     Impl(){
@@ -197,13 +203,14 @@ struct Playback::Impl {
     void stop() {
         end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
         cues.clear();
-        area.clear();line=0;speech=0;credits=carry_score=false;
+        area.clear();line=0;speech=0;spoken_ref.clear();credits=carry_score=false;
         loops.clear();battle_override=false;dialogCue=false;background=environment=true;volume=1;
     }
     bool advance(const std::filesystem::path& name,float dt){
         if(!film){
             loops.clear();
-            film=std::make_unique<media::Movie>(name);voice.clear();track.volume(0);ambient.volume(0);
+            film=std::make_unique<media::Movie>(name);voice.clear();speech=0;spoken_ref.clear();
+            track.volume(0);ambient.volume(0);
             for(auto& f:fx)f.clear();
         }else{
             // The game loop caps dt for simulation stability. The mixer
@@ -295,7 +302,7 @@ struct Playback::Impl {
     void say(Session& session){
         auto& d=session.game->talk;
         if(line==d.revision)return;
-        line=d.revision;speech=0;voice.clear();
+        line=d.revision;speech=0;spoken_ref.clear();voice.clear();
         if(!d.cursor.active||!engine)return;
         const auto& e=d.line();
         auto tlk=e.text_ref==0xffffffffu?std::string{}:session.database->sound(e.text_ref);
@@ -303,14 +310,20 @@ struct Playback::Impl {
             if(ref.empty())continue;
             auto path=session.media->speech(ref);
             if(path.empty())continue;
-            auto pcm=media::decode_sound(path);speech=pcm.seconds();
-            voice.submit(engine.Get(),std::move(pcm),speech_gain);return;
+            auto pcm=media::decode_sound(path);
+            const auto duration=pcm.seconds();
+            voice.submit(engine.Get(),std::move(pcm),speech_gain);
+            speech=duration;spoken_ref=ref;return;
         }
         if(!d.voice.empty()){
             auto data=session.media->sound(*session.database,d.voice);
             if(!data.empty()){
-                auto pcm=media::decode_sound(std::move(data));speech=pcm.seconds();
+                // DLG sound also carries incidental cues such as footsteps
+                // and console noises. They hold the line but never drive lips.
+                auto pcm=media::decode_sound(std::move(data));
+                const auto duration=pcm.seconds();
                 voice.submit(engine.Get(),std::move(pcm),speech_gain);
+                speech=duration;
             }
         }
     }
@@ -362,6 +375,8 @@ void Playback::pause(bool pause){
 }
 bool Playback::speaking()const{return p->voice.active();}
 double Playback::speech_length()const{return p->speech;}
+const std::string& Playback::speech_ref()const{return p->spoken_ref;}
+float Playback::speech_level()const{return p->spoken_ref.empty()?0.f:p->voice.level();}
 float Playback::speech_time(float fallback)const{
     const auto position=p->voice.position();
     if(position<0 || p->speech<=0)return fallback;

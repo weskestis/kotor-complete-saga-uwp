@@ -72,6 +72,98 @@ void test_campaign_pc(const std::filesystem::path& root) {
         g.dispatch(call);
         require(g.pending()==before+2,"Distinct queued conversation lost");
     }
+    {
+        // Both sides already have each other selected when a hostility
+        // script switches a combatant to the neutral faction.
+        const auto origin=rules.choices.front();
+        auto hero=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+        Campaign g(db,Module{},hero,origin,"Test",look.player(origin.profession,origin.gender));
+        g.begin();
+        ObjectSpawn actor;actor.hp=actor.max_hp=100;actor.faction=1;
+        auto& enemy=g.entities.at(g.add(actor));
+        auto& bystander=g.entities.at(g.add(actor));
+        auto& pc=g.entities.at(g.player);
+        using V=ncs::Value;
+        auto call=[&](std::string_view name,std::vector<V> args) {
+            auto id=g.actions.find(name);
+            require(id>=0,"Missing campaign test command");
+            const auto& meta=g.actions.at(static_cast<std::size_t>(id));
+            ncs::Call c;
+            c.self=g.player;c.name=meta.name;c.result=meta.result;
+            c.id=static_cast<std::uint16_t>(id);c.args=std::move(args);c.supplied=c.args.size();
+            return g.dispatch(c);
+        };
+        g.attack(pc.id,enemy.id);
+        bystander.target=pc.id;
+        call("ChangeToStandardFaction",{V::obj(enemy.id),V::integer(5)});
+        require(!pc.target&&!enemy.target&&bystander.target==pc.id,"Mutual attack survived scripted truce");
+        bystander.target=0;
+        require(g.can_save()&&!call("GetLastHostileActor",{V::obj(pc.id)}).object&&
+                call("GetLastAttacker",{V::obj(pc.id)}).object==enemy.id,"Neutral actor blocked saving or dialogue");
+        call("ChangeToStandardFaction",{V::obj(enemy.id),V::integer(1)});
+        g.attack(pc.id,enemy.id);
+        call("ChangeToStandardFaction",{V::obj(enemy.id),V::integer(1)});
+        require(pc.target==enemy.id&&enemy.target==pc.id&&!g.can_save(),"Still-hostile target lost");
+        call("AdjustReputation",{V::obj(enemy.id),V::obj(pc.id),V::integer(50)});
+        require(g.can_save()&&!pc.target&&!enemy.target,"Reputation change left one side attacking");
+
+        // A reflected bolt must strike the shooter's own shield. Give the
+        // defender an overwhelming opposed roll to make this deterministic.
+        bystander.active=false;
+        call("ChangeToStandardFaction",{V::obj(enemy.id),V::integer(1)});
+        enemy.pose=pc.pose;enemy.pose.x+=4;enemy.pose.dir_x=-1;enemy.pose.dir_y=0;
+        enemy.feats={55};enemy.cooldown=3;
+        g.add_item(pc.id,"g_w_blstrpstl001",1,16);
+        g.add_item(enemy.id,"g_w_lghtsbr01",1,16);
+        auto apply=[&](Id who,V effect){
+            call("ApplyEffectToObject",{V::integer(2),effect,V::obj(who),V::real(0)});
+        };
+        apply(enemy.id,call("EffectBlasterDeflectionIncrease",{V::integer(100)}));
+        for(auto id:{pc.id,enemy.id})apply(id,call("EffectTemporaryHitpoints",{V::integer(40)}));
+        require(g.gear.stats(g,enemy).can_deflect&&g.magic.stats(enemy.id).deflection==100,
+                "Reflection fixture missing saber training");
+        g.attack(pc.id,enemy.id);
+        g.tick(.05f);
+        require(pc.last_attack_result==9&&g.magic.stats(pc.id).temporary_hp<40&&
+                g.magic.stats(enemy.id).temporary_hp==40,"Reflected shot charged the wrong shield");
+    }
+    {
+        // Opening another character's door must not borrow the player's
+        // security skill, consume their key, or report the player as opener.
+        auto origin=rules.choices.front();
+        auto hero=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+        Campaign g(db,Module{},hero,origin,"Test",look.player(origin.profession,origin.gender));
+        g.begin();
+        ObjectSpawn npc;npc.hp=npc.max_hp=10;npc.faction=5;
+        auto actor=g.add(npc);
+        auto key=g.add_item(g.player,"g_i_medeqpmnt01");
+        require(g.get(key)&&!g.get(key)->tag.empty(),"Missing key fixture");
+        ObjectSpawn gate;gate.kind=ObjectKind::Door;gate.locked=gate.key_required=gate.remove_key=true;
+        gate.key_name=g.get(key)->tag;
+        auto& door=g.entities.at(g.add(gate));
+        using V=ncs::Value;
+        auto act=[&](std::string_view name){
+            ncs::Call c;c.name=name;c.self=actor;c.id=static_cast<std::uint16_t>(g.actions.find(name));
+            c.args={V::obj(door.id)};
+            g.dispatch(c);g.tick(.05f);
+        };
+        act("ActionOpenDoor");
+        require(door.locked&&!door.open&&g.get(key)&&g.get(key)->owner==g.player,"NPC borrowed party key");
+        g.transfer(key,actor,true);
+        act("ActionOpenDoor");
+        require(!door.locked&&door.open&&!g.get(key)&&door.last_user==actor,"NPC failed to use own key");
+        act("ActionCloseDoor");
+        require(!door.open&&door.last_user==actor,"Wrong scripted door closer");
+        door.key_name.clear();door.key_required=false;door.open_dc=30;
+        g.get(g.player)->skills[6]=30;
+        act("ActionLockObject");
+        act("ActionUnlockObject");
+        require(door.locked,"NPC borrowed party security");
+        g.get(actor)->skills[6]=30;
+        g.get(g.player)->skills[6]=0;
+        act("ActionUnlockObject");
+        require(!door.locked&&door.last_user==actor&&g.faults.empty(),"NPC security skill ignored");
+    }
     unsigned routes=0;
     for(auto origin:rules.choices){
         for(int branch=0;branch<2;++branch) {

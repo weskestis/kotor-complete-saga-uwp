@@ -72,11 +72,31 @@ struct Material {
     XMFLOAT4 field{0,0,0,-1},fieldUV{1,1,0,0};
 };
 static_assert(sizeof(Material)==240 && sizeof(materials::Vertex)==64);
-void placeActor(Material& data,const Instance& pose) {
-    data.translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
-    data.rotation.x=std::cos(pose.yaw);
-    data.tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
-}
+// A model can have dozens of sections. Compute its angles once, then use
+// the exact same basis for CPU culling, the shadow pass and the color pass.
+struct Placement {
+    XMFLOAT4 translation{},tilt{};
+    float cosine=1;
+
+    void update(const Instance& pose) {
+        translation={pose.origin.x,pose.origin.y,pose.origin.z+pose.lift,std::sin(pose.yaw)};
+        cosine=std::cos(pose.yaw);
+        tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
+    }
+    void apply(Material& data) const {
+        data.translation=translation;
+        data.rotation.x=cosine;
+        data.tilt=tilt;
+    }
+    Position world(Position p) const {
+        if(tilt.y!=0 || tilt.w!=0 || tilt.x!=1.f || tilt.z!=1.f) {
+            const float h=p.z*tilt.z+p.x*tilt.w;
+            p={p.x*tilt.z-p.z*tilt.w,p.y*tilt.x-h*tilt.y,p.y*tilt.y+h*tilt.x};
+        }
+        return {translation.x+cosine*p.x+translation.w*p.y,
+                translation.y+cosine*p.y-translation.w*p.x,translation.z+p.z};
+    }
+};
 struct Draw {
     UINT start=0, count=0, frames=1, fps=0;
     UINT areaRoom=0;
@@ -92,6 +112,17 @@ struct Draw {
     float radius=0;
     RoomJoint joint{};
     materials::SkinBounds skin;
+
+    void textureFrame(Material& material,double elapsed) const {
+        if(frames>1) material.rotation.y=float(std::uint64_t(elapsed*fps)%frames);
+        if(bumpFrames>1) material.bump.y=float(std::uint64_t(elapsed*bumpFps)%bumpFrames);
+        if(scrollU!=0 || scrollV!=0 || jitter!=0) {
+            const float time=static_cast<float>(elapsed);
+            const float phase=time*jitterSpeed*6.2831853f;
+            material.offsetUV.x=scrollU*time+jitter*std::sin(phase);
+            material.offsetUV.y=scrollV*time+jitter*std::sin(phase*1.34f);
+        }
+    }
 };
 
 ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const Texture& image) {
@@ -122,8 +153,19 @@ ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const Texture& imag
         }
     }
     if(offset!=image.pixels.size()) throw std::runtime_error("Unexpected texture mip data");
+    // Preserve every supplied PC mip level. Opaque RGBA replacements (in
+    // particular single-level TGA images) would otherwise shimmer on floors
+    // and distant surfaces. Leave masks, decals, atlases and BC data alone.
+    const bool generate=image.levels==1 && image.slices==1 && image.blend==Blend::Opaque &&
+        image.format==PixelFormat::RGBA && !image.decal && std::min(image.width,image.height)>=8;
+    if(generate) {
+        desc.MipLevels=0;
+        desc.BindFlags|=D3D11_BIND_RENDER_TARGET;
+        desc.MiscFlags|=D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        desc.Usage=D3D11_USAGE_DEFAULT;
+    }
     ComPtr<ID3D11Texture2D> texture;
-    check(device->CreateTexture2D(&desc,sources.data(),texture.GetAddressOf()),"Cannot create PC texture");
+    check(device->CreateTexture2D(&desc,generate?nullptr:sources.data(),texture.GetAddressOf()),"Cannot create PC texture");
     D3D11_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format=desc.Format;
     if(image.cube) {
@@ -131,11 +173,17 @@ ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const Texture& imag
         view.TextureCube.MipLevels=image.levels;
     } else {
         view.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-        view.Texture2DArray.MipLevels=image.levels;
+        view.Texture2DArray.MipLevels=generate ? UINT(-1) : image.levels;
         view.Texture2DArray.ArraySize=image.slices;
     }
     ComPtr<ID3D11ShaderResourceView> input;
     check(device->CreateShaderResourceView(texture.Get(),&view,input.GetAddressOf()),"Cannot bind PC texture");
+    if(generate) {
+        ComPtr<ID3D11DeviceContext> context;
+        device->GetImmediateContext(context.GetAddressOf());
+        context->UpdateSubresource(texture.Get(),0,nullptr,sources.front().pSysMem,sources.front().SysMemPitch,0);
+        context->GenerateMips(input.Get());
+    }
     return input;
 }
 
@@ -232,6 +280,7 @@ struct RoomView::Impl {
     AreaEnvironment environment;
     std::shared_ptr<const Visibility> visibility;
     std::vector<unsigned char> visibleActors;
+    std::vector<Placement> placement;
     std::vector<PointLight> areaLights,restLights;
     std::vector<materials::Illumination> actorLights;
     std::vector<Emitter> emitters,restEmitters;
@@ -243,6 +292,7 @@ struct RoomView::Impl {
     std::chrono::steady_clock::time_point began=std::chrono::steady_clock::now();
     ComPtr<ID3D11RenderTargetView> surface;
     ComPtr<ID3D11ShaderResourceView> surfaceInput;
+    DXGI_FORMAT surfaceKind=DXGI_FORMAT_UNKNOWN;
     ComPtr<ID3D11DepthStencilView> depth;
     ComPtr<ID3D11DepthStencilView> shadowDepth;
     ComPtr<ID3D11ShaderResourceView> shadowInput;
@@ -375,18 +425,22 @@ struct RoomView::Impl {
         check(device->CreateSamplerState(&s,shadowSampler.GetAddressOf()),"Cannot create shadow sampler");
     }
     void shadows(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* target,
-                 Frame view,const std::vector<Instance>& objects) {
+                 Frame& view,const std::vector<Instance>& objects,double elapsed) {
         const auto area=materials::shadow_area(areaLights,{view.eye.x,view.eye.y,view.eye.z},
                                               {view.forward.x,view.forward.y,view.forward.z});
-        view.shadowArea={area.center.x,area.center.y,area.center.z,1.f/area.extent};
-        view.shadowSource={area.slope.x,area.slope.y,.62f*environment.shadowOpacity,1};
-        ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
-        constexpr float side=static_cast<float>(materials::ShadowArea::resolution);
-        const D3D11_VIEWPORT square={0,0,side,side,0,1};
-        ctx->RSSetViewports(1,&square);
-        ctx->OMSetRenderTargets(0,nullptr,shadowDepth.Get());
-        ctx->ClearDepthStencilView(shadowDepth.Get(),D3D11_CLEAR_DEPTH,1,0);
-        ctx->PSSetShader(nullptr,nullptr,0);
+        // Defer both the map clear and the pass switch until we find a
+        // caster. Otherwise the color shader skips all shadow texture reads.
+        auto begin=[&](){
+            view.shadowArea={area.center.x,area.center.y,area.center.z,1.f/area.extent};
+            view.shadowSource={area.slope.x,area.slope.y,.62f*environment.shadowOpacity,1};
+            ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
+            constexpr float side=static_cast<float>(materials::ShadowArea::resolution);
+            const D3D11_VIEWPORT square={0,0,side,side,0,1};
+            ctx->RSSetViewports(1,&square);
+            ctx->OMSetRenderTargets(0,nullptr,shadowDepth.Get());
+            ctx->ClearDepthStencilView(shadowDepth.Get(),D3D11_CLEAR_DEPTH,1,0);
+            ctx->PSSetShader(nullptr,nullptr,0);
+        };
         // Actor sections share a world transform and palette. Without a
         // pixel shader there is no reason to split at texture boundaries.
         const Draw* group=nullptr;
@@ -394,10 +448,11 @@ struct RoomView::Impl {
         auto flush=[&](){
             if(!group) return;
             auto data=group->data;
-            placeActor(data,objects[static_cast<UINT>(group->object)]);
+            placement[static_cast<UINT>(group->object)].apply(data);
             ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
             ctx->DrawIndexed(groupCount,group->start,0);
             groupCount=0;
+            group=nullptr;
         };
         for(const auto& draw:batches) {
             if(draw.object<0 || draw.decal || draw.blend==Blend::Add) continue;
@@ -407,6 +462,21 @@ struct RoomView::Impl {
                 continue;
             const auto mod=modifier(draw.joint,draw.object);
             if((mod.opacity>=0 ? mod.opacity : draw.data.surfaceMode.x)*pose.field.opacity<.5f) continue;
+            if(!view.shadowSource.w) begin();
+            if((draw.blend==Blend::Cutout || draw.blend==Blend::Alpha) && draw.inputs[0] && !draw.inputs[2]) {
+                // Only masked sections need a pixel shader. Hair, fringes
+                // and perforated trim must not cast a solid rectangle.
+                flush();
+                auto data=draw.data;
+                placement[id].apply(data);
+                draw.textureFrame(data,elapsed);
+                ctx->UpdateSubresource(material.Get(),0,nullptr,&data,0,0);
+                ctx->PSSetShader(meshPS.Get(),nullptr,0);
+                ctx->PSSetShaderResources(0,1,draw.inputs.data());
+                ctx->DrawIndexed(draw.count,draw.start,0);
+                ctx->PSSetShader(nullptr,nullptr,0);
+                continue;
+            }
             if(!group || group->object!=draw.object || group->start+groupCount!=draw.start ||
                group->data.surfaceMode.w!=draw.data.surfaceMode.w) {
                 flush();
@@ -414,6 +484,7 @@ struct RoomView::Impl {
             }
             groupCount+=draw.count;
         }
+        if(!view.shadowSource.w) return;
         flush();
         const D3D11_VIEWPORT viewport={0,0,float(width),float(height),0,1};
         ctx->RSSetViewports(1,&viewport);
@@ -422,7 +493,6 @@ struct RoomView::Impl {
         ctx->PSSetShaderResources(4,1,shadowInput.GetAddressOf());
         ctx->PSSetSamplers(2,1,shadowSampler.GetAddressOf());
         view.shadowSource.w=0;
-        ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
     }
     void animateRooms(float time,const Visibility::Mask& seen) {
         for(auto& room:rooms)
@@ -465,18 +535,23 @@ struct RoomView::Impl {
     }
 
     void resize(UINT w, UINT h,bool offscreen) {
-        if (width == w && height == h && offscreen==(surface.Get()!=nullptr)) return;
+        const DXGI_FORMAT kind=!offscreen ? DXGI_FORMAT_UNKNOWN :
+            (batches.empty() ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R11G11B10_FLOAT);
+        if (width == w && height == h && kind==surfaceKind) return;
         // Drop old buffers before a 4K allocation. Retry on the next call if
         // allocation fails, keeping all size-independent resources intact.
+        if(width!=w || height!=h) depth.Reset();
         width = height = 0;
         surface.Reset();
         surfaceInput.Reset();
-        depth.Reset();
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = w;
         desc.Height = h;
         desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-        desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        // The color-only camera filter never reads alpha. A packed positive
+        // float target keeps HDR lighting at half the bandwidth. Signed
+        // normals and linear depth still need four components in inspection.
+        desc.Format = kind;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         ComPtr<ID3D11Texture2D> texture;
         if (offscreen) {
@@ -484,10 +559,13 @@ struct RoomView::Impl {
             check(device->CreateRenderTargetView(texture.Get(), nullptr, surface.GetAddressOf()), "Cannot bind room surface");
             check(device->CreateShaderResourceView(texture.Get(), nullptr, surfaceInput.GetAddressOf()), "Cannot sample room surface");
         }
-        desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
-        check(device->CreateTexture2D(&desc, nullptr, texture.ReleaseAndGetAddressOf()), "Cannot allocate room depth");
-        check(device->CreateDepthStencilView(texture.Get(), nullptr, depth.GetAddressOf()), "Cannot bind room depth");
+        if(!depth) {
+            desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+            check(device->CreateTexture2D(&desc, nullptr, texture.ReleaseAndGetAddressOf()), "Cannot allocate room depth");
+            check(device->CreateDepthStencilView(texture.Get(), nullptr, depth.GetAddressOf()), "Cannot bind room depth");
+        }
+        surfaceKind=kind;
         width = w;
         height = h;
     }
@@ -566,6 +644,7 @@ struct RoomView::Impl {
         view.weaponLights=weapons.sample(objects,visibleActors,offsets,rows,
             {view.eye.x,view.eye.y,view.eye.z},static_cast<float>(elapsed));
         for(std::size_t i=0;i<objects.size();++i) if(visibleActors[i]) {
+            placement[i].update(objects[i]);
             auto center=objects[i].origin;
             center.z+=1;
             if(objects[i].stunt && i<playback.size() && playback[i].absolute.size()>2)
@@ -574,10 +653,10 @@ struct RoomView::Impl {
         }
         ctx->UpdateSubresource(palette.Get(),0,nullptr,rows.data(),0,0);
         ctx->VSSetShaderResources(0,1,paletteInput.GetAddressOf());
-        if(shadowDepth) shadows(ctx,target,view,objects);
-        else if(view.weaponLights[0].strength>0) ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
         ID3D11SamplerState* samplers[]={repeat.Get(),clamp.Get()};
         ctx->PSSetSamplers(0,2,samplers);
+        if(shadowDepth) shadows(ctx,target,view,objects,elapsed);
+        ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
         transparent.clear();
         const Draw* bound=nullptr;
         ID3D11ShaderResourceView* boundField=nullptr;
@@ -587,7 +666,7 @@ struct RoomView::Impl {
             ID3D11ShaderResourceView* skinEffect=nullptr;
             if(draw.object>=0) {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
-                placeActor(data,pose);
+                placement[static_cast<UINT>(draw.object)].apply(data);
                 data.lights=actorLights[static_cast<UINT>(draw.object)];
                 const auto& field=pose.field;
                 if(!field.texture.empty() && draw.blend!=Blend::Add) {
@@ -611,14 +690,7 @@ struct RoomView::Impl {
                 }
             }
             if(draw.object>=0) data.surfaceMode.x*=objects[static_cast<UINT>(draw.object)].field.opacity;
-            if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
-            if(draw.bumpFrames>1) data.bump.y=float(std::uint64_t(elapsed*draw.bumpFps)%draw.bumpFrames);
-            if(draw.scrollU!=0 || draw.scrollV!=0 || draw.jitter!=0) {
-                const float time=static_cast<float>(elapsed);
-                const float phase=time*draw.jitterSpeed*6.2831853f;
-                data.offsetUV.x=draw.scrollU*time+draw.jitter*std::sin(phase);
-                data.offsetUV.y=draw.scrollV*time+draw.jitter*std::sin(phase*1.34f);
-            }
+            draw.textureFrame(data,elapsed);
             if(!bound || bound->decal!=draw.decal)
                 ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
             // Large rooms often change only the lightmap or diffuse image
@@ -658,19 +730,7 @@ struct RoomView::Impl {
                 unbounded=!draw.skin.sample(rows.data()+base,center,radius);
             }
             if(opacity<=0) continue;
-            if(draw.object>=0) {
-                const auto& pose=objects[static_cast<UINT>(draw.object)];
-                if(!pose.visible) continue;
-                const float c=std::cos(pose.yaw),s=std::sin(pose.yaw);
-                if(pose.pitch!=0 || pose.roll!=0) {
-                    const float cr=std::cos(pose.roll),sr=std::sin(pose.roll);
-                    const float cp=std::cos(pose.pitch),sp=std::sin(pose.pitch);
-                    const float h=center.z*cr+center.x*sr;
-                    center={center.x*cr-center.z*sr,center.y*cp-h*sp,center.y*sp+h*cp};
-                }
-                center={pose.origin.x+c*center.x+s*center.y,pose.origin.y+c*center.y-s*center.x,
-                        pose.origin.z+pose.lift+center.z};
-            }
+            if(draw.object>=0) center=placement[static_cast<UINT>(draw.object)].world(center);
             const float x=center.x-view.eye.x,y=center.y-view.eye.y,z=center.z-view.eye.z;
             const float viewDepth=f.x*x+f.y*y+f.z*z;
             if(!unbounded && (viewDepth+radius<view.eye.w || viewDepth-radius>view.forward.w)) continue;
@@ -724,6 +784,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
         next->width=previous->width; next->height=previous->height;
         next->depth=previous->depth; next->surface=previous->surface;
         next->surfaceInput=previous->surfaceInput;
+        next->surfaceKind=previous->surfaceKind;
     }
     next->grass=mesh.grass;
     const bool particles=!mesh.emitters.empty() || mesh.textures.count("fx_spark") || next->weapons.count() || mesh.grass;
@@ -793,6 +854,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->instances=mesh.instances;
     next->visibility=mesh.visibility;
     next->visibleActors.resize(mesh.instances.size());
+    next->placement.resize(mesh.instances.size());
     next->environment=mesh.environment;
     if(mesh.environment.shadowOpacity>0 && std::any_of(mesh.rigs.begin(),mesh.rigs.end(),
         [](const Geometry::Rig& rig){return rig.castsShadow;})) {
@@ -960,7 +1022,6 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     const UINT strides[]={sizeof(Position),sizeof(Surface),sizeof(Influence)}, offsets[3]{};
     ID3D11Buffer* buffers[]={r.positions.Get(),r.surfaces.Get(),r.influences.Get()};
     const float clear[4]{};
-    ctx->UpdateSubresource(r.frame.Get(), 0, nullptr, &data, 0, 0);
     ctx->RSSetViewports(1, &viewport);
     ctx->RSSetState(r.twoSided.Get());
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
@@ -986,6 +1047,7 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         if(!filter) return;
     } else {
+        ctx->UpdateSubresource(r.frame.Get(),0,nullptr,&data,0,0);
         ID3D11SamplerState* samplers[]={r.repeat.Get(),r.clamp.Get()};
         ctx->PSSetSamplers(0,2,samplers);
         Material fallback{};

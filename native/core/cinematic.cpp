@@ -200,6 +200,10 @@ void Cinematic::begin(const DialogNode& node,const Module& area,bool reply) {
         if(!node.listener.empty()) participants_.insert(participantKey(node.listener));
         for(const auto& pair:node.animations) participants_.insert(participantKey(pair.first));
     }
+    playbackKnown_=false;
+    voiceSeconds_=voiceLevel_=0;
+    decoded_.clear();
+    hasCaption_=node.text.find_first_not_of(" \r\n\t")!=std::string::npos;
     voice_=lowered(node.sound);
     if(voice_.empty() || !lips_ || !lips_->lines.count(voice_)) voice_=lowered(node.voice);
     actors_.clear();
@@ -343,6 +347,13 @@ bool Cinematic::camera(float elapsed,RoomCamera& out) const {
     return true;
 }
 
+float Cinematic::gaze(float distance,float eyeDifference) noexcept {
+    if(!std::isfinite(distance) || !std::isfinite(eyeDifference) || distance<.25f) return 0;
+    // Reserve some of the angle for eye movement. Looking down at a droid
+    // must not tip the chin through the chest or tilt the whole torso.
+    return std::clamp(.70f*std::atan2(eyeDifference,distance),-22.f*radians,17.f*radians);
+}
+
 bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float speakerHeight,
                              float speakerYaw,Position listenerFeet,float listenerHeight,RoomCamera& out) const {
     using namespace materials;
@@ -388,7 +399,25 @@ bool Cinematic::conversation(const Movement& movement,Position speakerFeet,float
         if(quality>score) {score=quality;best=eye;}
         if(quality>.95f) break;
     }
-    if(score<(pair?.72f:.36f)) return false;
+    if(score<(pair?.72f:.36f)) {
+        // In a corridor a wall may truncate both sides of a two-shot or
+        // both shoulder positions. Try a close-up between the participants
+        // before giving up and handing the shot to the gameplay camera.
+        if(!pair && !shoulder) return false;
+        target=add(speaker,add(mul(axis,.06f),{0,0,targetHeight_}));
+        const float reach=std::min(separation-.21f,std::clamp(height*.42f,.52f,1.45f));
+        if(reach<.46f)return false;
+        for(float side:{side_,-side_,0.f}) {
+            Position desired=add(speaker,add(mul(axis,reach),mul(across,side*.32f*reach)));
+            desired.z+=cameraHeight_+.035f*height;
+            const auto eye=movement.camera(target,desired,.12f);
+            const auto ray=sub(eye,target);
+            if(dot(ray,ray)<.16f || std::hypot(eye.x-listener.x,eye.y-listener.y)<.28f ||
+               !movement.visible(eye,speaker)) continue;
+            best=eye;score=1;break;
+        }
+        if(score!=1) return false;
+    }
     const auto aim=sub(target,best);
     out={best.x,best.y,best.z,std::atan2(aim.x,aim.y),std::atan2(aim.z,std::hypot(aim.x,aim.y)),0,55};
     return true;
@@ -426,6 +455,20 @@ std::uint32_t Cinematic::listener(std::uint32_t speaker,std::uint32_t explicitLi
     return result;
 }
 
+void Cinematic::set_voice(const std::string& decoded,float seconds,float level) {
+    if(responseAt_>=0) return;
+    playbackKnown_=true;
+    voiceSeconds_=std::isfinite(seconds)?std::max(0.f,seconds):0.f;
+    voiceLevel_=std::isfinite(level)?std::clamp(level,0.f,1.f):0.f;
+    // A missing DLG resource can fall through to the TLK sound. Use the
+    // chosen resource for both audio and pose. Keep the original animation
+    // if no audio device is available, even when dialogue is muted.
+    if(decoded_!=decoded) {
+        decoded_=decoded;
+        voice_=lowered(decoded);
+    }
+}
+
 void Cinematic::perform(std::string participant,bool owner,bool speaking,bool listening,
                         float elapsed,float speechTime,Instance& out,const Motion* rig) {
     // UnequipItems affects the hand slots. UnequipHItem is the separate
@@ -441,7 +484,11 @@ void Cinematic::perform(std::string participant,bool owner,bool speaking,bool li
     // real rig. Complete its motion before taking the outgoing link.
     if(waitActors_ && directed && !out.loop && !out.stunt && rig)
         length_=std::max(length_,rig->duration(out.clip));
-    if(responseAt_>=0 || (answering_ && voice_.empty())) {
+    // Many PC responses have a placeholder VO name with no actual line.
+    // Don't mime a monologue for those or for a nonverbal sound cue.
+    const bool silent=playbackKnown_ && decoded_.empty() &&
+        (voiceSeconds_>0 || !lips_ || !lips_->lines.count(voice_));
+    if(responseAt_>=0 || (answering_ && voice_.empty()) || silent) {
         // Party replies are silent. Keep both faces alive while the
         // player reads instead of playing a speaking loop.
         listening=listening || speaking;
@@ -453,8 +500,8 @@ void Cinematic::perform(std::string participant,bool owner,bool speaking,bool li
     if(!rig || directed || out.stunt || computer_ || (!speaking && !listening)) return;
     const bool injured=out.clip=="pauseinj" || out.clip=="talkinj" || out.clip=="listeninj";
     if(!injured && out.clip!="pause1" && out.clip!="tlknorm" && out.clip!="listen" && !out.clip.empty()) return;
-    bool finished=false;
-    if(speaking && !voiced && lips_) {
+    bool finished=voiceSeconds_>0 && speechTime>=voiceSeconds_;
+    if(speaking && !voiced && !finished && lips_) {
         const auto line=lips_->lines.find(voice_);
         finished=line!=lips_->lines.end() && speechTime>=line->second.length;
     }
@@ -467,11 +514,19 @@ void Cinematic::perform(std::string participant,bool owner,bool speaking,bool li
 }
 bool Cinematic::speak(float elapsed,Instance& speaker) const {
     speaker.speech={};
-    if(!lips_ || voice_.empty()) return false;
-    const auto line=lips_->lines.find(voice_);
-    if(line==lips_->lines.end()) return false;
-    const auto& frames=line->second.keys;
+    if(!lips_ || voice_.empty() || !std::isfinite(elapsed)) return false;
     const float t=std::max(0.f,elapsed);
+    if(voiceSeconds_>0 && (decoded_.empty() || t>=voiceSeconds_)) return false;
+    const auto line=lips_->lines.find(voice_);
+    if(line==lips_->lines.end()) {
+        // A mod or incomplete localization may omit an authored track.
+        // Interpolate a small jaw motion between the actual model's neutral
+        // and open poses. Never use sound level to override authored keys.
+        if(!hasCaption_ || decoded_.empty() || voiceSeconds_<=0) return false;
+        speaker.speech={0,3,voiceLevel_,1};
+        return true;
+    }
+    const auto& frames=line->second.keys;
     const float fade=std::max(0.f,t-line->second.length);
     if(fade>=.5f) return false;
     const auto after=std::upper_bound(frames.begin(),frames.end(),t,[](float time,const Lips::Key& v){
@@ -480,7 +535,8 @@ bool Cinematic::speak(float elapsed,Instance& speaker) const {
     const auto& a=after==frames.begin()?frames.front():*(after-1);
     const auto& b=after==frames.end()?frames.back():*after;
     const float share=b.time>a.time ? (t-a.time)/(b.time-a.time) : 0;
-    speaker.speech={a.shape,b.shape,share,1.f-2*fade};
+    const float release=voiceSeconds_>0 ? std::min(1.f,(voiceSeconds_-t)/.04f) : 1.f;
+    speaker.speech={a.shape,b.shape,share,(1.f-2*fade)*release};
     return true;
 }
 } // namespace k1

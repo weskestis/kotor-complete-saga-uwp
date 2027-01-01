@@ -175,6 +175,11 @@ int wmain(int argc, wchar_t** argv) try {
     const auto filtered=frame(monitor);
     const auto grey=filtered[80*240+60]&0xffffffu;
     need(grey==0x262626u && frame()==layered,"Video effect or restoration");
+    // Exercise the console target sizes on the same view. The color filter
+    // must release its larger target when returning to direct rendering.
+    need((frame(monitor,3840,2160)[1080*3840+960]&0xffffffu)==grey,"4K monitor");
+    need(frame({},1920,1080)[540*1920+480]==redPixel,"4K to 1080p resize");
+    need(frame({},2560,1440)[720*2560+640]==redPixel && frame()==layered,"1440p resize");
     mesh.environment.fogFar=4;
     mesh.environment.fog={0,1,0};
     view.load(device.Get(),argv[1],mesh);
@@ -214,6 +219,45 @@ int wmain(int argc, wchar_t** argv) try {
     mesh.roomMotions.clear();
     mesh.sections[1].joint={};
     {
+        // An opaque checker seen far below texel scale must average to
+        // half red. If the file already has a custom green mip, use it.
+        auto scene=mesh;
+        scene.sections[1].opacity=0;
+        scene.sections[0].base="checker";
+        scene.sections[0].lightmap="";
+        auto& checker=scene.textures["checker"];
+        checker.width=checker.height=32;
+        for(unsigned y=0;y<32;++y) for(unsigned x=0;x<32;++x)
+            checker.pixels.insert(checker.pixels.end(),{std::uint8_t(((x^y)&1)*255),0,0,255});
+        scene.surfaces[5].u=scene.surfaces[6].u=1024;
+        scene.surfaces[6].v=scene.surfaces[7].v=1024;
+        view.load(device.Get(),argv[1],scene);
+        const auto reduced=frame();
+        for(unsigned x=32;x<208;++x) {
+            const auto redLevel=(reduced[80*240+x]>>16)&255;
+            need(redLevel>=126 && redLevel<=129,"Missing mip shimmer");
+        }
+        checker.levels=2;
+        for(unsigned i=0;i<16*16;++i) checker.pixels.insert(checker.pixels.end(),{0,255,0,255});
+        view.load(device.Get(),argv[1],scene);
+        need((frame()[80*240+60]&0xffffffu)==0xff00u,"Authored mips replaced");
+    }
+    {
+        auto scene=mesh;
+        auto& cloth=scene.textures["cloth"];
+        cloth.width=cloth.height=1;
+        cloth.pixels={255,217,173,255};
+        scene.sections[1].base="cloth";
+        scene.sections[1].lightmap="";
+        scene.sections[1].object=0;
+        scene.lights.push_back({{.9f,1.6f,0},{1,1,1},10,3});
+        view.load(device.Get(),argv[1],scene);
+        const auto lit=frame()[80*240+180];
+        const auto r=(lit>>16)&255,g=(lit>>8)&255,b=lit&255;
+        std::printf("Actor highlight probe %08x\n",lit);
+        need(r>=235 && r<255 && g+20<r && b+20<g && b>140,"Overlit character lost diffuse detail");
+    }
+    {
         // A pale surface in blue daylight. Multiplying without limiting
         // the highlight would clamp all channels to the same white value.
         auto scene=mesh;
@@ -246,9 +290,24 @@ int wmain(int argc, wchar_t** argv) try {
         auto clearFloor=render(device.Get(),context.Get(),view,overhead,240,160,&scene.instances);
         std::printf("Actor shadow %08x %08x\n",projected[at],clearFloor[at]);
         need(shadowRed>24 && shadowRed<80 && clearFloor[at]==redPixel,"Actor shadow map");
+        scene.instances[0].visible=true;
+        auto& veil=scene.textures["veil"];
+        veil.width=2;veil.height=1;
+        veil.blend=k1::Blend::Cutout;veil.clamp=true;
+        veil.pixels={255,255,255,0,255,255,255,255};
+        scene.sections[1].base="veil";
+        scene.surfaces[1].u=scene.surfaces[2].u=1;
+        view.load(device.Get(),argv[1],scene);
+        const auto perforated=frame(overhead);
+        std::printf("Cutout shadow %08x %08x\n",perforated[at-3],perforated[at+3]);
+        need(perforated[at-3]==redPixel && ((perforated[at+3]>>16)&255)<80,"Shadow ignored texture mask");
+        scene.instances[0].origin={-6.5f*.42f,-6.5f*.25f,6.5f};
+        const auto upper=render(device.Get(),context.Get(),view,overhead,240,160,&scene.instances);
+        need(upper[at+3]==redPixel,"Shadow leaked through a distant deck");
+        scene.instances[0].origin={};
         scene.sections[0].emission={1,0,0};
         view.load(device.Get(),argv[1],scene);
-        need((frame(overhead)[at]&0xffffffu)==0xff0000u,"Self-illumination");
+        need((frame(overhead)[at+3]&0xffffffu)==0xff0000u,"Self-illumination");
     }
     {
         auto equipment=mesh;

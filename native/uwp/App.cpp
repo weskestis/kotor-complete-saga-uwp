@@ -8,6 +8,8 @@
 #include "picture.hpp"
 #include "Playback.hpp"
 #include "profile.hpp"
+#include "display.hpp"
+#include <thread>
 #include "install.hpp"
 #include <atomic>
 #include "pack.hpp"
@@ -64,6 +66,36 @@ struct Screen {
     ComPtr<ID2D1SolidColorBrush> brush;
     std::map<int,ComPtr<IDWriteTextFormat>> formats;
     k1::RoomView rooms;
+    k1::DisplayMode display;
+    void bind_target() {
+        ComPtr<ID3D11Texture2D> back;
+        ComPtr<IDXGISurface> surface;
+        check(chain->GetBuffer(0,IID_PPV_ARGS(&back)));
+        check(dev->CreateRenderTargetView(back.Get(),nullptr,&target));
+        check(back.As(&surface));
+        const float dpi=display.ui_dpi();
+        auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),dpi,dpi);
+        ComPtr<ID2D1Bitmap1> bitmap;
+        check(d2->CreateBitmapFromDxgiSurface(surface.Get(),&props,&bitmap));
+        d2->SetTarget(bitmap.Get());
+        // Coordinates stay at 1920 x 1080 DIPs. Text is rasterized natively.
+        d2->SetDpi(dpi,dpi);
+    }
+    void unbind(){
+        d2->SetTarget(nullptr);
+        ctx->ClearState();
+        target.Reset();
+        ctx->Flush();
+    }
+    void mode(k1::DisplayMode desired){
+        if(display.width!=desired.width){
+            unbind();
+            check(chain->ResizeBuffers(0,desired.width,desired.height,DXGI_FORMAT_UNKNOWN,0));
+            display=desired;
+            bind_target();
+        }else display=desired;
+    }
     explicit Screen(CoreWindow^ window) {
         D3D_FEATURE_LEVEL levels[]={D3D_FEATURE_LEVEL_11_1,D3D_FEATURE_LEVEL_11_0};
         check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -80,22 +112,14 @@ struct Screen {
         sc.SwapEffect=DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; sc.Scaling=DXGI_SCALING_STRETCH;
         sc.AlphaMode=DXGI_ALPHA_MODE_IGNORE;
         check(factory->CreateSwapChainForCoreWindow(dev.Get(),reinterpret_cast<IUnknown*>(window),&sc,nullptr,&chain));
-        ComPtr<ID3D11Texture2D> back;
-        ComPtr<IDXGISurface> surface;
-        check(chain->GetBuffer(0,IID_PPV_ARGS(&back)));
-        check(dev->CreateRenderTargetView(back.Get(),nullptr,&target));
-        check(back.As(&surface));
+        ComPtr<IDXGIDevice1> queue;
+        if(SUCCEEDED(dev.As(&queue)))queue->SetMaximumFrameLatency(1);
         ComPtr<ID2D1Factory1> f;
         ComPtr<ID2D1Device> device;
         check(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,f.GetAddressOf()));
         check(f->CreateDevice(dx.Get(),&device));
         check(device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&d2));
-        auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(sc.Format,D2D1_ALPHA_MODE_IGNORE),96,96);
-        ComPtr<ID2D1Bitmap1> bitmap;
-        check(d2->CreateBitmapFromDxgiSurface(surface.Get(),&props,&bitmap));
-        d2->SetTarget(bitmap.Get());
-        d2->SetDpi(96,96);
+        bind_target();
         check(d2->CreateSolidColorBrush(D2D1::ColorF(paper),&brush));
         check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),
             reinterpret_cast<IUnknown**>(fonts.GetAddressOf())));
@@ -378,6 +402,26 @@ struct Lab {
             else rumble_left-=dt;
         }
     }
+    k1::FramePacer pacer;
+    k1::FrameMeter meter;
+    bool apply_mode=false;
+    static std::int64_t nanos(){
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    }
+    void pace(){
+        using namespace std::chrono;
+        auto now=nanos();
+        const auto goal=pacer.schedule(now,screen->display.hz);
+        if(goal-now>1200000)std::this_thread::sleep_for(nanoseconds(goal-now-800000));
+        while(nanos()<goal)std::this_thread::yield();
+    }
+    void reduce_mode(){
+        while(profile.value(k1::Profile::Resolution))profile.adjust(k1::Profile::Resolution,-1);
+        save_preferences();
+        tell("High resolution unavailable. Returning to 1080p.");
+        log.mark("Resolution fallback");
+        meter={};pacer={};apply_mode=true;
+    }
     Clock::time_point tick=Clock::now();
     enum class Page {Title, Character, Start, Restore, Game, Preview, Movies, Replay, Settings, Quit} page=Page::Title;
     std::size_t row=0,tab=0;
@@ -501,6 +545,7 @@ struct Lab {
     }
     void menu_resources(){
         profile.load(local/"K1Profile.txt");
+        apply_mode=true;
         playback.settings(profile);
         try{
             if(state->media)profile.catalog(*state->database,*state->media);
@@ -513,11 +558,16 @@ struct Lab {
     void configure(const Buttons& p){
         if(p.menu||p.b){
             save_preferences();
+            apply_mode=true;
             if(play)state->game->difficulty=profile.value(k1::Profile::Challenge);
             page=play?Page::Game:Page::Title;
             row=3;return;
         }
-        row=k1::Control::cycle(row,k1::Profile::Count,int(p.down)-int(p.up));
+        constexpr std::size_t split=k1::Profile::Resolution;
+        if(p.lb||p.rb)row=row<split?split:0;
+        const auto begin=row<split?0u:split;
+        const auto end=row<split?split:std::size_t(k1::Profile::Count);
+        row=begin+k1::Control::cycle(row-begin,end-begin,int(p.down)-int(p.up));
         if(p.y)profile.defaults();
         else profile.adjust(static_cast<k1::Profile::Option>(row),int(p.a||p.right)-int(p.left));
         if(p.a||p.y||p.left||p.right){
@@ -734,6 +784,7 @@ struct Lab {
         sync_shot();
         base_camera();
         if(g.talk.cursor.active&&g.talk.revision==shot){
+            movie.set_voice(playback.speech_ref(),float(playback.speech_length()),playback.speech_level());
             const bool responding=movie.response(g.talk.data,g.talk.cursor,g.module,float(play->elapsed),
                     float(playback.speech_length()),playback.speaking()||g.talk.paused);
             const bool directed=movie.camera(float(play->elapsed),camera);
@@ -770,8 +821,13 @@ struct Lab {
                 float facing=std::atan2(dx,dy);
                 if(!play->orientation_lock.count(e->id))pose.yaw=facing;
                 float delta=facing-pose.yaw;
-                if(!play->head_lock.count(e->id))
+                if(!play->head_lock.count(e->id)){
                     pose.headYaw=std::clamp(std::atan2(std::sin(delta),std::cos(delta)),-.523599f,.523599f);
+                    const float eyes=other->pose.z-e->pose.z+.87f*(
+                        k1::model_height(state->geometry,state->actors,other->id)-
+                        k1::model_height(state->geometry,state->actors,e->id));
+                    pose.headPitch=k1::Cinematic::gaze(distance,eyes);
+                }
             }
             camera.effect=!responding&&node.camera_effect>=0?node.camera_effect:video_effect;
         }
@@ -883,10 +939,33 @@ struct Lab {
     }
     void settings_menu(Screen& g){
         g.d2->Clear(D2D1::ColorF(bg));
-        heading(g,"OPTIONS","Gameplay, sound and controller","Left / Right    Adjust          Y    Restore defaults          B    Save and return");
+        const bool display=row>=k1::Profile::Resolution;
+        heading(g,display?"OPTIONS    /    2 OF 2":"OPTIONS    /    1 OF 2",
+                display?"Display and performance":"Gameplay, sound and controller",
+                "LB / RB    Change page          Left / Right    Adjust          Y    All defaults          B    Save and return");
+        g.label(1330,155,27,mint,display?"LB    Gameplay":"RB    Display and performance",445);
+        if(display){
+            const auto mode=k1::DisplayMode::from(profile);
+            const char* names[]={"Render resolution","Frame rate target","Vertical sync","Frame counter"};
+            const string values[]={to_string(mode.width)+" x "+to_string(mode.height),
+                to_string(mode.hz)+" FPS",mode.interval?"On":"Off",mode.counter?"On":"Off"};
+            for(int i=0;i<4;++i){
+                const float y=266+84.f*i;
+                const bool active=row==std::size_t(i+k1::Profile::Resolution);
+                g.choice(152,y,710,names[i],active);
+                g.label(1110,y+4,31,active?mint:paper,values[i],626);
+            }
+            g.divider(148,626,1624);
+            g.label(166,663,24,mint,"CURRENT RENDERING");
+            const auto& active=g.display;
+            g.label(166,710,33,paper,to_string(active.width)+" x "+to_string(active.height)+"     /     "+
+                    to_string(active.hz)+" FPS target     /     "+(active.interval?"Sync on":"Sync off"));
+            g.paragraph(166,790,26,dim,"Changes apply on exit. The counter measures app frames. Xbox output and your display can limit the frames you see. Lower the resolution if movement stutters.",1500,103);
+            return;
+        }
         const char* labels[]={"Music","Dialogue","Sound effects","Movie sound","Horizontal sensitivity",
                               "Vertical sensitivity","Invert vertical look","Controller vibration","Combat difficulty"};
-        for(int i=0;i<k1::Profile::Count;++i){
+        for(int i=0;i<k1::Profile::Resolution;++i){
             auto opt=static_cast<k1::Profile::Option>(i);
             float y=264+70.f*i;
             int value=profile.value(opt);
@@ -1328,6 +1407,18 @@ struct Lab {
         auto& g=*screen;
         try{
             load_ready();step();
+            if(apply_mode){
+                const auto wanted=k1::DisplayMode::from(profile);
+                try{g.mode(wanted);}
+                catch(Platform::Exception^){
+                    if(wanted.width==W||FAILED(g.dev->GetDeviceRemovedReason()))throw;
+                    reduce_mode();
+                    return false;
+                }
+                apply_mode=false;meter={};pacer={};
+                log.mark("Render height",wanted.height);
+                log.mark(wanted.interval?"Synced target":"Unsynced target",wanted.hz);
+            }
             title_drawn=false;model_drawn=false;
             if(page==Page::Character&&!typing){
                 const int current=hero->appearance();
@@ -1345,7 +1436,7 @@ struct Lab {
                         auto view=k1::chargen_camera(*preview,float(W)/float(H));
                         auto objects=preview->instances;
                         objects.front().yaw+=preview_yaw;
-                        g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,view,&objects);
+                        g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&objects);
                         model_drawn=true;
                     }
                 }catch(const std::exception&){
@@ -1361,7 +1452,7 @@ struct Lab {
                         revision=~std::uint64_t(0);
                     }
                     auto view=k1::title_camera(*opening,float(W)/float(H));
-                    g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,view,&opening->instances);
+                    g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&opening->instances);
                     title_drawn=true;
                 }catch(const std::exception&){
                     if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
@@ -1375,12 +1466,13 @@ struct Lab {
                 }
                 k1::PartySightline view;
                 if(page==Page::Game)view.follow(*state,{camera.x,camera.y,camera.z});
-                g.rooms.draw(g.ctx.Get(),g.target.Get(),W,H,camera,&state->geometry.instances);
+                g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,camera,&state->geometry.instances);
             }
         }catch(const std::exception& e){
             // Buffer uploads can detect removal before DXGI Present.
             // Rebuild the device without discarding the active save.
             if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
+            if(g.display.width>W){reduce_mode();return false;}
             log.mark("Frame error");
             if(state)to_title();
             tell(e.what());notice=12;
@@ -1411,10 +1503,17 @@ struct Lab {
             g.fill(116,73,1680,69,0x0b2435);
             g.label(139,88,27,gold,status,1640);
         }
+        if(g.display.counter){
+            g.fill(1424,24,446,50,0x06131e,.88f);
+            g.label(1445,31,24,mint,to_string(g.display.height)+"p    /    "+
+                (meter.rate?to_string(meter.rate):string("..."))+" app FPS    /    "+
+                to_string(g.display.hz)+" target",414);
+        }
         HRESULT hr=g.d2->EndDraw();
         if(hr==D2DERR_RECREATE_TARGET)return false;
         check(hr);
-        hr=g.chain->Present(1,0);
+        hr=g.chain->Present(g.display.interval,0);
+        if(hr==S_OK)meter.sample(nanos());
         if(hr==DXGI_ERROR_DEVICE_REMOVED||hr==DXGI_ERROR_DEVICE_RESET)return false;
         check(hr);return true;
     }
@@ -1449,6 +1548,7 @@ public:
             window->Dispatcher->ProcessEvents(visible_?CoreProcessEventsOption::ProcessAllIfPresent:
                                                  CoreProcessEventsOption::ProcessOneAndAllPending);
             if(!visible_||closed_) continue;
+            lab.pace();
             bool ready=false;
             try{ready=lab.frame();}
             catch(Platform::Exception^ e){
@@ -1458,11 +1558,10 @@ public:
             }
             if(!ready) {
                 lab.log.mark("Recreating graphics device");
-                lab.screen->d2->SetTarget(nullptr);
-                lab.screen->ctx->ClearState();
-                lab.screen->ctx->Flush();
+                if(lab.screen->display.width>W&&!lab.apply_mode)lab.reduce_mode();
+                lab.screen->unbind();
                 lab.screen.reset();lab.screen=std::make_unique<Screen>(window);
-                lab.tick=Clock::now();
+                lab.tick=Clock::now();lab.pacer={};lab.meter={};lab.apply_mode=true;
                 presented=false;
             }else if(!presented){
                 lab.log.mark("Frame presented");

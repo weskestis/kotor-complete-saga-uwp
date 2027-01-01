@@ -49,6 +49,7 @@ struct Instance {
     float weaponTime=0;
     std::vector<CombatSprite> bursts{};
     float headYaw=0; // Positive turns to the actor's right.
+    float headPitch=0; // Radians above horizontal, around the neck pivot.
     struct Layer {
         std::string clip;
         float time=0;

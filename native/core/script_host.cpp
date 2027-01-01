@@ -843,7 +843,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
                 const bool shared=target->id==main_pc();
                 if(e.faction==source->faction&&(e.target==target->id||(shared&&party_member(e.target))))
                     e.target=0;
-                else if(shared&&party_member(id)){
+                else if(id==target->id||(shared&&party_member(id))){
                     if(auto opponent=get(e.target);opponent&&opponent->faction==source->faction)e.target=0;
                 }
             }
@@ -887,12 +887,12 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             // Splash damage can record the victim or a friendly party member
             // as the damager. Keep that history for damage callbacks. Treating
             // it as an enemy also prevents the stock AI from opening dialogue.
-            if(!other||other==source||other->dying||
+            if(!other||other==source||other->dying||!other->active||
                other->kind!=ObjectKind::Creature)return V::obj(0);
-            // A former opponent can stay in the area after a scripted
-            // surrender. Respect a truce only after both have disengaged.
+            // Surrender, changing factions and adjusting reputation can all
+            // leave a former opponent in the area. Respect the truce only
+            // after both have disengaged, preserving GetLastAttacker.
             if(party_member(source->id)&&!source->target&&!other->target&&
-               (party_member(other->id)||other->surrendered)&&
                relation(reputation(source,other))!=1&&
                relation(reputation(other,source))!=1)return V::obj(0);
         }
@@ -903,23 +903,30 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
         surrender(c.self,n=="SurrenderRetainBuffs");return done;
     }
     if(n=="ChangeToStandardFaction"||n=="ChangeFactionByFaction"||n=="SurrenderByFaction") {
+        std::set<Id> changed;
         auto change=[&](Entity& e) {
             e.reputation.clear();
             e.surrendered=false;
             e.faction=num(1);
             if(n=="SurrenderByFaction"){queues[e.id].clear();e.target=0;}
-            if(auto t=get(e.target)){
-                auto target=e.target;e.target=0;
-                if(relation(reputation(&e,t))==1)e.target=target;
-            }
-            for(auto& [id,other]:entities)if(other.target==e.id){
-                other.target=0;
-                if(relation(reputation(&other,&e))==1)other.target=e.id;
-            }
+            changed.insert(e.id);
         };
         if(n=="ChangeToStandardFaction"){if(auto e=who(0))change(*e);}
         else for(auto& [id,e]:entities)
             if(!e.removed&&e.active&&e.kind==ObjectKind::Creature&&e.faction==num(0))change(e);
+        if(changed.empty())return done;
+        // An active target on either side counts as hostile. Detach both
+        // orders before evaluating the changed factions, or two combatants
+        // can permanently keep one another hostile after a scripted truce.
+        std::vector<std::pair<Id,Id>> orders;
+        for(auto& [id,e]:entities)if(e.target&&(changed.count(id)||changed.count(e.target))){
+            orders.emplace_back(id,e.target);
+            e.target=0;
+        }
+        std::erase_if(orders,[&](const auto& order){
+            return relation(reputation(get(order.first),get(order.second)))!=1;
+        });
+        for(const auto& [id,target]:orders)entities.at(id).target=target;
         return done;
     }
     if(n=="CancelCombat"){
