@@ -721,6 +721,11 @@ struct Lab {
                 return;
             }
         }
+        if(!play&&(page==Page::Character||page==Page::Movies||page==Page::Settings||
+                   page==Page::Quit||page==Page::Preview)){
+            playback.pause(false);
+            playback.title(*state);
+        }
         switch(page){
         case Page::Title:playback.pause(false);title(p);break;
         case Page::Movies:playback.pause(false);films(p);break;

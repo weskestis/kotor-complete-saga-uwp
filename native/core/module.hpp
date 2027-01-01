@@ -133,6 +133,7 @@ struct Module {
     unsigned minutes_per_hour = 2;
     int music_day = 0, music_night = 0, music_battle = 0, ambient_day = 0, ambient_night = 0;
     bool unescapable = false, no_hang_back = false;
+    int ambient_day_volume = 127;
     std::map<std::pair<std::string,std::uint16_t>,std::vector<std::uint8_t>> files;
     bool has(std::string ref, std::uint16_t type, const Resources* global = nullptr) const;
     std::vector<std::uint8_t> read(std::string ref, std::uint16_t type,

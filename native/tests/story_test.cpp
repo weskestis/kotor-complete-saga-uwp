@@ -401,7 +401,7 @@ void test_endings_pc(const std::filesystem::path& root){
             }
             r.wait(30);
         }
-        r.wait(8000);
+        r.wait(10000);
         r.check(g.story.flags["sta_malak_dead"]&&g.story.numbers["k_end_malak_jedi_used"]==8,
                 "Encounter did not finish all phases");
         r.check(r.ended&&r.roll&&r.films>=2&&g.code==(choice==1?"stunt_55a":"stunt_57"),"Ending handoff");

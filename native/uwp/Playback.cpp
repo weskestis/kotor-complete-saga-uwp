@@ -74,6 +74,7 @@ public:
         voice->GetState(&state,XAUDIO2_VOICE_NOSAMPLESPLAYED);
         while(buffers.size()>state.BuffersQueued)buffers.pop_front();
     }
+    std::size_t queued() const{return buffers.size();}
     bool active() const {
         if(!voice)return false;
         XAUDIO2_VOICE_STATE state{};
@@ -114,19 +115,63 @@ public:
         if(FAILED(voice->SubmitSourceBuffer(&b))){buffers.pop_back();throw std::runtime_error("Cannot queue audio");}
     }
 };
+// Refill on the game thread. The mixer owns the clock and Track keeps each
+// chunk alive until playback has passed it. Queue the start of the next
+// loop before the tail of the current one finishes.
+class MusicTrack {
+    Track voice;
+    std::filesystem::path path;
+    std::unique_ptr<media::MusicStream> stream;
+    bool loop=false,started=false;
+public:
+    void clear(){
+        voice.clear();stream.reset();path.clear();loop=started=false;
+    }
+    void volume(float gain){voice.volume(gain);}
+    bool active() const{return stream||voice.active();}
+    const std::filesystem::path& current() const{return path;}
+    void play(IXAudio2* engine,const std::filesystem::path& file,float gain,bool repeat){
+        try{
+            if(file!=path||repeat!=loop){
+                voice.clear();stream.reset();path=file;loop=repeat;started=false;
+                if(!path.empty())stream=std::make_unique<media::MusicStream>(path);
+            }
+            voice.collect();
+            voice.volume(gain);
+            for(unsigned i=0;stream&&voice.queued()<6&&i<6;++i){
+                Sound chunk;
+                if(!stream->next(chunk)){
+                    stream.reset();
+                    if(!started)throw std::runtime_error("Empty PC music");
+                    if(!loop)break;
+                    stream=std::make_unique<media::MusicStream>(path);
+                    started=false;
+                    if(!stream->next(chunk))throw std::runtime_error("Empty PC music loop");
+                }
+                voice.submit(engine,std::move(chunk),gain);
+                started=true;
+            }
+        }catch(...){
+            // Keep the selection so that a damaged cue does not cause a
+            // fresh open, error and retry on every frame.
+            stream.reset();voice.clear();throw;
+        }
+    }
+};
 }
 struct Playback::Impl {
     Microsoft::WRL::ComPtr<IXAudio2> engine;
     IXAudio2MasteringVoice* master=nullptr;
-    Track track,ambient,voice,movie_audio;
+    MusicTrack track,ambient;
+    Track voice,movie_audio;
     std::array<Track,10> fx;
     CueCache cues;
     std::size_t next_fx=0;
     std::map<Id,std::unique_ptr<Track>> loops;
     bool battle_override=false,background=true,environment=true,dialogCue=false;
-    float volume=1,music_gain=1,effects_gain=1,speech_gain=1,video_gain=1;
+    bool credits=false,carry_score=false;
+    float volume=1,music_gain=1,effects_gain=1,speech_gain=1,video_gain=1,ambient_scale=1;
     std::string warning,area;
-    std::filesystem::path playing;
     std::unique_ptr<media::Movie> film;
     media::Picture image;
     std::deque<media::Picture> waiting;
@@ -147,12 +192,12 @@ struct Playback::Impl {
     }
     void end_movie() {
         movie_audio.clear();film.reset();time=0;eof=false;image={};waiting.clear();
-        track.volume(.35f*music_gain);ambient.volume(.36f*effects_gain);
+        track.volume(.35f*music_gain*volume);ambient.volume(environment?.36f*effects_gain*ambient_scale:0.f);
     }
     void stop() {
         end_movie();voice.clear();track.clear();ambient.clear();for(auto& f:fx)f.clear();
         cues.clear();
-        playing.clear();area.clear();line=0;speech=0;
+        area.clear();line=0;speech=0;credits=carry_score=false;
         loops.clear();battle_override=false;dialogCue=false;background=environment=true;volume=1;
     }
     bool advance(const std::filesystem::path& name,float dt){
@@ -196,8 +241,6 @@ struct Playback::Impl {
         auto& m=session.game->module;
         if(area!=session.game->code){
             area=session.game->code;line=0;ambient.clear();loops.clear();
-            auto path=session.media->music(m.ambient_day,true);
-            if(!path.empty())ambient.submit(engine.Get(),media::decode_sound(path),.36f*effects_gain,true);
         }
         bool battle=false;
         for(auto id:session.game->story.party)if(auto e=session.game->get(id);e&&e->target)battle=true;
@@ -209,16 +252,21 @@ struct Playback::Impl {
         // AmbientTrack. It spans the entire dialogue, including replies.
         const auto& talk=session.game->talk;
         bool oneShot=false;
-        if(talk.cursor.active && !talk.data.ambient.empty()) {
+        if(credits){
+            // A continuous finale score covers both the scene and credits.
+            // A queued ending film instead supplies its own audio, followed
+            // by the dedicated credits track.
+            path=carry_score?track.current():session.media->music("credits");
+            oneShot=true;
+        }else if(talk.cursor.active && !talk.data.ambient.empty()) {
             auto scene=session.media->music(talk.data.ambient);
             if(!scene.empty()){path=std::move(scene);oneShot=true;}
         }
-        ambient.volume(environment?.36f*effects_gain:0.f);
-        if(path!=playing || oneShot!=dialogCue) {
-            playing=path;dialogCue=oneShot;track.clear();
-            if(!path.empty())track.submit(engine.Get(),media::decode_sound(path),.35f*music_gain,!oneShot);
-        }
-        if(dialogCue)track.collect();
+        dialogCue=oneShot;
+        track.play(engine.Get(),path,music_gain*volume*(voice.active()?.19f:.35f),!oneShot);
+        ambient_scale=float(m.ambient_day_volume)/127.f;
+        auto bed=credits||!m.ambient_day_volume?std::filesystem::path{}:session.media->music(m.ambient_day,true);
+        ambient.play(engine.Get(),bed,environment?.36f*effects_gain*ambient_scale:0.f,true);
     }
     void environmental(Session& session){
         if(!engine)return;
@@ -270,6 +318,10 @@ struct Playback::Impl {
 Playback::Playback():p(std::make_unique<Impl>()){}
 Playback::~Playback()=default;
 bool Playback::command(const ncs::Call& c){
+    if(c.name=="StartCreditSequence"){
+        p->credits=true;p->carry_score=p->dialogCue&&p->track.active();
+        return false; // The UI still has to start the roll.
+    }
     if(c.name=="SetMusicVolume")p->volume=std::clamp(c.args.at(0).f,0.f,1.f);
     else if(c.name=="MusicBackgroundPlay")p->background=true;
     else if(c.name=="MusicBackgroundStop")p->background=false;
@@ -289,11 +341,10 @@ void Playback::settings(const Profile& f){
     p->track.volume(p->music_gain*p->volume*.35f);
 }
 void Playback::title(Session& s){
-    if(!s.media||!p->engine||!p->playing.empty())return;
+    if(!s.media||!p->engine||p->paused||p->film)return;
     auto path=s.media->music("mus_theme_sith");
     if(path.empty())return;
-    p->playing=path;
-    try{p->track.submit(p->engine.Get(),media::decode_sound(path),.35f*p->music_gain,true);}
+    try{p->track.play(p->engine.Get(),path,.35f*p->music_gain,true);}
     catch(const std::exception& e){p->warning=e.what();}
 }
 bool Playback::replay(Session& s,const std::string& ref,float dt,bool skip){
@@ -334,6 +385,9 @@ void Playback::tick(Session& s,float dt,bool skip){
     if(p->paused||!s.game||!s.media)return;
     auto& list=s.game->movies;
     if(!list.empty()) {
+        // A script may defer StartCreditSequence until the first game tick
+        // after this film. Its pre-film dialogue cue has already ended.
+        p->dialogCue=p->carry_score=false;
         try {
             if(!skip&&!p->advance(s.media->movie(list.front()),dt))return;
         }catch(const std::exception& e){p->warning=list.front()+" - "+e.what();}

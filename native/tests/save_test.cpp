@@ -22,6 +22,79 @@ struct Sandbox {
     Sandbox(){require(fs::create_directory(root),"Cannot create temporary save directory");}
     ~Sandbox(){std::error_code ec;fs::remove_all(root,ec);}
 };
+
+// A queued location and a delayed action own different engine values.
+// Keep them suspended across several collections and an on-disk restore.
+void test_saved_handles(std::shared_ptr<const k1::Resources> db,const fs::path& slot) {
+    using namespace k1;
+    using V=ncs::Value;
+    auto world=Campaign::restore(db,slot);
+    const auto actor=Campaign::player;
+    auto make=[&](const char* name,std::vector<V> args) {
+        ncs::Call c;
+        c.id=static_cast<std::uint16_t>(world->actions.find(name));
+        c.self=actor;c.name=name;c.args=std::move(args);
+        c.result=world->actions.at(c.id).result;c.supplied=c.args.size();
+        return c;
+    };
+    auto& pc=*world->get(actor);
+    pc.on_spell.clear();
+    pc.pose.x=12;
+    auto location=make("GetLocation",{V::obj(actor)});
+    world->dispatch(make("ActionJumpToLocation",{world->dispatch(location)}));
+    pc.pose.x=17;
+
+    // The NCS program suspends for one second and then jumps to the
+    // captured location, signals SpellCastAt, and adds temporary HP.
+    ncs::Bytes code={'N','C','S',' ','V','1','.','0','B',0,0,0,0};
+    auto emit=[&](std::initializer_list<std::uint8_t> bytes) {
+        code.insert(code.end(),bytes.begin(),bytes.end());
+    };
+    auto call=[&](const char* name,std::uint8_t count) {
+        auto index=world->actions.find(name);
+        require(index>=0,"Missing suspended action command");
+        emit({5,0,static_cast<std::uint8_t>(index>>8),static_cast<std::uint8_t>(index),count});
+    };
+    emit({4,4,0,0,0,0, 4,6,0,0,0,0, 4,3,0,0,0,7});
+    call("EffectTemporaryHitpoints",1);
+    emit({4,3,0,0,0,2, 4,3,0,0,0,1, 4,3,0,0,0,17, 4,6,0,0,0,0});
+    call("EventSpellCastAt",3);
+    emit({4,6,0,0,0,0, 4,6,0,0,0,0});
+    call("GetLocation",1);
+    emit({44,16,0,0,0,0,0,0,0,28, 29,0,0,0,0,23}); // Save seven words, skip callback.
+    call("JumpToLocation",1);
+    call("SignalEvent",2);
+    call("ApplyEffectToObject",4);
+    emit({32,0, 4,4,63,128,0,0});
+    call("DelayCommand",2);
+    emit({27,0,255,255,255,228, 32,0});
+    require(code.size()<256,"Test program size");
+    code[12]=static_cast<std::uint8_t>(code.size());
+    ncs::VM(world->actions).run(code,actor,[&](const ncs::Call& c){return world->dispatch(c);});
+    pc.pose.x=19;
+    const auto heal=make("EffectHeal",{V::integer(1)});
+    const auto event=make("EventUserDefined",{V::integer(77)});
+    const auto spell=make("EventSpellCastAt",{V::obj(actor),V::integer(23),V::integer(1)});
+    // More temporaries of each kind than a saved table can hold.
+    for(int batch=0;batch<65;++batch) {
+        for(int i=0;i<1024;++i) {
+            world->dispatch(heal);
+            world->dispatch(location);
+            world->dispatch(event);
+            world->dispatch(spell);
+        }
+        world->magic.tick(*world,.001f);
+    }
+    auto path=slot.parent_path()/"handles.k1save";
+    world->save(path);
+    require(fs::file_size(path)<fs::file_size(slot)+128*1024,"Dead engine values bloated the save");
+    world=Campaign::restore(db,path);
+    world->tick(.1f);
+    require(world->get(actor)->pose.x==12,"Lost queued location");
+    for(int i=0;i<10;++i)world->tick(.1f);
+    require(world->get(actor)->pose.x==17 && world->magic.stats(actor).temporary_hp==7 &&
+            world->dispatch(make("GetLastSpell",{})).i==17,"Lost suspended effect, event or location");
+}
 }
 
 void test_save_pc(const fs::path& root) {
@@ -68,6 +141,7 @@ void test_save_pc(const fs::path& root) {
     player.credits=21;
     g.entities.at(locker).open=true;
     g.save(slot);
+    test_saved_handles(db,slot);
     auto restored=Campaign::restore(db,slot);
     require(restored->story.numbers==g.story.numbers && restored->story.quests==g.story.quests &&
             restored->story.strings==g.story.strings && restored->story.party==g.story.party &&

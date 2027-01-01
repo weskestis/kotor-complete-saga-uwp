@@ -247,8 +247,12 @@ bool Credits::begin(const Resources& db,const ncs::Call& call) {
 }
 void Credits::tick(float seconds) {
     if(!running_ || !std::isfinite(seconds) || seconds<=0)return;
-    offset_+=seconds*.135f;
-    if(offset_>lines_.back().y+.1f)running_=false;
+    // The PC credits cue lasts 376.869 s. Scale the scroll distance to the
+    // localized list so that all names pass before the music ends.
+    constexpr float duration=376.869f;
+    float distance=lines_.back().y+.1f;
+    offset_+=seconds*(distance/duration);
+    if(offset_>=distance)running_=false;
 }
 std::vector<CreditLine> Credits::visible() const {
     std::vector<CreditLine> result;

@@ -20,6 +20,18 @@ struct Picture {
 };
 Sound decode_sound(Data bytes);
 Sound decode_sound(const std::filesystem::path& path);
+// Read long music/ambient tracks incrementally from the original game file.
+class MusicStream {
+public:
+    explicit MusicStream(const std::filesystem::path& path);
+    ~MusicStream();
+    MusicStream(const MusicStream&)=delete;
+    MusicStream& operator=(const MusicStream&)=delete;
+    bool next(Sound& out);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 class Movie {
 public:
     explicit Movie(const std::filesystem::path& path);

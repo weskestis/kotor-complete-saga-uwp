@@ -179,6 +179,19 @@ void Campaign::play_animation(Entity& actor,int id,float rate,float seconds){
 bool Campaign::task_step(Task& task,float dt) {
     auto actor=get(task.owner);
     if(!actor)return true;
+    // The combat AI can request a spell in response to a hit or at
+    // the end of its own round. Use the next attack slot for that spell
+    // instead of squeezing another action in just after a weapon strike.
+    // Cinematic casts and explicitly timed scripts have their own clock.
+    if((task.type=="ActionUseTalentOnObject"||task.type=="ActionUseTalentAtLocation")&&
+       !task.args.empty()&&magic.spell_talent(task.args[0].object)){
+        if(!actor->active||actor->dying)return true;
+        if(task.type=="ActionUseTalentOnObject"&&task.args.size()>1){
+            auto target=get(task.args[1].object);
+            if(!target||target->dying||!target->active)return true;
+        }
+        if(!busy()&&!restricted&&actor->cooldown>dt)return false;
+    }
     if(magic.task(*this,task))return true;
     auto& n=task.type;
     auto& a=task.args;

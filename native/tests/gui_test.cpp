@@ -35,15 +35,15 @@ void test_gui_pc(const std::filesystem::path& root) {
     call.args={ncs::Value::integer(1)};
     check(credits.begin(*db,call) && credits.active() && credits.transparent);
     check(credits.visible().front().text==db->text(47937));
-    int count=0;
-    for(int i=0;i<500 && credits.active();++i) {
+    int count=0,elapsed=0;
+    for(;elapsed<500 && credits.active();++elapsed) {
         credits.tick(1);
         for(auto& row:credits.visible()) {
             check(!row.text.empty() && row.y>=-.06f && row.y<=1.05f);
             ++count;
         }
     }
-    check(count>1500 && !credits.active() && credits.visible().empty());
+    check(count>1500 && elapsed==377 && !credits.active() && credits.visible().empty());
     auto rules=load_rules(*db);
     TextureSource gui(*db,true);
     GuiIcons icons(*db);

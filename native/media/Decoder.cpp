@@ -43,7 +43,7 @@ struct Reader {
         auto start=mode==SEEK_CUR?r.pos:mode==SEEK_END?r.length:0;
         if(offset < -start||offset>r.length-start)return AVERROR(EINVAL);
         if(r.memory.empty()){
-            r.movie.clear();r.movie.seekg(start+offset);
+            r.movie.clear();r.movie.seekg(r.base+start+offset);
             if(!r.movie)return AVERROR(EIO);
         }
         return r.pos=start+offset;
@@ -110,7 +110,7 @@ struct Source {
         if(rc!=AVERROR(EAGAIN)&&rc!=AVERROR_EOF)avcheck(rc,"Decoding game packet");
     }
 };
-void append_audio(Sound& out,const AVFrame& f) {
+void append_audio(Sound& out,const AVFrame& f,std::size_t limit=64*1024*1024) {
     auto rate=f.sample_rate,channels=f.ch_layout.nb_channels;
     need(rate>=4000&&rate<=96000&&channels>=1&&channels<=2&&f.nb_samples>0&&f.nb_samples<=1048576,
          "Invalid game audio parameters");
@@ -120,7 +120,7 @@ void append_audio(Sound& out,const AVFrame& f) {
     bool planar=av_sample_fmt_is_planar(format)!=0;
     auto packed=av_get_packed_sample_fmt(format);
     auto size=out.samples.size();
-    need(size+channels*f.nb_samples<=64*1024*1024,"Audio cue too long");
+    need(size+channels*f.nb_samples<=limit,"Audio cue too long");
     out.samples.resize(size+channels*f.nb_samples);
     auto dest=out.samples.data()+size;
     for(int n=0;n<f.nb_samples;++n)for(int ch=0;ch<channels;++ch) {
@@ -151,16 +151,20 @@ void image(Picture& out,const AVFrame& f,double pts) {
         }
     }
 }
-}
-Sound decode_sound(Data bytes){
+const char* sound_format(const Data& bytes,std::int64_t& base){
     need(bytes.size()>=16&&bytes.size()<=128*1024*1024,"Invalid PC sound length");
-    Source s;
     const char* type="wav";
     if(bytes.size()>58&&std::memcmp(bytes.data(),"RIFF\x32\0\0\0",8)==0&&
-       std::memcmp(bytes.data()+50,"data\0\0\0\0",8)==0){s.input.base=58;type="mp3";}
+       std::memcmp(bytes.data()+50,"data\0\0\0\0",8)==0){base=58;type="mp3";}
     else if(bytes.size()>482&&std::memcmp(bytes.data()+470,"RIFF",4)==0&&
-            std::memcmp(bytes.data()+478,"WAVE",4)==0)s.input.base=470;
+            std::memcmp(bytes.data()+478,"WAVE",4)==0)base=470;
     else if(std::memcmp(bytes.data(),"RIFF",4)!=0)throw std::runtime_error("Unknown PC sound header");
+    return type;
+}
+}
+Sound decode_sound(Data bytes){
+    Source s;
+    auto type=sound_format(bytes,s.input.base);
     s.input.length=static_cast<std::int64_t>(bytes.size())-s.input.base;s.input.memory=std::move(bytes);
     s.open(type,false);
     Sound sound;
@@ -178,6 +182,47 @@ Sound decode_sound(const std::filesystem::path& path){
     f.seekg(0);Data data(static_cast<std::size_t>(size));
     need(bool(f.read(reinterpret_cast<char*>(data.data()),size)),"Cannot read PC sound");
     return decode_sound(std::move(data));
+}
+struct MusicStream::Impl {
+    Source s;
+    bool eof=false;
+};
+MusicStream::MusicStream(const std::filesystem::path& path):impl_(std::make_unique<Impl>()){
+    auto& s=impl_->s;
+    auto& input=s.input;
+    input.movie.open(path,std::ios::binary|std::ios::ate);
+    const std::streamoff size=input.movie.tellg();
+    need(size>=16&&size<=128*1024*1024,"Missing or oversized PC music");
+    input.movie.seekg(0);
+    Data prefix(static_cast<std::size_t>(std::min<std::streamoff>(size,512)));
+    need(bool(input.movie.read(reinterpret_cast<char*>(prefix.data()),static_cast<std::streamsize>(prefix.size()))),
+         "Cannot read PC music");
+    auto type=sound_format(prefix,input.base);
+    input.length=size-input.base;
+    need(Reader::seek(&input,0,SEEK_SET)==0,"Cannot seek PC music");
+    s.open(type,false);
+}
+MusicStream::~MusicStream()=default;
+bool MusicStream::next(Sound& out){
+    out={};
+    if(impl_->eof)return false;
+    auto& s=impl_->s;
+    auto emit=[&](const AVFrame& f){append_audio(out,f,128*1024);};
+    // Keep packets intact at chunk boundaries. Even a corrupt or empty
+    // stream gets a fixed amount of work before yielding a decode error.
+    for(unsigned n=0;out.seconds()<.25;++n){
+        need(n<512,"Invalid PC music packets");
+        auto rc=av_read_frame(s.fmt,s.pkt);
+        if(rc==AVERROR_EOF){
+            impl_->eof=true;
+            s.decode(s.audio,nullptr,emit);
+            break;
+        }
+        avcheck(rc,"Reading PC music");
+        if(s.pkt->stream_index==s.ai)s.decode(s.audio,s.pkt,emit);
+        av_packet_unref(s.pkt);
+    }
+    return !out.samples.empty();
 }
 struct Movie::Impl {
     Source s;

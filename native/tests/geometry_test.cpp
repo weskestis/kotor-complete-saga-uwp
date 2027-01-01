@@ -788,6 +788,7 @@ void test_geometry_pc(const std::filesystem::path& root) {
         }
         if(fs::exists(root/"modules"/"end_m01aa_s.rim") && db.has("m01aa_c01_cam",2002)) {
             const auto area=k1::load_module(root,"end_m01aa",&db);
+            check(area.ambient_day_volume==86);
             k1::apply_environment(actor,db,area);
             if(db.has("camerastyle",2017))
                 check(actor.environment.fov==55.f && actor.environment.distance==3.2f);

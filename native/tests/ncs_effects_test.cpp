@@ -104,5 +104,15 @@ void test_effects_pc(const std::filesystem::path& root) {
                   "Delayed Force armor script or status provenance");
     g.magic.tick(g,60);
     expect_effect(g.magic.stats(pc.id).armor==0,"Force armor failed to expire");
+    // Schedule a known AI talent right after attacking. The attack and
+    // spell must share one round timer.
+    pc.force=pc.max_force;
+    const auto fp=pc.force;
+    pc.cooldown=3.f;
+    cmd("ActionUseTalentOnObject",{talent,subject});
+    for(int j=0;j<25;++j)g.tick(.1f);
+    expect_effect(pc.force==fp,"A combat talent fired during weapon recovery");
+    for(int j=0;j<8;++j)g.tick(.1f);
+    expect_effect(pc.force<fp&&pc.cooldown>2.f,"Queued talent missed its next round");
 }
 

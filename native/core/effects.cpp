@@ -196,6 +196,8 @@ struct Effects::State {
     std::map<Id,Power> spell_events,last_cast,last_hit,contexts;
     std::map<Id,int> failure,last_feat;
     Id next=1;
+    static constexpr std::size_t batch=512;
+    std::size_t sweep_after=batch;
 
     const Tables& rules(const Campaign& game) {
         if(!tables) tables=std::make_unique<Tables>(*game.db);
@@ -264,6 +266,7 @@ struct Effects::State {
     }
     void apply(Effects& owner,Campaign& game,Id target,Id handle,int mode,float seconds);
     void attach(Campaign& game,Instance instance);
+    void collect(Campaign& game);
 };
 
 Effects::Effects():state_(std::make_unique<State>()) {}
@@ -528,10 +531,57 @@ void Effects::State::apply(Effects& owner,Campaign& game,Id target,Id handle,int
     }
 }
 
+// Run only between scripts. At this point engine values may survive in
+// queued calls, in a suspended VM stack, or in another engine value.
+// Entity and effect handles can have the same number, so follow the type,
+// and never recycle the number of a discarded temporary.
+void Effects::State::collect(Campaign& game) {
+    auto pending=[&]{
+        return templates.size()+spell_events.size()+game.events.size()+game.locations.size();
+    };
+    if(pending()<sweep_after)return;
+
+    std::set<Id> effects,events,locations;
+    std::vector<Id> visit;
+    auto mark=[&](const std::vector<V>& args){
+        for(const auto& value:args) {
+            auto id=value.object;
+            if(!id)continue;
+            if(value.kind==K::Effect && effects.insert(id).second)visit.push_back(id);
+            if(value.kind==K::Event)events.insert(id);
+            if(value.kind==K::Location)locations.insert(id);
+        }
+    };
+    auto inspect=[&](const auto& queue){
+        for(const auto& job:queue) {
+            mark(job.args);
+            mark(ncs::captured(job.action));
+        }
+    };
+    inspect(game.timers);
+    inspect(game.interface_queue);
+    for(const auto& pair:game.queues)inspect(pair.second);
+    for(const auto& pair:applied)mark(pair.second.part.args);
+    while(!visit.empty()) {
+        auto found=templates.find(visit.back());
+        visit.pop_back();
+        if(found!=templates.end())for(const auto& part:found->second)mark(part.args);
+    }
+    auto expired=[&events](const auto& pair){return !events.count(pair.first);};
+    std::erase_if(game.events,expired);
+    std::erase_if(spell_events,expired);
+    for(auto map:{&spell_events,&last_cast,&last_hit,&contexts})
+        for(const auto& pair:*map)if(pair.second.location)locations.insert(pair.second.location);
+    std::erase_if(game.locations,[&](const auto& pair){return !locations.count(pair.first);});
+    std::erase_if(templates,[&](const auto& pair){return !effects.count(pair.first);});
+    std::erase_if(cursors,[](const auto& pair){return pair.second.empty();});
+    sweep_after=pending()+batch;
+}
+
 void Effects::tick(Campaign& game,float seconds) {
     if(!std::isfinite(seconds) || seconds<=0)return;
     auto& s=*state_;
-    if(!s.contexts.empty()) {
+    if(!game.depth && !s.contexts.empty()) {
         std::set<Id> retained;
         for(const auto& task:game.timers)retained.insert(task.event.power);
         for(const auto& [actor,queue]:game.queues) {
@@ -543,6 +593,7 @@ void Effects::tick(Campaign& game,float seconds) {
             else ++it;
         }
     }
+    if(!game.depth)s.collect(game);
     struct Hit {Id target,creator;int amount;};
     std::vector<Hit> hits;
     std::vector<std::pair<Id,Id>> expired;
@@ -627,6 +678,10 @@ void Effects::on_hit(Campaign& game,Id attacker,Id victim,const WeaponStats& wea
     }
 }
 
+bool Effects::spell_talent(Id handle) const {
+    auto it=state_->talents.find(handle);
+    return it!=state_->talents.end()&&it->second.type==0;
+}
 int Effects::cost(const Campaign& game,const Entity& caster,int spell) const {
     const auto& rules=state_->rules(game);
     const auto& tab=rules.spells;

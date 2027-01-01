@@ -356,6 +356,7 @@ void load_objects(Module& m,const Gff& git,const Resources* db) {
         m.music_battle=git.integer(props,"MusicBattle");
         m.ambient_day=git.integer(props,"AmbientSndDay");
         m.ambient_night=git.integer(props,"AmbientSndNight");
+        m.ambient_day_volume=std::clamp(git.integer(props,"AmbientSndDayVol",127),0,127);
     }
 }
 void paths(Module& m,const Gff& g) {
