@@ -219,6 +219,10 @@ bool Campaign::task_step(Task& task,float dt) {
     }
     if(n=="DestroyObject"){remove(actor->id);return true;}
     if(n=="ActionWait")return delay(a.at(0).f);
+    if(n=="ActionResumeConversation"){
+        if(talk.owner==task.event.who)talk.paused=false;
+        return true;
+    }
     if(n=="CutsceneAttack"){
         auto target=get(who(0));
         if(!target||actor->dying)return true;

@@ -22,13 +22,13 @@ void test_effects_pc(const std::filesystem::path& root) {
     pc.classes={{3,18,{17}}};
     g.begin();
     const auto subject=V::obj(pc.id);
-    auto cmd=[&](std::string_view name,std::vector<V> args) {
+    auto cmd=[&](std::string_view name,std::vector<V> args,Id self=Campaign::player) {
         auto id=g.actions.find(name);
         expect_effect(id>=0,"Missing effect command");
         const auto& meta=g.actions.at(static_cast<std::size_t>(id));
         expect_effect(args.size()==meta.args.size(),"Wrong effect test argument count");
         ncs::Call c;
-        c.id=static_cast<std::uint16_t>(id);c.self=pc.id;c.name=meta.name;c.result=meta.result;
+        c.id=static_cast<std::uint16_t>(id);c.self=self;c.name=meta.name;c.result=meta.result;
         c.args=std::move(args);c.supplied=c.args.size();
         auto result=g.dispatch(c);
         expect_effect(result.kind==c.result,"Wrong effect command return type");
@@ -114,5 +114,35 @@ void test_effects_pc(const std::filesystem::path& root) {
     expect_effect(pc.force==fp,"A combat talent fired during weapon recovery");
     for(int j=0;j<8;++j)g.tick(.1f);
     expect_effect(pc.force<fp&&pc.cooldown>2.f,"Queued talent missed its next round");
+    // k_inc_generic requests 0x1408 for healing, even on enemies with
+    // powerful attack feats. Each F digit is an independent wildcard.
+    ObjectSpawn foe;
+    foe.kind=ObjectKind::Creature;
+    foe.race=6;
+    foe.feats={83,82};
+    foe.hp=10;foe.max_hp=70;
+    foe.abilities.fill(10);
+    auto id=g.add(foe);
+    auto npc=V::obj(id);
+    auto choose=[&](int category){
+        return cmd("GetCreatureTalentBest",{i(category),i(20),npc,i(0),i(-1),i(-1)});
+    };
+    expect_effect(!cmd("GetIsTalentValid",{choose(0x1408)}).i &&
+                  cmd("GetIdFromTalent",{choose(0x1104)}).i==83 &&
+                  cmd("GetIdFromTalent",{choose(0x1111)}).i==82 &&
+                  cmd("GetIdFromTalent",{choose(0xfff4)}).i==83,
+                  "Distinct melee, ranged and healing talent categories");
+    for(int j=0;j<10;++j){
+        auto t=cmd("GetCreatureTalentRandom",{i(0xf8ff),subject,i(0)});
+        expect_effect(cmd("GetIdFromTalent",{t}).i==17,"Force buff wildcard category");
+    }
+    auto pack=g.add_item(id,"g_i_medeqpmnt01");
+    auto med=choose(0x1408);
+    expect_effect(pack && cmd("GetIdFromTalent",{med}).i==64 &&
+                  cmd("GetCreatureHasTalent",{med,npc}).i,"Medpac talent selection");
+    cmd("ActionUseTalentOnObject",{med,npc},id);
+    for(int j=0;j<15;++j)g.tick(.1f);
+    expect_effect(g.get(id)->hp>10 && !g.get(pack) && !cmd("GetCreatureHasTalent",{med,npc}).i &&
+                  !cmd("GetIsTalentValid",{choose(0x1408)}).i,"Medpac action spent once");
 }
 

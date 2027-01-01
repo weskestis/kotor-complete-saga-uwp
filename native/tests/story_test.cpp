@@ -154,6 +154,20 @@ struct Replay {
         forward(32);wait(390);
         interact("end_door05",260);interact("end_door10_cut2",550);
         approach(find("end_door06",1));wait(520);
+        // Follow the remaining boarders around the bend if they still
+        // have cover from Trask at the end of the fight.
+        for(auto tag:{"end_cut2_sith1","end_cut2_sith2","end_cut2_sith3","end_cut2_sith4",
+                      "end_reinforce3","end_reinforce4"}){
+            auto id=g.find(tag);
+            auto enemy=g.get(id);
+            if(!enemy||enemy->dying||!enemy->active||enemy->hp<1)continue;
+            approach(id);
+            if(g.get(id)&&!enemy->dying){
+                face(id);
+                if(g.get(id)&&!enemy->dying&&pad.target==id)accept();
+                for(int i=0;i<60&&g.get(id)&&!enemy->dying;++i)wait(10);
+            }
+        }
         // A reinforcement can still be in combat on the far side of the room.
         // The last death script unlocks this door before the Jedi scene.
         auto gate=find("end_door16");
@@ -161,6 +175,9 @@ struct Replay {
         for(int i=0;i<60&&g.get(gate)->locked;++i)wait(10);
         check(!g.get(gate)->locked,"bridge corridor still locked");
         interact("end_door16",650);interact("end_door08",540);
+        // If the first attempt beat the last reinforcement death, the
+        // bridge script requires interacting again after combat.
+        if(!g.get(find("end_door08"))->open)interact("end_door08",540);
         // Trask speaks after the final bridge soldier falls.
         for(int i=0;i<80&&(g.busy()||g.get(g.player)->xp<1000);++i)wait(10);
         press(&Buttons::up);press(&Buttons::x);
@@ -354,12 +371,29 @@ static void test_door_bark(const std::filesystem::path& root){
     pad.yaw=1.57079633f;
     pad.step({},.05f);
     if(pad.target!=id)throw std::runtime_error("Door target");
+    g.fades.push_back({g.now,0,0,0,0,true});
     Buttons x;x.x=true;
     pad.step(x,.05f);
     for(int i=0;i<10&&!g.talk.cursor.active;++i)pad.step({},.05f);
     if(!door->locked||!g.talk.cursor.active)throw std::runtime_error("No lock message");
-    for(int i=0;i<100;++i)pad.step({},.05f);
+    // A speaker can stage an animation by queuing a pause, a timed
+    // wait, and a resume during one invocation (e.g. the Taris mechanic).
+    auto invoke=[&](const char* name,std::vector<ncs::Value> args){
+        ncs::Call call;call.name=name;call.self=id;
+        call.id=static_cast<std::uint16_t>(g.actions.find(name));
+        call.result=g.actions.at(call.id).result;
+        call.args=std::move(args);call.supplied=call.args.size();
+        g.dispatch(call);
+    };
+    invoke("ActionPauseConversation",{});
+    invoke("ActionWait",{ncs::Value::real(3.f)});
+    invoke("ActionResumeConversation",{});
     Buttons a;a.a=true;
+    for(int i=0;i<40;++i)pad.step(a,.05f);
+    if(!g.talk.cursor.active||!g.talk.paused||pad.fade!=0)
+        throw std::runtime_error("Staging wait skipped or scene hidden");
+    for(int i=0;i<60;++i)pad.step({},.05f);
+    if(g.talk.paused)throw std::runtime_error("Staging wait did not release");
     for(int i=0;i<80&&g.talk.cursor.active;++i)pad.step(a,.05f);
     for(int i=0;i<5;++i)pad.step({},.05f);
     pad.step(x,.05f);

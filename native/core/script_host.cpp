@@ -680,7 +680,17 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n=="GetIsInConversation")return answer(talk.cursor.active&&(obj(0)==talk.owner||party_member(obj(0))));
     if(n=="ActionPauseConversation"){talk.paused=true;return done;}
-    if(n=="ActionResumeConversation"){talk.paused=false;return done;}
+    if(n=="ActionResumeConversation"){
+        // A speaker can pause, queue a wait and resume in the same script.
+        // Preserve that wait when the player skips the voice line.
+        auto q=queues.find(c.self);
+        if(talk.paused&&q!=queues.end()&&!q->second.empty()&&
+           q->second.back().type=="ActionWait"&&q->second.back().at==now){
+            schedule(c);
+            q->second.back().event.who=talk.owner;
+        }else talk.paused=false;
+        return done;
+    }
     if(n=="GetSoloMode")return answer(solo);
     if(n=="SetSoloMode"){solo=num(0)!=0;return done;}
     if(n=="GetPlayerRestrictMode")return answer(restricted);

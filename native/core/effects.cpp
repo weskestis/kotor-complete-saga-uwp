@@ -45,6 +45,14 @@ struct Instance {
 struct Talent {
     int type=-1, id=-1, category=0, cr=0;
 };
+// PC 1.03 005a5d70. The four hex digits are independent selectors.
+// Only F is a wildcard. For instance 0x1408 (medpacs) must never match
+// 0x1104 (melee feats), even though both start with 1.
+bool matches_category(int category,int query) {
+    for(int mask=0xf;mask<=0xf000;mask<<=4)
+        if((query&mask)!=mask && ((query^category)&mask)!=0)return false;
+    return true;
+}
 
 int base_type(Text n) {
     // Public EFFECT_TYPE numbers differ from NCS engine-command IDs.
@@ -129,6 +137,26 @@ bool knows(const Entity& actor,int spell) {
     if(includes(actor.special_powers,spell))return true;
     for(const auto& cls:actor.classes) if(includes(cls.powers,spell))return true;
     return false;
+}
+// The healing and droid AI asks for a spell talent even when its source
+// is an item. Recheck ownership on execution since a queued cast may have
+// spent the last charge, or its carrier may have changed equipment.
+int item_talent(const Campaign& game,const Entity& actor,const Entity& item) {
+    if(item.owner!=actor.id)return -1;
+    const int spell=item_power(item);
+    // Recovery Stim always heals the player party in k_sup_healing.
+    if(spell<0 || spell==129)return -1;
+    const auto& base=game.gear.base(item.item.base_item);
+    // Companions can operate their own equipped devices. Keep the party's
+    // shared consumables available for explicit player commands.
+    if(!item.equipped && (base.mask||game.party_member(actor.id)))return -1;
+    if((base.race==1 && actor.race!=6) || (base.race==2 && actor.race!=5))return -1;
+    return spell;
+}
+Id talent_source(const Campaign& game,const Entity& actor,int spell) {
+    for(auto id:actor.inventory)
+        if(auto item=game.get(id);item && item_talent(game,actor,*item)==spell)return id;
+    return 0;
 }
 bool has(const Campaign& game,const Entity& actor,int kind,int id) {
     if(kind==0) return knows(actor,id);
@@ -790,9 +818,13 @@ bool Effects::task(Campaign& game,const Task& task) {
         if(it==s.talents.end())return true;
         t=it->second;
     }
-    if(!has(game,*actor,t.type,t.id))return true;
     const auto dest=args.at(1).object;
     const bool loc=name=="ActionUseTalentAtLocation";
+    if(!has(game,*actor,t.type,t.id)){
+        if(t.type==0 && !loc)
+            if(auto item=talent_source(game,*actor,t.id))use_item(game,owner,item,dest);
+        return true;
+    }
     if(t.type==0)cast(game,owner,loc?0:dest,t.id,false,loc?dest:0);
     else if(t.type==1) {
         s.last_feat[owner]=t.id;
@@ -1050,7 +1082,8 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         if(n=="GetIdFromTalent")return integer(t.id);
         if(n=="GetCategoryFromTalent")return integer(t.category);
         auto actor=game.get(obj(1));
-        return integer(actor && has(game,*actor,t.type,t.id));
+        return integer(actor && (has(game,*actor,t.type,t.id) ||
+                                  (t.type==0 && talent_source(game,*actor,t.id))));
     }
     if(n=="GetCreatureTalentRandom" || n=="GetCreatureTalentBest") {
         bool best=n=="GetCreatureTalentBest";
@@ -1062,9 +1095,9 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         auto include=[&](int kind,int id) {
             auto t=table.talent(kind,id);
             if(t.id<0 || !t.category)return;
-            if(num() && !(t.category&num()))return;
+            if(!matches_category(t.category,num()))return;
             auto inclusion=num(best?3:2);
-            if(inclusion && !(t.category&inclusion))return;
+            if(inclusion && kind!=2 && (hex_column(kind?table.feats:table.spells,id,"exclusion")&inclusion))return;
             if(best && ((num(1)>=0 && t.cr>num(1)) ||
                         (kind==num(4) && (id==num(5) || num(5)==-1))))return;
             if(kind==0 && (!table.castable(id,gear.casting_mask) ||
@@ -1073,6 +1106,10 @@ bool Effects::dispatch(Campaign& game,const ncs::Call& c,V& result) {
         };
         for(const auto& cls:actor->classes) for(int id:cls.powers)include(0,id);
         for(int id:actor->special_powers)include(0,id);
+        for(auto item:actor->inventory)if(auto source=game.get(item)){
+            auto power=item_talent(game,*actor,*source);
+            if(power>=0 && !knows(*actor,power))include(0,power);
+        }
         for(int id:actor->feats)include(1,id);
         for(int id:gear.feats)include(1,id);
         for(int j=0;j<8;++j)if(actor->skills[j]>0)include(2,j);

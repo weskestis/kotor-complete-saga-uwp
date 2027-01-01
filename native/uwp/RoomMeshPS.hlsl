@@ -73,6 +73,12 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
     {
         // The original BIF lightmaps are modulated in display color space.
         light = bakedTexture.Sample(clampSampler, float3(uv.zw, 0)).rgb * 2;
+        // Bright daylight can overrun the SDR target in all three channels,
+        // erasing the ripples on sand and the pattern on polished floors.
+        // Compress just the high end with one multiplier to retain hue.
+        // Keep the full shadow range and let emissive effects add normally.
+        float3 peak = light * (.35 + .65 * base.rgb * tint.rgb);
+        light /= 1 + .66 * max(0, max(peak.r, max(peak.g, peak.b)) - .72);
     }
     else if (rotation.z > 0 && emission.w < .5)
     {

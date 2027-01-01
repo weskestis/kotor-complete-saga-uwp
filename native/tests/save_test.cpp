@@ -196,7 +196,11 @@ void test_save_pc(const fs::path& root) {
     auto next=load_module(root,"end_m01ab",db.get());
     g.get(Campaign::area)->flags[97]=1;
     g.get(Campaign::module_id)->numbers[73]=27;
+    g.fades.push_back({g.now,0,0,0,0,true});
+    g.fades.push_back({g.now+50,0,0,0,0,true});
     g.enter_module(std::move(next),"end_m01ab","");
+    require(g.fades.size()==1&&!g.fades.front().fade_out&&g.fades.front().at<=g.now&&
+            g.fades.front().seconds<1,"Previous area left the screen black");
     require(!g.get(Campaign::area)->flags.count(97) && !g.get(Campaign::module_id)->numbers.count(73),
             "Previous area or module local variables leaked across a transition");
     g.get(Campaign::module_id)->numbers[73]=45;

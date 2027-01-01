@@ -187,6 +187,21 @@ int wmain(int argc, wchar_t** argv) try {
     mesh.roomMotions.clear();
     mesh.sections[1].joint={};
     {
+        // A pale surface in blue daylight. Multiplying without limiting
+        // the highlight would clamp all channels to the same white value.
+        auto scene=mesh;
+        auto& tile=scene.textures["tile"];
+        tile.width=tile.height=1;
+        tile.pixels={222,217,205,255};
+        scene.textures["lm"].pixels={180,205,216,255};
+        scene.sections[0].base="tile";
+        view.load(device.Get(),argv[1],scene);
+        const auto daylight=frame()[80*240+60];
+        const auto r=(daylight>>16)&255,g=(daylight>>8)&255,b=daylight&255;
+        std::printf("Daylight probe %08x\n",daylight);
+        need(r>=207 && r<=211 && g>=231 && g<=235 && b>=229 && b<=233,"Lightmap highlight detail");
+    }
+    {
         // Top-down view of a suspended panel and its shadow, displaced
         // along the ceiling-light direction on a lightmapped floor.
         auto scene=mesh;

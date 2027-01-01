@@ -200,8 +200,8 @@ struct Screen {
     }
     std::unique_ptr<k1::TextureSource> icons;
     std::map<string,ComPtr<ID2D1Bitmap1>> art;
-    bool picture(const k1::Resources& db,const string& key,float x,float y,float width,float height,float alpha=1) {
-        if(key.empty())return false;
+    bool picture(const k1::Resources& db,const string& key,float x,float y,float width,float height,float alpha=1,float reveal=1) {
+        if(key.empty()||reveal<=0)return false;
         try {
             if(!icons)icons=std::make_unique<k1::TextureSource>(db,true);
             if(art.size()>96)art.clear();
@@ -214,8 +214,13 @@ struct Screen {
                      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED),96,96);
                 check(d2->CreateBitmap(D2D1::SizeU(t.width,t.height),b.data(),t.width*4,&props,image.GetAddressOf()));
             }
-            auto box=D2D1::RectF(x,y,x+width,y+height);
-            d2->DrawBitmap(image.Get(),&box,alpha,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
+            // Match the source and destination crop so the curved health
+            // and Force gauges stay aligned with their empty backgrounds.
+            const auto extent=image->GetSize();
+            const float offset=std::clamp(1.f-reveal,0.f,1.f);
+            auto box=D2D1::RectF(x,y+offset*height,x+width,y+height);
+            auto source=D2D1::RectF(0,offset*extent.height,extent.width,extent.height);
+            d2->DrawBitmap(image.Get(),&box,alpha,D2D1_INTERPOLATION_MODE_LINEAR,&source,nullptr);
             return true;
         }catch(const std::exception&){return false;}
     }
@@ -250,14 +255,14 @@ struct Screen {
         auto box=D2D1::RectF(x,y,x+w,y+h);
         d2->DrawBitmap(cache.image.Get(),&box,miniView?.84f:1.f,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
         int count=0;
+        const k1::MapMarker* lead=nullptr;
         for(auto& m:frame.markers){
             if(m.x<0||m.y<0||m.x>1||m.y>1)continue;
             float xx=x+w*m.x,yy=y+h*m.y;
             if(m.party){
-                unsigned color=m.leader?gold:mint;
+                if(m.leader){lead=&m;continue;}
                 fill(xx-6,yy-6,12,12,bg);
-                fill(xx-4,yy-4,8,8,color);
-                if(m.leader)for(int i=0;i<12;++i)fill(xx-2+i*m.dx,yy-2+i*m.dy,4,4,color);
+                fill(xx-4,yy-4,8,8,mint);
             }else if(!miniView){
                 ++count;
                 fill(xx-11,yy-12,27,28,0x164655);
@@ -265,7 +270,25 @@ struct Screen {
                 if(count<=12)label(1212,272+46.f*(count-1),24,mint,to_string(count)+"     "+m.text,544);
             }else fill(xx-2,yy-2,5,5,paper);
         }
-        if(miniView)fill(x-5,y+h+3,w+10,2,mint,.8f);
+        if(lead){
+            // Draw the leader last so that companions can share a map cell
+            // without obscuring the current direction.
+            const float xx=x+w*lead->x,yy=y+h*lead->y;
+            const float degrees=std::atan2(lead->dx,-lead->dy)*57.29578f;
+            D2D1_MATRIX_3X2_F previous{};
+            d2->GetTransform(&previous);
+            const auto turn=D2D1::Matrix3x2F::Rotation(degrees,D2D1::Point2F(xx,yy));
+            d2->SetTransform(&turn);
+            const bool arrow=picture(*game.db,"mm_barrow",xx-25,yy-25,50,50);
+            d2->SetTransform(&previous);
+            if(!arrow){
+                fill(xx-6,yy-6,12,12,bg);
+                fill(xx-4,yy-4,8,8,gold);
+                for(int i=0;i<12;++i)fill(xx-2+i*lead->dx,yy-2+i*lead->dy,4,4,gold);
+            }
+        }
+        if(miniView&&!picture(*game.db,"lbl_minimap",x-15,y-15,w+30,h+30))
+            fill(x-5,y+h+3,w+10,2,mint,.8f);
     }
     void trim() {
         ctx->ClearState(); ctx->Flush();
@@ -1173,6 +1196,49 @@ struct Lab {
             g.label(686,845,32,gold,h.message,560);
         }
     }
+    void field_hud(Screen& g){
+        auto& game=*state->game;
+        auto pc=game.get(game.leader);
+        if(!pc)return;
+        g.map_view(game,true);
+        // The PC party stack is anchored at the TV-safe lower right.
+        if(library){
+            if(!g.icons)g.icons=std::make_unique<k1::TextureSource>(*game.db,true);
+            constexpr float scale=2.3f;
+            for(const auto& part:library->party(*g.icons,game)){
+                const auto& r=part.rect;
+                g.picture(*game.db,part.texture,1518+scale*r.left,668+scale*r.top,
+                          scale*r.width,scale*r.height,part.opacity,part.fill);
+            }
+        }
+        if(auto e=game.get(play->target)){
+            const bool foe=game.reputation(pc,e)<=10&&e->kind==k1::ObjectKind::Creature&&!e->dying;
+            const bool object=!e->locked&&k1::Control::destructible(*e);
+            const auto accent=foe?0xff8263:mint;
+            g.fill(642,79,630,111,bg,.64f);
+            if(!library||!g.picture(*game.db,library->target_frame(),608,36,704,196))
+                g.fill(636,76,648,111,bg,.9f);
+            g.label(661,90,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,598);
+            if(foe||object)g.meter(661,131,598,e->hp,e->max_hp,accent);
+            g.label(661,157,24,foe?0xffbb9b:mint,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":k1::Control::receives_power(*e)?"RS    Powers        LB / RB    Target":e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):"A    Interact        LB / RB    Target",598);
+        }
+        if(pc->stealth)g.label(128,764,26,mint,"STEALTH");
+        g.fill(107,803,455,103,bg,.87f);
+        g.fill(107,803,455,3,mint);
+        g.label(128,815,31,paper,pc->name,413);
+        auto vital="Vitality  "+to_string(pc->hp)+"/"+to_string(pc->max_hp);
+        if(pc->max_force>0)vital+="     Force  "+to_string(pc->force)+"/"+to_string(pc->max_force);
+        g.label(128,861,24,mint,vital,413);
+        g.fill(107,914,582,68,bg,.87f);
+        g.label(128,930,24,paper,play->suit_device()?"X   Sonic emitter        Y   Inventory":"Y   Inventory      Up   Party      Menu   Pause",543);
+        if(!play->plan().empty()){
+            auto& next=play->plan().front().action;
+            g.fill(709,914,717,68,bg,.87f);
+            const bool icon=g.picture(*game.db,next.icon,721,920,56,56);
+            g.label(icon?791:730,930,24,gold,"Next   "+next.title+"     /     "+
+                    to_string(play->plan().size())+" queued",icon?618:675);
+        }
+    }
     void hud(Screen& g) {
         auto& game=*state->game;
         if(credits.active()){
@@ -1194,38 +1260,10 @@ struct Lab {
         if(play->paused())show_panel(g);
         else if(game.talk.cursor.active)dialogue(g,game.talk);
         else if(state->mini.active())mini_hud(g,state->mini.view());
-        else if(!play->hide&&play->fade<.95f){
-            auto pc=game.get(game.leader);
-            if(!pc)return;
-            g.map_view(game,true);
-            g.fill(107,816,403,168,bg,.9f);
-            g.fill(107,816,403,3,mint);
-            g.label(128,836,31,paper,pc->name,353);
-            g.label(128,891,23,mint,"Vitality    "+to_string(pc->hp)+" / "+to_string(pc->max_hp));
-            g.meter(128,932,351,pc->hp,pc->max_hp,mint);
-            if(pc->max_force>0)g.meter(128,950,351,pc->force,pc->max_force,0x6ca1ff);
-            if(auto e=game.get(play->target)){
-                const bool foe=game.reputation(pc,e)<=10&&e->kind==k1::ObjectKind::Creature&&!e->dying;
-                const bool object=!e->locked&&k1::Control::destructible(*e);
-                const auto accent=foe?0xff8263:mint;
-                g.fill(660,82,600,108,bg,.9f);
-                g.fill(660,82,5,108,accent);
-                g.label(685,93,30,paper,e->name.empty()?(e->locked?"Locked":"Interact"):e->name,547);
-                g.label(685,144,22,accent,foe?"A    Attack        B    Stop":object?"X    Attack        B    Stop":k1::Control::receives_power(*e)?"RS    Powers        LB / RB    Target":e->locked?(play->failed_lock==e->id?"X    Bash lock        B    Cancel":"X    Security         A    Open"):"A    Interact        LB / RB    Target");
-                if(foe||object)g.meter(660,190,600,e->hp,e->max_hp,accent);
-            }
-            if(pc->stealth)g.label(128,764,26,mint,"STEALTH");
-            if(!play->plan().empty()){
-                g.fill(1193,823,611,64,bg,.86f);
-                g.label(1214,838,23,gold,"Next   "+play->plan().front().action.title+
-                    "     /     "+to_string(play->plan().size())+" queued",560);
-            }
-            g.fill(1250,911,554,72,bg,.88f);
-            g.label(1275,929,24,mint,play->suit_device()?"X   Sonic emitter        Y   Inventory":"Y   Inventory      Up   Party      Menu   Pause");
-        }
+        else if(!play->hide&&play->fade<.95f)field_hud(g);
         if(play->timeout>0&&!game.talk.cursor.active&&!play->toast.empty()){
-            g.fill(545,837,834,74,bg,.93f);
-            g.label(568,855,26,gold,play->toast,785);
+            g.fill(585,824,840,74,bg,.93f);
+            g.label(608,842,26,gold,play->toast,785);
         }
     }
     bool frame(){

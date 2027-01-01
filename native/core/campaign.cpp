@@ -202,6 +202,14 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     queues.clear();timers.clear();inside.clear();iterators.clear();conversations.clear();
     perceived.clear();spatial_cursor.clear();next_notice=0;minigame_command={};line_of_sight={};navigate={};sound_variance.clear();attack_event={};
     talk={};loot=focus=restore_leader=0;transition={};
+    // The race and turret scripts fade to black before loading the area
+    // where the conversation resumes. Discard the departing scene's cues.
+    // A new area can override the short fade in from its own entry script.
+    Fade arrival{};
+    for(const auto& f:fades)if(f.at<=now)arrival=f;
+    fades.clear();
+    if(arrival.fade_out&&arrival.at+arrival.seconds<=now)
+        fades.push_back({now,.35f,arrival.r,arrival.g,arrival.b,false});
     code=std::move(destination);module=std::move(next);
     populate();
     Pose pose=module.entry;
@@ -319,6 +327,14 @@ void Campaign::process_talk() {
         }
         talk.data=std::move(dialog);talk.owner=actor->id;talk.paused=false;
         talk.cursor={};
+        // An entry script can cut to black until the dialogue camera
+        // takes over (for example, on returning from a swoop run). A
+        // later scripted cue always takes precedence over this reveal.
+        if(!fades.empty()&&fades.back().fade_out&&fades.back().seconds==0&&fades.back().at<=now){
+            const auto last=fades.back();
+            fades.clear();
+            fades.push_back({now,.35f,last.r,last.g,last.b,false});
+        }
         talk.cursor.start(talk.data,callbacks());
         present();
     } catch (const std::exception& e) {
