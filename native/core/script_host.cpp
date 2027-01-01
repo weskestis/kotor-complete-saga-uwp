@@ -171,6 +171,11 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     auto answer=[&](int value){return c.result==K::Void?done:V::integer(value);};
     if(!self)return done;
     if(magic.dispatch(*this,c,done))return done;
+    if(n=="PlayVisualAreaEffect"){
+        auto target=locations.find(obj(1));
+        if(target!=locations.end()&&magic.visual_at)magic.visual_at(target->second,num(0),0.f);
+        return done;
+    }
     if(n=="ShipBuild")return answer(1);
     if(n=="GetCheatCode")return answer(0); // No active cheat codes.
     if(n=="GetIsLiveContentAvailable") {
@@ -203,7 +208,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
        n=="SetLockHeadFollowInDialog" || n=="PlayRoomAnimation" || n=="DuplicateHeadAppearance" ||
        n=="OpenStore" || n=="PlayPazaak" || n=="ShowUpgradeScreen" || n=="ShowTutorialWindow" ||
        n=="ShowGalaxyMap" || n=="ShowLevelUpGUI" || n=="PauseGame" || n=="DoSinglePlayerAutoSave" ||
-       n=="EnableVideoEffect" || n=="DisableVideoEffect" || n=="PlayVisualAreaEffect" ||
+       n=="EnableVideoEffect" || n=="DisableVideoEffect" ||
        n=="SetLightsaberPowered" || n=="SetButtonMashCheck" || n=="HoldWorldFadeInForDialog" ||
        n=="SetMusicVolume" || n=="MusicBackgroundPlay" || n=="MusicBackgroundStop" ||
        n=="MusicBattlePlay" || n=="MusicBattleStop" || n=="AmbientSoundPlay" || n=="AmbientSoundStop" ||
@@ -220,10 +225,9 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     }
     if(n.substr(0,5)=="SWMG_" && minigame_command)return minigame_command(c);
     if(n=="SpeakString"){signal_speech(c.self,str(0),num(1));return done;}
-    if(n=="AurPostString"){
-        if(str(0).compare(0,4,"GEN_")!=0)speak(str(0));
-        return done;
-    }
+    // Aurora's developer overlay is available to the script observer.
+    // Shipping builds keep it out of player notifications and speech.
+    if(n=="AurPostString")return done;
     if(n=="BarkString"){speak({},num(1));return done;}
     if(n=="PlaySound"){
         if(!str(0).empty() && sound_queue.size()<64)sound_queue.push_back(str(0));
@@ -322,6 +326,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
             const auto& center=loc->second;
             for(auto& [id,e]:entities){
                 if(e.removed||e.owner||!e.active||id==area||id==module_id||!(static_cast<int>(e.kind)&num(4)))continue;
+                if(self->kind==ObjectKind::Trigger&&self->trap&&party_member(self->last_user)&&party_member(id))continue;
                 if(!in_shape(num(0),arg(1).f,center,arg(5).v,e.pose))continue;
                 if(num(3)&&line_of_sight&&!line_of_sight(self->pose,e.pose))continue;
                 shape.push_back(id);
@@ -645,7 +650,10 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetTrapDisarmable")return answer(who(0)&&who(0)->trap&&who(0)->trap_disarmable);
     if(n=="GetTrapFlagged"||n=="GetTrapDetectedBy")return answer(who(0)&&who(0)->trap_known);
     if(n=="GetTrapKeyTag")return V::string(who(0)?who(0)->key_name:"");
-    if(n=="GetTrapCreator")return V::obj(who(0)?who(0)->owner:0);
+    if(n=="GetTrapCreator"){
+        auto trap=who(0);
+        return V::obj(trap?(trap->kind==ObjectKind::Trigger?trap->last_user:trap->owner):0);
+    }
     if(n=="SetTrapDetectedBy"){
         auto e=who(0);if(!e||!e->trap||!who(1))return answer(0);
         e->trap_known=true;++model_revision;return answer(1);
@@ -709,7 +717,7 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetLastPerceptionVanished")return answer((context.number&4)!=0);
     if(n=="GetLastPerceptionInaudible")return answer((context.number&8)!=0);
     if(n=="GetIsDebilitated")return answer(magic.stats(obj(0)).disabled);
-    if(n=="GetCreatureMovmentType")return answer(who(0)?who(0)->walk_rate:1);
+    if(n=="GetCreatureMovmentType")return answer(who(0)&&who(0)->kind==ObjectKind::Creature?who(0)->walk_rate:1);
     if(n=="GetLastKiller")return V::obj(self->killed_by);
     if(n=="GetLastDamager")return V::obj(self->last_damager);
     if(n=="GetTotalDamageDealt")return answer(self->last_damage);

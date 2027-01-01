@@ -79,6 +79,25 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ if(db->has("k_trp_generic",2010)) {
+  Campaign field(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  field.begin();
+  auto& pc=field.entities.at(Campaign::player);
+  pc.skills[1]=8;
+  auto kit=field.add_item(pc.id,"g_i_trapkit004");
+  require(use_item(field,pc.id,kit));
+  auto id=field.entities.rbegin()->first;
+  field.tick(.1f);
+  require(field.get(id)->trap && pc.hp==pc.max_hp);
+  pc.pose.x=20;
+  ObjectSpawn hostile;
+  hostile.faction=1;
+  hostile.hp=hostile.max_hp=100;
+  hostile.abilities.fill(10);
+  auto foe=field.add(hostile);
+  for(int i=0;i<20 && field.get(foe)->hp==100;++i)field.tick(.1f);
+  require(!field.get(id)->trap && field.get(foe)->hp<100 && field.faults.empty());
+ }
  if(std::filesystem::exists(root/"modules"/"danm13.rim")) {
   Campaign g(db,load_module(root,"danm13",db.get()),actor,origin,"Test",looks.player(origin.profession,origin.gender));
   auto& pc=*g.get(Campaign::player);
@@ -110,6 +129,13 @@ void test_inventory_pc(const std::filesystem::path& root){
   auto grenade=g.add_item(pc.id,"g_w_fraggren01",2);
   require(grenade && hostile_item(*g.get(grenade)) && !use_item(g,pc.id,grenade));
   require(trade(g,shop,grenade,false) && pc.credits==455 && g.get(grenade)->item.stack==1);
+  auto kit=g.add_item(pc.id,"g_i_trapkit001");
+  require(kit && !use_item(g,pc.id,kit) && g.get(kit));
+  pc.skills[1]=4;
+  require(use_item(g,pc.id,kit) && !g.get(kit));
+  auto& placed=g.entities.rbegin()->second;
+  require(placed.trap && placed.trap_known && placed.last_user==pc.id && !placed.owner);
+  require(placed.contains(pc.pose.x,pc.pose.y) && placed.trap_type==0 && placed.trap_once);
  }
  for(auto& f:std::filesystem::directory_iterator(root/"modules")) {
   auto name=f.path().stem().string(), ext=f.path().extension().string();

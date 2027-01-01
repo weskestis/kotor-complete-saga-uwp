@@ -270,13 +270,15 @@ bool Advancement::level_up(Campaign& game,Entity& e,int cls,const LevelChoice& p
     return true;
 }
 bool Advancement::grant_jedi(Campaign& game,Entity& e,int cls) const {
-    if(e.classes.size()!=1 || e.classes[0].id>2 || cls<3 || cls>5)return false;
-    auto trial=e;
+    if(e.classes.size()!=1 || e.classes[0].id>2 || cls<3 || cls>5 ||
+       e.kind!=ObjectKind::Creature || e.dying || e.removed ||
+       static_cast<std::size_t>(cls)>=game.rules.classes.size())return false;
     const int required=next_xp(e);
-    if(required<0 || !advance(game,trial,cls,{},nullptr))return false;
-    trial.xp=std::max(trial.xp,required);
-    e=std::move(trial);
-    game.run(game.module.on_player_level,Campaign::module_id,{e.id});
+    if(required<0)return false;
+    // AddMultiClass is followed by a separate ShowLevelUpGUI action. Leave
+    // the first level pending so the player can choose the initial powers.
+    e.classes.push_back({cls,0,{}});
+    e.xp=std::max(e.xp,required);
     return true;
 }
 } // namespace k1

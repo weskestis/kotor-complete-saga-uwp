@@ -48,16 +48,29 @@ struct ModelSpec {
     std::string body, skin, head, face;
     std::string rightHand{}, leftHand{};
 };
+struct RoomMotion {
+    std::string name;
+    Position origin{};
+    std::shared_ptr<const Motion> motion;
+    Instance pose{};
+    float speed=1;
+    std::uint32_t revision=0;
+};
+struct RoomJoint {
+    std::uint32_t room=0,node=0; // Room is one-based, zero for static geometry.
+};
 struct Section {
     std::uint32_t start=0, count=0;
     std::string base, lightmap;
     Position tint{1,1,1};
     int object=-1;
     float opacity=1;
+    RoomJoint joint{};
 };
 struct PointLight {
     Position origin{},color{1,1,1};
     float radius=0,brightness=1;
+    RoomJoint joint{};
 };
 struct Emitter {
     struct Appearance {
@@ -73,6 +86,7 @@ struct Emitter {
     unsigned columns=1,rows=1,first=0,last=0;
     float fps=0;
     Appearance start{},mid{},end{};
+    RoomJoint joint{};
 };
 
 // Room positions are already in world coordinates. Actor sections use
@@ -94,9 +108,11 @@ struct Geometry {
     };
     std::vector<Rig> rigs;
     std::shared_ptr<AnimationCache> animations{};
+    std::vector<std::shared_ptr<RoomMotion>> roomMotions;
 };
 
 Geometry load_geometry(const Resources& db, std::string layout = "m01aa");
+bool play_room(Geometry& scene,const std::string& room,int animation,float speed=1.f,bool loop=true);
 // Model-local triangles of a hidden collision proxy, before placement.
 std::vector<Position> collision_mesh(const Resources& db,const std::string& model,
                                      const std::string& label="hitbump");

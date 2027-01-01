@@ -74,6 +74,7 @@ struct Draw {
     std::array<ID3D11ShaderResourceView*,3> inputs{};
     Position center{};
     float radius=0;
+    RoomJoint joint{};
 };
 
 ComPtr<ID3D11ShaderResourceView> upload(ID3D11Device* device,const Texture& image) {
@@ -186,6 +187,12 @@ struct RoomView::Impl {
     ComPtr<ID3D11ShaderResourceView> paletteInput;
     std::vector<Geometry::Rig> rigs;
     std::vector<MotionState> playback;
+    struct AnimatedRoom {
+        std::shared_ptr<RoomMotion> source;
+        UINT offset=0;
+        RoomCursor cursor{};
+    };
+    std::vector<AnimatedRoom> rooms;
     std::vector<Bone> rows;
     std::vector<UINT> offsets;
     ComPtr<ID3D11VertexShader> meshVS, lightVS;
@@ -198,9 +205,9 @@ struct RoomView::Impl {
     std::map<std::string,ComPtr<ID3D11ShaderResourceView>> textures;
     std::vector<Draw> batches;
     std::vector<Instance> instances;
-    std::vector<PointLight> areaLights;
+    std::vector<PointLight> areaLights,restLights;
     std::vector<materials::Illumination> actorLights;
-    std::vector<Emitter> emitters;
+    std::vector<Emitter> emitters,restEmitters;
     materials::Particles particles;
     ComPtr<ID3D11Buffer> sprites;
     std::vector<std::pair<float,std::size_t>> transparent;
@@ -230,6 +237,13 @@ struct RoomView::Impl {
             offsets[i]=static_cast<UINT>(rows.size()+1);
             rows.resize(rows.size()+n);
         }
+        for(const auto& room:mesh.roomMotions) {
+            const auto n=room && room->motion ? room->motion->count() : 0;
+            if(!n || n>65536 || rows.size()+n>262144)
+                throw std::runtime_error("Invalid room motion");
+            rooms.push_back({room,static_cast<UINT>(rows.size())});
+            rows.resize(rows.size()+n);
+        }
         influences=buffer(device.Get(),D3D11_BIND_VERTEX_BUFFER,
             static_cast<UINT>(weights.size()*sizeof(Influence)),weights.data());
         if(rows.empty()) rows.resize(1);
@@ -240,6 +254,41 @@ struct RoomView::Impl {
         desc.Buffer.NumElements=static_cast<UINT>(3*rows.size());
         check(device->CreateShaderResourceView(palette.Get(),&desc,paletteInput.GetAddressOf()),
               "Cannot create animated palette");
+    }
+
+    UINT row(RoomJoint joint) const {
+        const auto& room=rooms.at(joint.room-1);
+        if(joint.node>=room.source->motion->count()) throw std::runtime_error("Invalid room joint");
+        return room.offset+joint.node;
+    }
+    MotionState::Modifier modifier(RoomJoint joint) const {
+        const auto& mods=rooms.at(joint.room-1).cursor.state.modifiers;
+        return joint.node<mods.size() ? mods[joint.node] : MotionState::Modifier{};
+    }
+    void animateRooms(float time) {
+        if(rooms.empty()) return;
+        for(auto& room:rooms)
+            room.cursor.sample(*room.source,time,rows.data()+room.offset);
+        for(std::size_t i=0;i<areaLights.size();++i) {
+            const auto& rest=restLights[i];
+            if(!rest.joint.room) continue;
+            const auto mod=modifier(rest.joint);
+            auto& lamp=areaLights[i];
+            lamp.origin=rows[row(rest.joint)].point(rest.origin);
+            lamp.color=mod.color.x>=0 ? mod.color : rest.color;
+            lamp.radius=mod.amount>=0 ? mod.amount : rest.radius;
+        }
+        for(std::size_t i=0;i<emitters.size();++i) {
+            const auto& rest=restEmitters[i];
+            if(!rest.joint.room) continue;
+            const auto mod=modifier(rest.joint);
+            const auto& node=rows[row(rest.joint)];
+            auto& effect=emitters[i];
+            effect.origin=node.point(rest.origin);
+            auto rotate=[&](Position p){return materials::sub(node.point(p),node.point({}));};
+            effect.x=rotate(rest.x);effect.y=rotate(rest.y);effect.z=rotate(rest.z);
+            effect.rate=mod.amount>=0 ? mod.amount : rest.rate;
+        }
     }
 
     void resize(UINT w, UINT h) {
@@ -301,6 +350,7 @@ struct RoomView::Impl {
 
     void render(ID3D11DeviceContext* ctx,const Frame& view,const std::vector<Instance>& objects) {
         const double elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+        animateRooms(static_cast<float>(elapsed));
         for(std::size_t i=0;i<rigs.size();++i) {
             if(!objects[i].visible || !rigs[i].motion) continue;
             rigs[i].motion->sample(objects[i],static_cast<float>(elapsed),playback[i],rows.data()+offsets[i]-1);
@@ -325,6 +375,14 @@ struct RoomView::Impl {
                 data.rotation.x=std::cos(pose.yaw);
                 data.tilt={std::cos(pose.pitch),std::sin(pose.pitch),std::cos(pose.roll),std::sin(pose.roll)};
                 data.lights=actorLights[static_cast<UINT>(draw.object)];
+            } else if(draw.joint.room) {
+                const auto mod=modifier(draw.joint);
+                if(mod.opacity>=0) data.surfaceMode.x=mod.opacity;
+                if(mod.color.x>=0) {
+                    data.tint.x*=mod.color.x;
+                    data.tint.y*=mod.color.y;
+                    data.tint.z*=mod.color.z;
+                }
             }
             if(draw.frames>1) data.rotation.y=float(std::uint64_t(elapsed*draw.fps)%draw.frames);
             ctx->RSSetState(draw.decal ? decal.Get() : twoSided.Get());
@@ -335,8 +393,18 @@ struct RoomView::Impl {
         const auto& f=view.forward;
         for(std::size_t i=0;i<batches.size();++i) {
             const auto& draw=batches[i];
-            if(draw.data.surfaceMode.x<=0) continue;
+            float opacity=draw.data.surfaceMode.x;
             auto center=draw.center;
+            auto radius=draw.radius;
+            if(draw.joint.room) {
+                const auto mod=modifier(draw.joint);
+                if(mod.opacity>=0) opacity=mod.opacity;
+                const auto& node=rows[row(draw.joint)];
+                center=node.point(center);
+                const auto& m=node.m[0];
+                radius*=std::sqrt(m[0]*m[0]+m[1]*m[1]+m[2]*m[2]);
+            }
+            if(opacity<=0) continue;
             if(draw.object>=0) {
                 const auto& pose=objects[static_cast<UINT>(draw.object)];
                 if(!pose.visible) continue;
@@ -354,14 +422,14 @@ struct RoomView::Impl {
             const float viewDepth=f.x*x+f.y*y+f.z*z;
             // Room bounds are rigid. Animated actors can move away from their
             // bind-pose sphere, especially a hand, a door or a fallen body.
-            const bool dynamic=draw.data.rotation.w>0;
-            if(!dynamic && (viewDepth+draw.radius<view.eye.w || viewDepth-draw.radius>view.forward.w)) continue;
+            const bool dynamic=draw.object>=0 && draw.data.rotation.w>0;
+            if(!dynamic && (viewDepth+radius<view.eye.w || viewDepth-radius>view.forward.w)) continue;
             const auto outside=[&](const DirectX::XMFLOAT4& axis) {
                 const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
-                return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+draw.radius*std::sqrt(size2*(1+size2));
+                return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+radius*std::sqrt(size2*(1+size2));
             };
             if(!dynamic && (outside(view.right) || outside(view.up))) continue;
-            if(draw.blend==Blend::Add || draw.blend==Blend::Alpha)
+            if(draw.blend==Blend::Add || draw.blend==Blend::Alpha || opacity<1)
                 transparent.emplace_back(-viewDepth,i);
             else submit(draw);
         }
@@ -435,6 +503,10 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
     next->areaLights=mesh.lights;
     next->actorLights.resize(mesh.instances.size());
     next->emitters=mesh.emitters;
+    if(!next->rooms.empty()) {
+        next->restLights=mesh.lights;
+        next->restEmitters=mesh.emitters;
+    }
     if(!mesh.emitters.empty() || mesh.textures.count("fx_spark")) {
         D3D11_BUFFER_DESC desc{};
         desc.ByteWidth=static_cast<UINT>(materials::Particles::limit*sizeof(materials::Vertex));
@@ -454,7 +526,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
               "Cannot create particle input layout");
     }
     next->repeat=sampler(device,false); next->clamp=sampler(device,true);
-    if(!mesh.textures.empty() || !mesh.instances.empty()) {
+    if(!mesh.textures.empty() || !mesh.instances.empty() || !mesh.roomMotions.empty()) {
         next->alpha=blending(device,false); next->additive=blending(device,true);
         D3D11_DEPTH_STENCIL_DESC ds{};
         ds.DepthEnable=TRUE;
@@ -472,6 +544,10 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
             draw.object=part.object;
             draw.data.rotation.z=draw.object>=0 ? 1.f : 0.f;
             if(draw.object>=0) draw.data.rotation.w=static_cast<float>(next->offsets[static_cast<UINT>(draw.object)]);
+            else if(part.joint.room) {
+                draw.joint=part.joint;
+                draw.data.rotation.w=static_cast<float>(next->row(part.joint)+1);
+            }
             auto& modes=draw.data.features;
             if(auto base=mesh.textures.find(part.base);base!=mesh.textures.end() && !base->second.cube) {
                 const auto& image=base->second;

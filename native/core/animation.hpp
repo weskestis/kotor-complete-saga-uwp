@@ -25,6 +25,11 @@ struct MotionState {
     bool loop=true,previousLoop=true;
     bool external=false,transitioning=false;
     std::vector<Bone> absolute;
+    struct Modifier {
+        Position color{-1,-1,-1}; // Self-illumination or light color.
+        float opacity=-1,amount=-1; // Light radius or emitter rate.
+    };
+    std::vector<Modifier> modifiers;
 };
 
 // Immutable parsed motions and bind weights can be shared between every
@@ -35,11 +40,40 @@ public:
     virtual std::size_t count() const noexcept=0;
     virtual const std::vector<Influence>& influences() const noexcept=0;
     virtual float duration(std::string_view clip) const=0;
+    virtual bool animated(std::size_t) const noexcept { return true; }
     virtual bool anchor(std::string_view,const MotionState&,Position&) const {return false;}
     virtual void sample(const Instance& pose,float clock,MotionState& state,Bone* output) const=0;
 };
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
     const Resources& db,const ModelSpec& spec);
+std::shared_ptr<const Motion> load_room_motion(const std::vector<std::uint8_t>& mdl);
+
+struct RoomCursor {
+    MotionState state;
+    std::uint32_t revision=0;
+    float started=0;
+    void sample(const RoomMotion& room,float elapsed,Bone* output) {
+        if(revision!=room.revision) {
+            revision=room.revision;
+            started=elapsed;
+            state={};
+        }
+        Instance pose=room.pose;
+        pose.clipTime=(elapsed-started)*room.speed;
+        room.motion->sample(pose,elapsed,state,output);
+        // Layout translation was included in the vertex stream. Move the
+        // rotation pivot from the origin of the area to that of the room.
+        const auto p=room.origin;
+        const float v[]={p.x,p.y,p.z};
+        for(std::size_t i=0;i<room.motion->count();++i) {
+            if(!room.motion->animated(i)) continue;
+            for(int j=0;j<3;++j) {
+                auto& m=output[i].m[j];
+                m[3]+=v[j]-(m[0]*p.x+m[1]*p.y+m[2]*p.z);
+            }
+        }
+    }
+};
 
 // Cutscene MDLs contain animation and dummy nodes and need no MDX file.
 namespace motion {

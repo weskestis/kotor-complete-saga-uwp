@@ -252,6 +252,24 @@ void animation() {
     rig.sample(pose,2,cursor,palette.data());
     v=palette[1].point(scene.vertices[1]);
     check(near(v.x,1) && near(v.y,3));
+    auto set=std::make_shared<k1::RoomMotion>();
+    std::memcpy(library.data()+clip+8,"scriptloop09",12);
+    set->name="testroom"; set->origin={21,32,-8};
+    set->motion=k1::load_room_motion(library);
+    scene.roomMotions.push_back(set);
+    check(!k1::play_room(scene,"missing",9) && !k1::play_room(scene,"testroom",5));
+    check(k1::play_room(scene,"TestRoom",9,2.f));
+    k1::RoomCursor room;
+    room.sample(*set,7,palette.data());
+    room.sample(*set,7.25f,palette.data());
+    auto world=scene.vertices[0];
+    world.x+=21;world.y+=32;world.z-=8;
+    v=palette[1].point(world);
+    check(near(v.x,22) && near(v.y,35));
+    check(k1::play_room(scene,"testroom",9));
+    room.sample(*set,9.5f,palette.data());
+    v=palette[1].point(world);
+    check(near(v.x,22) && near(v.y,34));
 
     k1::Dialog dialog;
     dialog.camera_model="stunt";
@@ -388,6 +406,32 @@ void test_geometry_pc(const std::filesystem::path& root) {
         }
         check(baked==61916*3 && scene.textures.size()==127 && scene.textures.at("cm_endar").cube);
         check(scene.emitters.size()==12 && scene.lights.size()==134);
+        bool animatedLamp=false;
+        for(const auto& room:scene.roomMotions) {
+            k1::RoomCursor cursor;
+            std::vector<k1::Bone> bones(room->motion->count());
+            cursor.sample(*room,0,bones.data());
+            const auto rest=cursor.state.modifiers;
+            cursor.sample(*room,.5f,bones.data());
+            for(std::size_t i=0;i<rest.size();++i) {
+                const auto after=cursor.state.modifiers[i].color;
+                if(rest[i].color.x>=0 && after.x-rest[i].color.x>.4f) animatedLamp=true;
+            }
+        }
+        check(animatedLamp);
+        if(db.has("m12aa_01q",2002)) {
+            auto ship=k1::load_geometry(db,"m12aa");
+            check(k1::play_room(ship,"M12AA_01Q",9) && !k1::play_room(ship,"m12aa_01q",11));
+            unsigned displaced=0;
+            for(const auto& room:ship.roomMotions) if(room->name=="m12aa_01q") {
+                k1::RoomCursor cursor;
+                std::vector<k1::Bone> bones(room->motion->count());
+                cursor.sample(*room,1.f,bones.data());
+                for(const auto& bone:bones) if(bone.m[2][3]<-10) ++displaced;
+                check(room->pose.clip=="scriptloop09" && room->pose.loop);
+            }
+            check(displaced==8);
+        }
         k1::Geometry actor;
         k1::append_model(actor,db,{"pmbam","","pmhc01",""},{});
         check(actor.vertices.size()==1920 && actor.indices.size()==2703*3 && actor.instances.size()==1);

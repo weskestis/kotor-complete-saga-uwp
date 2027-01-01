@@ -3,6 +3,7 @@
 #include "campaign.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -462,6 +463,44 @@ const ItemProperty* cast_property(const Entity& e) {
     }
     return nullptr;
 }
+bool deploy(Campaign& game,Entity& actor,Entity& kit) {
+    if(kit.item.stack<1 || kit.kind!=ObjectKind::Item || kit.plot || kit.item.plot)return false;
+    auto prop=std::find_if(kit.item.properties.begin(),kit.item.properties.end(),
+                           [](const auto& p){return p.property==46;});
+    if(prop==kit.item.properties.end() || prop->subtype<0)return false;
+    auto traps=game.db->table("traps");
+    int type=prop->subtype;
+    if(static_cast<std::size_t>(type)>=traps.rows() || folded(traps.get(type,"resref"))!=kit.item.resref)
+        return false;
+    auto ref=std::to_string(type+1);
+    ref.insert(0,3-std::min<std::size_t>(3,ref.size()),'0');
+    ref="g_t_trap"+ref;
+    if(!game.module.has(ref,2032,game.db.get()))return false;
+    auto trap=game.module.spawn(ObjectKind::Trigger,ref,game.db.get());
+    if(!trap.trap || trap.trap_type!=type)return false;
+    auto equipment=game.gear.stats(game,actor);
+    auto effects=game.magic.stats(actor.id);
+    const int skill=actor.skills[1]+equipment.skills[1]+effects.skills[1];
+    if(skill<=0)return false;
+    int intelligence=actor.abilities[Int]+equipment.abilities[Int]+effects.abilities[Int];
+    int score=skill+ability_mod(static_cast<Byte>(std::clamp(intelligence,0,255)));
+    const int roll=actor.target?std::uniform_int_distribution<int>(1,20)(game.rng):20;
+    if(roll+score<traps.integer(type,"setdc",255))return false;
+    trap.pose=actor.pose;
+    trap.faction=actor.faction;
+    trap.name_ref=static_cast<std::uint32_t>(traps.integer(type,"trapname"));
+    for(int i=0;i<8;++i) {
+        const float angle=i*.7853981634f;
+        trap.polygon.push_back({trap.pose.x+1.2f*std::cos(angle),trap.pose.y+1.2f*std::sin(angle),trap.pose.z});
+    }
+    const Id placed=game.add(std::move(trap));
+    auto& e=game.entities.at(placed);
+    e.last_user=actor.id;
+    e.trap_known=true;
+    e.spawned=true;
+    if(!kit.infinite && --kit.item.stack<=0)game.remove(kit.id);
+    return true;
+}
 }
 int item_power(const Entity& item) {
     auto p=cast_property(item);
@@ -475,15 +514,23 @@ bool use_item(Campaign& game,Id user_id,Id item_id,Id target_id) {
     auto user=game.get(user_id),item=game.get(item_id);
     if(!user || !item || user->kind!=ObjectKind::Creature || user->dying ||
        game.magic.stats(user_id).disabled)return false;
+    if(item->owner!=user_id && !(game.party_member(item->owner) && game.party_member(user_id)))return false;
+    if(item->item.base_item==58)return deploy(game,*user,*item);
     auto property=cast_property(*item);
     if(!property)return false;
     const int kind=property->value,spell=property->subtype;
-    if(kind==1) {
-        if(item->owner!=user_id && !(game.party_member(item->owner) && game.party_member(user_id)))return false;
-    } else if(!item->equipped || item->owner!=user_id)return false;
+    if(kind!=1 && (!item->equipped || item->owner!=user_id))return false;
     if(!target_id)target_id=user_id;
     auto target=game.get(target_id);
     if(!target || target->dying || (hostile_item(*item) && target_id==user_id))return false;
+    if(hostile_item(*item)) {
+        auto spells=game.db->table("spells");
+        auto ranges=game.db->table("ranges");
+        auto range=folded(spells.get(spell,"range"));
+        auto limit=ranges.integer(range=="l"?4:range=="m"?3:2,"primaryrange",10);
+        if(std::hypot(target->pose.x-user->pose.x,target->pose.y-user->pose.y)>limit ||
+           (game.line_of_sight && !game.line_of_sight(user->pose,target->pose)))return false;
+    }
     if((spell==84 || spell==127 || spell==128) && target->race!=5)return false;
     if(spell>=64 && spell<=67 && target->race==5)return false;
     if(!game.magic.cast(game,user_id,target_id,spell,true,0,0,item_id))return false;

@@ -127,8 +127,53 @@ void test_navigation_pc(const std::filesystem::path& root){
     std::vector<Id> spawned;
     for(auto& [id,e]:game.entities)if(e.encounter_id==zone&&e.encounter)spawned.push_back(id);
     check(spawned.size()==2,"Encounter spawn roster");
+    bool attacking=false;
+    for(int step=0;step<40&&!attacking;++step){
+        game.tick(.2f);
+        for(auto id:spawned)if(auto e=game.get(id);e&&e->target==pc.id)attacking=true;
+    }
+    check(attacking,"Encounter AI failed to engage the party");
     for(auto id:spawned)game.remove(id);
     game.tick(.25f);game.tick(.25f);game.tick(.25f);
     check(!game.get(zone)->active,"Encounter exhaustion");
+    game.notification="Test";
+    call("AurPostString",{V::string("Developer overlay"),V::integer(1),V::integer(1),V::real(5)});
+    check(game.notification=="Test","Developer overlay displaced a game notification");
+    int flashes=0;
+    game.magic.visual_at=[&](const Pose& p,int id,float duration){
+        if(id==23&&duration==0&&d(p,pc.pose)<.001f)++flashes;
+    };
+    call("PlayVisualAreaEffect",{V::integer(23),call("GetLocation",{observer})});
+    call("PlayVisualAreaEffect",{V::integer(23),V::handle(ncs::Kind::Location,0)});
+    check(flashes==1,"Script visual at location");
+    // A jump onto an entry trigger must fire it just once without the
+    // player taking a step, even when standing on the return portal.
+    game.move_to(point.x-2,point.y,point.z,0);
+    auto portal=region(ObjectKind::Trigger);
+    portal.linked_module="end_m01ab";
+    game.add(portal);
+    auto arrival_mine=game.add(trap);
+    ObjectSpawn destination;destination.kind=ObjectKind::Waypoint;destination.pose=point;
+    call("ActionJumpToObject",{V::obj(game.add(destination)),V::integer(1)});
+    game.tick(.05f);game.tick(.05f);
+    check(!game.get(arrival_mine)->trap&&game.transition.module.empty(),"Arrival trigger or return portal");
+    game.move_to(point.x+.1f,point.y,point.z,0);
+    game.move_to(point.x+2,point.y,point.z,0);
+    check(game.transition.module.empty(),"Portal bounced back on arrival");
+    game.move_to(point.x,point.y,point.z,0);
+    check(game.transition.module=="end_m01ab","Return portal did not rearm");
     check(game.faults.empty()&&game.missing.empty(),"Navigation host errors");
+    // A long walkway spans several AI replanning intervals with no
+    // intermediate path nodes. Do not turn back to the nearest node.
+    data=load_module(root,"tar_m02ac",db.get());
+    game.module.path_points=data.path_points;
+    walk=load_walk(*db,data.area);
+    world.rebuild(load_geometry(*db,data.area),db.get());
+    paths.attach(game,walk,world);
+    pc.pose=node(20);goal=node(48);
+    for(int i=0;i<1100&&d(pc.pose,goal)>.15f;++i){
+        game.now+=.05;
+        game.advance(pc,goal,.17f);
+    }
+    check(d(pc.pose,goal)<.15f,"Upper City walkway route");
 }

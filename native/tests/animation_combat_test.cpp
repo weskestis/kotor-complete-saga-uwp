@@ -91,6 +91,18 @@ void test_combat_view_pc(const std::filesystem::path& root) {
     require(!victim.bursts.empty() && victim.bursts.front().texture=="fx_white","Healing effect");
     frame(12);
     require(victim.bursts.empty() && gun.bursts.empty() && p.bursts.empty(),"Expired effects");
+    combat.lightsaber(actors[0],true);
+    frame(13);
+    require(p.weaponClip=="powered" && bladeLength()>.95f,"Scripted activation without transition");
+    combat.lightsaber(actors[0],true,false,true);
+    frame(14);
+    require(p.weaponClip=="powerdown","Scripted blade transition");
+    game.entities.at(actors[0]).target=actors[1];
+    frame(15);
+    require(p.weaponClip=="off" && bladeLength()<.001f,"Scripted blade remains off in combat");
+    combat.lightsaber(actors[0],false);
+    frame(16);
+    require(p.weaponClip=="powered","Release scripted blade control");
     // The long turquoise blade uses only the specialized blade node type.
     Geometry blades;
     append_model(blades,*db,{"pmbam","","pmhc01","","w_lghtsbr_008"},{});

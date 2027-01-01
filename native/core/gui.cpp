@@ -204,4 +204,55 @@ bool ReturnToBase::choose(Campaign& game,std::size_t index) {
     game.run("k_sup_gohawk",Campaign::player,{Campaign::player});
     return true;
 }
+
+bool Tutorial::begin(Campaign& game,const ncs::Call& call) {
+    if(active() || call.name!="ShowTutorialWindow" || call.args.empty())return false;
+    int id=call.args.front().i;
+    if(id<0 || id>2 || game.tutorials.count(id))return false;
+    pages_.clear();
+    page_=0;
+    // NWScript's three TUTORIAL_WINDOW_* IDs are distinct from table row
+    // numbers. Adapt the two PC-only keyboard/mouse messages for the pad.
+    if(id==0) {
+        title="Swoop racing";
+        pages_.push_back("Press A when the race starts. Steer with the left stick. Press A again when the shift indicator lights up.");
+        pages_.push_back("Ride over acceleration pads to build speed. Steer around obstacles to keep your time down.");
+    } else if(id==1) {
+        title="Rapid transit";
+        auto data=game.db->table("tutorial");
+        for(std::size_t row=0;row<data.rows();++row)if(lower(data.get(row,"label"))=="return_to_base") {
+            for(int i=0;i<3;++i) {
+                auto ref=data.integer(row,"message"+std::to_string(i));
+                if(ref>=0)pages_.push_back(game.expand(game.db->text(ref)));
+            }
+            break;
+        }
+        if(pages_.empty())return false;
+        pages_[0]="Press the left stick to open the map. "+pages_[0];
+    } else {
+        title="Exploration";
+        pages_.push_back("Move with the left stick and look around with the right stick. Use LB and RB to switch targets. Press A to interact, or X to use Security.");
+        pages_.push_back("Press Y for inventory and equipment. Press the left stick for the map or the right stick for abilities.");
+        pages_.push_back("D-pad up opens the party screen. Press X there to level up. D-pad down opens the journal. Press left or right to take control of another party member.");
+    }
+    game.tutorials.insert(id);
+    refresh(game);
+    return true;
+}
+void Tutorial::refresh(const Campaign& game) {
+    text=pages_.at(page_);
+    options={game.db->text(page_+1==pages_.size()?1580:38623)};
+}
+bool Tutorial::choose(Campaign& game,std::size_t index) {
+    if(!active() || index)return false;
+    ++page_;
+    if(active())refresh(game);
+    else cancel(game);
+    return true;
+}
+void Tutorial::cancel(Campaign&) {
+    pages_.clear();
+    options.clear();
+    page_=0;
+}
 } // namespace k1

@@ -48,7 +48,7 @@ void test_controller_pc(const std::filesystem::path& root){
     auto wait=[&](int count) {
         for(int i=0;i<count;++i){
             Buttons b;
-            b.menu=pad.panel==Panel::Roster;
+            b.menu=pad.panel==Panel::Roster||pad.panel==Panel::Tutorial;
             b.a=g.talk.cursor.active&&!g.talk.paused&&pad.elapsed>1;
             frame(b);
         }

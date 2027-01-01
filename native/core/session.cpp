@@ -51,11 +51,13 @@ void Session::start(std::string name,int visual,const std::function<void(Entity&
     if(!full())throw std::runtime_error("Install the full PC data for campaign play");
     game=std::make_unique<Campaign>(database,area,hero,rules.choices.at(choice),std::move(name),visual);
     if(setup)setup(*game->get(Campaign::player));
+    combat={};room_clips.clear();head_overrides.clear();
     game->begin();
     refresh(true);
 }
 void Session::resume(const std::filesystem::path& file){
     auto restored=Campaign::restore(database,file);
+    combat={};room_clips.clear();head_overrides.clear();
     game=std::move(restored);
     refresh(true);
 }
@@ -68,6 +70,7 @@ void Session::travel(){
     }
     auto next=load_module(database->root(),transfer.module,database.get());
     auto previous=std::move(game->transition);
+    room_clips.clear();head_overrides.clear();
     game->enter_module(std::move(next),previous.module,previous.waypoint);
     refresh(true);
 }
@@ -81,6 +84,10 @@ void Session::refresh(bool change_area) {
         if(e.removed||e.owner||!e.active||id==Campaign::area||id==Campaign::module_id)continue;
         auto model=appearance->model(*game,e);
         if(model.body.empty())continue;
+        if(auto face=head_overrides.find(id);face!=head_overrides.end()){
+            model.head=face->second.first;
+            model.face=face->second.second;
+        }
         ids.push_back(id);models.emplace_back(std::move(model),transform(e));
     }
     if(!change_area && ids==actors && models.size()==specs.size()) {
@@ -89,6 +96,7 @@ void Session::refresh(bool change_area) {
         if(match){drawn=game->model_revision;return;}
     }
     auto updated=load_geometry(*database,current.area);
+    for(const auto& [name,clip]:room_clips)play_room(updated,name,clip);
     if(mini.active())mini.append(updated);
     else append_models(updated,*database,models);
     if(change_area){

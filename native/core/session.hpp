@@ -30,6 +30,8 @@ struct Session {
     std::vector<Id> actors;
     std::vector<ModelSpec> specs;
     std::string location, layout;
+    std::map<std::string,int> room_clips;
+    std::map<Id,std::pair<std::string,std::string>> head_overrides;
     Character hero;
     bool full() const {return appearance!=nullptr;}
     void choose(std::size_t slot);

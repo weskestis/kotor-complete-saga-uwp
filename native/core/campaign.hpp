@@ -206,6 +206,7 @@ private:
     void speak(std::string words,int ref=-1);
     void signal_speech(Id speaker,const std::string& words,int volume);
     void companions(float dt,bool assess);
+    void regions(const Pose* previous=nullptr);
     void encounters();
     void start_encounter(Entity& region,Entity& party_leader);
     void trigger_trap(Entity& trap,Entity& subject);

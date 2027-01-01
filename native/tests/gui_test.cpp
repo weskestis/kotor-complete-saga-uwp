@@ -71,6 +71,18 @@ void test_gui_pc(const std::filesystem::path& root) {
     g.code="tar_m02ab";
     g.story.numbers["k_current_planet"]=10;
     auto& pc=g.entities.at(Campaign::player);
+    Tutorial tutorial;
+    call.name="ShowTutorialWindow";
+    for(int i=0;i<3;++i) {
+        call.args={ncs::Value::integer(i)};
+        check(tutorial.begin(g,call));
+        int pages=0;
+        while(tutorial.active()) {
+            check(!tutorial.text.empty() && !tutorial.options.empty() && tutorial.text.find("mouse")==std::string::npos);
+            check(tutorial.choose(g,0) && ++pages<=3);
+        }
+        check(pages>=2 && !tutorial.begin(g,call));
+    }
     pc.hp=2;
     ReturnToBase transit;
     check(transit.begin(g) && transit.title==db->text(32228) && transit.text==db->text(42465));

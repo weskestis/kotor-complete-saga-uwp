@@ -31,9 +31,14 @@ struct TestMotion final:k1::Motion {
     std::size_t count() const noexcept override {return 2;}
     const std::vector<k1::Influence>& influences() const noexcept override {return vertices;}
     float duration(std::string_view) const override {return 1;}
-    void sample(const k1::Instance&,float,k1::MotionState&,k1::Bone* out) const override {
+    void sample(const k1::Instance& pose,float,k1::MotionState& state,k1::Bone* out) const override {
         out[0].m[0][3]=-1.f;
         out[1].m[0][3]=-3.8f;
+        if(!pose.clip.empty()) {
+            out[1].m[0][3]=-1.7f;
+            state.modifiers.resize(2);
+            state.modifiers[1].opacity=pose.clip=="scriptloop01"?1.f:0.f;
+        }
     }
 };
 
@@ -133,6 +138,22 @@ int wmain(int argc, wchar_t** argv) try {
     view.load(device.Get(),argv[1],mesh);
     auto skinned=frame();
     need(skinned[80*240+60]==mixPixel && skinned[80*240+180]==redPixel,"Weighted joint transform");
+    auto room=std::make_shared<k1::RoomMotion>();
+    room->motion=mesh.rigs[0].motion;
+    room->pose.clip="scriptloop01";
+    mesh.rigs.clear();
+    mesh.roomMotions.push_back(room);
+    mesh.sections[1].object=-1;
+    mesh.sections[1].joint={1,1};
+    view.load(device.Get(),argv[1],mesh);
+    const auto shifted=frame();
+    need(shifted[80*240+60]==mixPixel && shifted[80*240+180]==redPixel,"Room joint placement");
+    room->pose.clip="scriptloop02";
+    ++room->revision;
+    const auto changed=frame();
+    need(changed[80*240+60]==redPixel && changed[80*240+180]==redPixel,"Room animation switch");
+    mesh.roomMotions.clear();
+    mesh.sections[1].joint={};
     mesh.sections[1].opacity=0;
     auto& green=mesh.textures["green"];
     green.width=green.height=1;
@@ -167,7 +188,7 @@ int wmain(int argc, wchar_t** argv) try {
     need(effect[80*240+60]==redPixel,"Invisible transition surface");
     view.reset();
     need(!view.ready(), "Device release");
-    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, particles and reset.");
+    std::puts("D3D11 WARP passed shaders, depth, handedness, yaw, resize, BC1/3, lightmap, alpha, transform, visibility, skinning, room animations, particles and reset.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "Room smoke failed: %s\n", e.what());

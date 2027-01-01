@@ -107,6 +107,7 @@ struct Model {
     Attachments hooks{};
     std::string proxy{};
     bool effectsOnly=false;
+    std::uint32_t room=0;
 
     // Static MDL property tracks have the same descriptor layout as the
     // motion curves. Read only the default value on the rest-pose node.
@@ -307,6 +308,7 @@ struct Model {
         mdl.check(at,80);
         const auto pose=parent.child(mdl,at);
         const auto flags=mdl.word(at);
+        const Size startMesh=scene.sections.size(),startLight=scene.lights.size(),startEffect=scene.emitters.size();
         if(proxy.empty() && (flags&4)) emitter(at,pose);
         if(proxy.empty() && (flags&2) && object<0) light(at,pose);
         // Separate PC heads attach in the animated hierarchy's headhook space.
@@ -326,6 +328,14 @@ struct Model {
             if(object>=0 && (flags&0x800)) saber(at+80,pose);
             else if(!(flags&(object<0 ? 0x0ac0 : 0x0a80))) mesh(at+80,pose);
         }
+        if(room) {
+            const RoomJoint joint{room,static_cast<std::uint32_t>(visited.size()-1)};
+            if(scene.roomMotions.at(room-1)->motion->animated(joint.node)) {
+                if(scene.sections.size()>startMesh) scene.sections.back().joint=joint;
+                if(scene.lights.size()>startLight) scene.lights.back().joint=joint;
+                if(scene.emitters.size()>startEffect) scene.emitters.back().joint=joint;
+            }
+        }
         const Size children=mdl.dword(at+44), count=mdl.dword(at+48);
         require(count<=32768-visited.size(),"Too many MDL child nodes");
         if (count) mdl.check(children,count,4);
@@ -344,6 +354,19 @@ Attachments decode(Geometry& out, const Bytes& mdl, const Bytes& mdx, const Tran
     require(body.dword(0)==4273776, "Expected a KOTOR I PC model");
     Model model{body,{mdx.data(),vertices ? vertices : mdx.size()},out,{},2000000,object,replacement};
     model.proxy=proxy;
+    if(object<0 && proxy.empty() && body.dword(92)) {
+        if(auto motion=load_room_motion(mdl)) {
+            auto room=std::make_shared<RoomMotion>();
+            room->name=body.name(8,32);
+            room->origin=root.origin;
+            room->motion=std::move(motion);
+            for(const char* clip:{"animloop1","animloop2","animloop3","default","scriptloop01","ready_01"}) {
+                if(room->motion->duration(clip)>=0) {room->pose.clip=clip;break;}
+            }
+            out.roomMotions.push_back(std::move(room));
+            model.room=static_cast<std::uint32_t>(out.roomMotions.size());
+        }
+    }
     model.node(body.dword(40),root,0);
     return model.hooks;
 }
@@ -414,7 +437,12 @@ Geometry load_geometry(const Resources& db, std::string layout) {
         try {
             Transform root;
             root.origin=origin;
+            const auto prev=scene.roomMotions.size();
             decode(scene,db.read(name,2002),db.read(name,3008),root);
+            if(scene.roomMotions.size()>prev) {
+                for(auto& c:name) if(c>='A' && c<='Z') c=char(c+32);
+                scene.roomMotions.back()->name=name;
+            }
             ++scene.rooms;
         } catch (const std::runtime_error& e) {
             throw std::runtime_error(name+": "+e.what());
@@ -424,6 +452,23 @@ Geometry load_geometry(const Resources& db, std::string layout) {
     TextureSource source(db);
     resolve(scene,source,0);
     return scene;
+}
+
+bool play_room(Geometry& scene,const std::string& room,int animation,float speed,bool loop) {
+    if(animation<1 || animation>20 || speed<=0 || !std::isfinite(speed)) return false;
+    auto name=room;
+    for(auto& c:name) if(c>='A' && c<='Z') c=char(c+32);
+    const auto clip=std::string(animation<10 ? "scriptloop0" : "scriptloop")+std::to_string(animation);
+    bool found=false;
+    for(auto& item:scene.roomMotions) {
+        if(item->name!=name || item->motion->duration(clip)<0) continue;
+        item->pose.clip=clip;
+        item->pose.loop=loop;
+        item->speed=std::min(speed,100.f);
+        ++item->revision;
+        found=true;
+    }
+    return found;
 }
 
 void append_models(Geometry& scene,const Resources& db,

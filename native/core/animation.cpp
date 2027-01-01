@@ -117,12 +117,18 @@ Bone inverseBind(const Bone& m) {
 struct Move {float time; V value,incoming{},outgoing{};};
 struct Turn {float time; Quat q;};
 struct Scale {float time; float value;};
+struct MaterialTrack {
+    bool curved=false;
+    std::vector<Move> colors;
+    std::vector<Scale> alpha,amount;
+};
 struct Track {
     U parent=0;
     bool curved=false;
     std::vector<Move> moves;
     std::vector<Turn> turns;
     std::vector<Scale> scales;
+    std::unique_ptr<MaterialTrack> material;
 };
 struct Clip {
     float seconds=0,transitionTime=0;
@@ -160,7 +166,7 @@ template<class F> void tree(Reader r,Size root,F visit) {
     }
 }
 
-void controllers(Reader r,Size at,Track& t,Size& keysLeft) {
+void controllers(Reader r,Size at,Track& t,Size& keysLeft,bool room) {
     const Size keys=r.d(at+56),count=r.d(at+60),values=r.d(at+68),n=r.d(at+72);
     need(count<=1024 && n<=(1<<23),"Oversized PC controller table");
     if(!count) return;
@@ -175,31 +181,46 @@ void controllers(Reader r,Size at,Track& t,Size& keysLeft) {
         if(kind==8 && (width==3 || width==19)) stride=width==19 ? 9 : 3;
         if(kind==20 && (width==2 || width==4)) stride=width==2 ? 1 : 4;
         if(kind==36 && (width==1 || width==17)) stride=width==17 ? 3 : 1;
+        if(room && (kind==76 || kind==100) && (width==3 || width==19)) stride=width==19 ? 9 : 3;
+        if(room && (kind==132 || kind==88) && width==1) stride=1;
         if(!stride) continue;
         need(rows<=keysLeft && time+rows<=n && first+rows*stride<=n,"Invalid PC animation curve");
         keysLeft-=rows;
         if(kind==8) t.curved=stride==9;
+        if(kind>36 && !t.material) t.material=std::make_unique<MaterialTrack>();
         for(Size row=0;row<rows;++row) {
             const float seconds=r.f(values+(time+row)*4);
             const Size value=values+(first+row*stride)*4;
-            if(kind==8) {
+            if(kind==8 || kind==76 || kind==100) {
                 Move move{seconds,r.vec(value)};
-                if(t.curved) {move.incoming=r.vec(value+12);move.outgoing=r.vec(value+24);}
-                t.moves.push_back(move);
+                if(stride==9) {move.incoming=r.vec(value+12);move.outgoing=r.vec(value+24);}
+                if(kind==8) t.moves.push_back(move);
+                else {
+                    t.material->curved=stride==9;
+                    t.material->colors.push_back(move);
+                }
             } else if(kind==20) {
                 Quat q=stride==1 ? packed(r.d(value)) :
                     unit({r.f(value+12),r.f(value),r.f(value+4),r.f(value+8)});
                 t.turns.push_back({seconds,q});
-            } else t.scales.push_back({seconds,std::clamp(r.f(value),0.f,100.f)});
+            } else if(kind==36) t.scales.push_back({seconds,std::clamp(r.f(value),0.f,100.f)});
+            else if(kind==132) t.material->alpha.push_back({seconds,std::clamp(r.f(value),0.f,1.f)});
+            else t.material->amount.push_back({seconds,std::clamp(r.f(value),0.f,512.f)});
         }
     }
     auto earlier=[](const auto& a,const auto& b){return a.time<b.time;};
     std::sort(t.moves.begin(),t.moves.end(),earlier);
     std::sort(t.turns.begin(),t.turns.end(),earlier);
     std::sort(t.scales.begin(),t.scales.end(),earlier);
+    if(t.material) {
+        auto& m=*t.material;
+        std::sort(m.colors.begin(),m.colors.end(),earlier);
+        std::sort(m.alpha.begin(),m.alpha.end(),earlier);
+        std::sort(m.amount.begin(),m.amount.end(),earlier);
+    }
 }
 
-void clips(Reader r, Library& lib) {
+void clips(Reader r, Library& lib,bool room=false) {
     r.range(0,196);
     const Size table=r.d(88),count=r.d(92);
     need(count<=2048,"Too many animations");
@@ -220,7 +241,7 @@ void clips(Reader r, Library& lib) {
             if(r.d(at+60)) {
                 Track track;
                 track.parent=parent==absent ? 0 : static_cast<U>(parent);
-                controllers(r,at,track,keysLeft);
+                controllers(r,at,track,keysLeft,room);
                 clip.tracks.emplace(number,std::move(track));
             }
             return number;
@@ -287,19 +308,20 @@ template<class T,class F> void sampleTrack(const std::vector<T>& keys,float time
         interpolate(a,*it,duration>0 ? (time-a.time)/duration : 0.f);
     }
 }
-Pose evaluate(const Joint& joint,const Choice& chosen) {
+V interpolate(const Move& a,const Move& b,float t,bool curved) {
+    if(!curved) return mix(a.value,b.value,t);
+    const V first=a.value+a.outgoing,second=b.value+b.incoming;
+    const float s=1.f-t;
+    return a.value*(s*s*s)+first*(3*s*s*t)+second*(3*s*t*t)+b.value*(t*t*t);
+}
+Pose evaluate(const Joint& joint,const Choice& chosen,MotionState::Modifier* modifier=nullptr) {
     Pose result=joint.rest;
     if(!chosen.clip || !joint.enabled) return result;
     auto found=chosen.clip->tracks.find(joint.number);
     if(found==chosen.clip->tracks.end() || found->second.parent!=joint.parentNumber) return result;
     const auto& track=found->second;
     sampleTrack(track.moves,chosen.seconds,[&](const Move& a,const Move& b,float t) {
-        auto offset=mix(a.value,b.value,t);
-        if(track.curved) {
-            const V first=a.value+a.outgoing,second=b.value+b.incoming;
-            const float s=1.f-t;
-            offset=a.value*(s*s*s)+first*(3*s*s*t)+second*(3*s*t*t)+b.value*(t*t*t);
-        }
+        const auto offset=interpolate(a,b,t,track.curved);
         result.translation=result.translation+offset*chosen.scale;
     });
     sampleTrack(track.turns,chosen.seconds,[&](const Turn& a,const Turn& b,float t){
@@ -308,6 +330,18 @@ Pose evaluate(const Joint& joint,const Choice& chosen) {
     sampleTrack(track.scales,chosen.seconds,[&](const Scale& a,const Scale& b,float t){
         result.scale=a.value+(b.value-a.value)*t;
     });
+    if(modifier && track.material) {
+        const auto& material=*track.material;
+        sampleTrack(material.colors,chosen.seconds,[&](const Move& a,const Move& b,float t) {
+            modifier->color=interpolate(a,b,t,material.curved);
+        });
+        sampleTrack(material.alpha,chosen.seconds,[&](const Scale& a,const Scale& b,float t) {
+            modifier->opacity=a.value+(b.value-a.value)*t;
+        });
+        sampleTrack(material.amount,chosen.seconds,[&](const Scale& a,const Scale& b,float t) {
+            modifier->amount=a.value+(b.value-a.value)*t;
+        });
+    }
     return result;
 }
 struct Part {
@@ -320,6 +354,14 @@ struct Program final:Motion {
     std::vector<Influence> bindings;
     std::vector<Part> parts;
     std::map<std::string,Size,std::less<>> anchors;
+    struct RoomNode {
+        bool active=false;
+        const Clip* loop=nullptr;
+    };
+    std::vector<RoomNode> roomJoints;
+    bool animated(Size i) const noexcept override {
+        return roomJoints.empty() || (i<roomJoints.size() && roomJoints[i].active);
+    }
     bool anchor(std::string_view tag,const MotionState& state,Position& result) const override {
         auto it=anchors.find(tag);
         if(it==anchors.end() || it->second>=state.absolute.size()) return false;
@@ -348,6 +390,7 @@ struct Program final:Motion {
         const auto age=std::max(0.f,clock-state.started);
         const bool transition=state.transitioning && age<.25f;
         state.absolute.resize(joints.size());
+        if(!roomJoints.empty()) state.modifiers.assign(joints.size(),{});
         for(const auto& part:parts) {
             const auto lib=pose.stunt && !part.weapon ? pose.stunt.get() : part.lib.get();
             const auto next=part.weapon ? select(lib,pose.weaponClip,true,pose.weaponTime,false) :
@@ -370,7 +413,16 @@ struct Program final:Motion {
                 previous=select(lib,state.previous,part.weapon,state.previousTime+age,state.previousLoop);
             for(Size i=part.first;i<part.end;++i) {
                 const auto& joint=joints[i];
-                auto current=evaluate(joint,next);
+                auto channel=next;
+                // Ambient loops run simultaneously on different branches,
+                // e.g. warning lamps and traffic outside the same window.
+                if(!roomJoints.empty() && roomJoints[i].loop &&
+                   (name.compare(0,8,"animloop")==0 || !next.clip || !next.clip->tracks.count(joint.number))) {
+                    channel.clip=roomJoints[i].loop;
+                    const auto seconds=channel.clip->seconds;
+                    channel.seconds=seconds>1.e-6f ? std::fmod(clock,seconds) : 0;
+                }
+                auto current=evaluate(joint,channel,roomJoints.empty()?nullptr:&state.modifiers[i]);
                 if(previous.clip) {
                     const auto old=evaluate(joint,previous);
                     const float x=age/fade, share=x*x*(3.f-2.f*x);
@@ -575,6 +627,40 @@ void part(AnimationCache& cache,Program& p,const Resources& db,const std::string
     p.parts.push_back({lib,first,p.joints.size(),weapon});
 }
 } // namespace motion
+
+std::shared_ptr<const Motion> load_room_motion(const std::vector<std::uint8_t>& bytes) {
+    using namespace motion;
+    Reader mdl{bytes,12};
+    if(!mdl.d(92)) return {};
+    auto lib=std::make_shared<Library>();
+    clips(mdl,*lib,true);
+    if(lib->clips.empty()) return {};
+    auto p=std::make_shared<Program>();
+    std::vector<Bone> bind;
+    tree(mdl,mdl.d(40),[&](Size node,Size parent) {
+        Joint j;
+        j.number=mdl.word(node+2);
+        j.parent=parent;
+        j.parentNumber=parent==absent ? 0 : p->joints[parent].number;
+        j.enabled=true;
+        j.rest=bindPose(mdl,node);
+        auto transform=matrix(j.rest);
+        if(parent!=absent) transform=compose(bind[parent],transform);
+        bind.push_back(transform);
+        j.inverse=inverseBind(transform);
+        p->joints.push_back(j);
+        Program::RoomNode info;
+        info.active=parent!=absent && p->roomJoints[parent].active;
+        for(const auto& kv:lib->clips) if(kv.second.tracks.count(j.number)) {
+            info.active=true;
+            if(kv.first.compare(0,8,"animloop")==0) info.loop=&kv.second;
+        }
+        p->roomJoints.push_back(info);
+        return p->joints.size()-1;
+    });
+    p->parts.push_back({lib,0,p->joints.size(),false});
+    return p;
+}
 
 std::shared_ptr<const Motion> load_motion(std::shared_ptr<AnimationCache>& cache,
     const Resources& db,const ModelSpec& spec) {

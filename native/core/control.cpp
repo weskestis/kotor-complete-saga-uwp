@@ -18,7 +18,11 @@ std::size_t Control::cycle(std::size_t i,std::size_t n,int delta){
 void Control::message(std::string what){toast=std::move(what);timeout=3;}
 void Control::open(Panel page) {
     if(panel==Panel::Container && page!=panel)s.game->loot=0;
-    panel=page;row=0;refresh_list();
+    panel=page;row=0;
+    s.game->sub_screen=page==Panel::Inventory?2:page==Panel::Party?3:page==Panel::Abilities?4:
+                        page==Panel::Map?5:page==Panel::Journal?6:page==Panel::Pause?7:0;
+    if(page==Panel::Map)transit.begin(*s.game);
+    refresh_list();
 }
 void Control::refresh_list(){
     auto& g=*s.game;
@@ -97,6 +101,33 @@ void Control::shop_input(const Buttons& p){
 }
 bool Control::handle(const ncs::Call& c){
     auto& g=*s.game;
+    if(c.name=="PlayRoomAnimation"){
+        const auto& room=c.args.at(0).s;
+        auto clip=c.args.at(1).i;
+        s.room_clips[room]=clip;
+        if(g.module.area==s.layout)play_room(s.geometry,room,clip);
+        return true;
+    }
+    if(c.name=="SetLightsaberPowered"){
+        s.combat.lightsaber(c.args.at(0).object,c.args.at(1).i!=0,c.args.at(2).i!=0,c.args.at(3).i!=0);
+        return true;
+    }
+    if(c.name=="DuplicateHeadAppearance"){
+        auto source=g.get(c.args.at(1).object);
+        auto dest=g.get(c.args.at(0).object);
+        if(source&&dest&&s.appearance){
+            auto model=s.appearance->model(g,*source);
+            if(!model.head.empty()){
+                s.head_overrides[dest->id]={model.head,model.face};
+                ++g.model_revision;
+            }
+        }
+        return true;
+    }
+    if(c.name=="ShowTutorialWindow"){
+        if(tutorial.begin(g,c))open(Panel::Tutorial);
+        return true;
+    }
     if(c.name=="RevealMap"){
         auto& v=c.args.at(0).v;
         g.automap.reveal(g,v.x,v.y,c.args.at(1).i);
@@ -384,7 +415,26 @@ void Control::step(const Buttons& p,float dt) {
     auto& g=*s.game;
     if(timeout>0)timeout=std::max(0.f,timeout-dt);
     if(panel==Panel::Inventory||panel==Panel::Container){items(p);return;}
-    if(panel==Panel::Map){if(p.b||p.map||p.menu)open(Panel::Play);return;}
+    if(panel==Panel::Map){
+        if(p.b||p.map||p.menu){transit.cancel(g);open(Panel::Play);}
+        else if(p.x&&transit.active())open(Panel::Transit);
+        return;
+    }
+    if(panel==Panel::Tutorial){
+        if(p.b||p.menu)tutorial.cancel(g);
+        else if(p.a)tutorial.choose(g,0);
+        if(!tutorial.active())open(Panel::Play);
+        return;
+    }
+    if(panel==Panel::Transit){
+        row=cycle(row,transit.options.size(),int(p.down)-int(p.up));
+        if(p.b||p.menu){transit.cancel(g);open(Panel::Play);}
+        else if(p.a&&row<transit.options.size()){
+            auto selected=row;
+            open(Panel::Play);transit.choose(g,selected);
+        }
+        return;
+    }
     if(panel==Panel::Abilities){actions(p);return;}
     if(panel==Panel::Training){
         row=cycle(row,levels.options.size(),int(p.down)-int(p.up));

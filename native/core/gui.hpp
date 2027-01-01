@@ -76,4 +76,17 @@ private:
     bool open_=false;
     std::string area_;
 };
+class Tutorial {
+public:
+    bool begin(Campaign&,const ncs::Call&);
+    bool active() const {return page_<pages_.size();}
+    bool choose(Campaign&,std::size_t index);
+    void cancel(Campaign&);
+    std::string title,text;
+    std::vector<std::string> options;
+private:
+    std::vector<std::string> pages_;
+    std::size_t page_=0;
+    void refresh(const Campaign&);
+};
 } // namespace k1

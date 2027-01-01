@@ -305,6 +305,10 @@ void CombatView::visual_at(Position point,int effect,float seconds,double now) {
     visual(0,effect,seconds,now);
     state_->effects.back().point=point;
 }
+void CombatView::lightsaber(std::uint32_t actor,bool overrideActive,bool powered,bool transition) {
+    // Module entry scripts can run before the character meshes have loaded.
+    if(actor) blades_[actor]={overrideActive,powered,transition,true};
+}
 
 void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>& actors,
                       const std::vector<ModelSpec>& specs) {
@@ -334,9 +338,20 @@ void CombatView::pose(const Campaign& game,Geometry& area,const std::vector<Id>&
             if(area.rigs[i].motion->duration(ready)>0) {p.clip=ready;p.clipTime=-1;}
         }
         if(equip.saber) {
-            if(power.powered!=active) {power.powered=active;power.since=now;}
+            bool powered=active,transition=true;
+            if(auto it=blades_.find(actors[i]);it!=blades_.end()) {
+                auto& command=it->second;
+                transition=command.pending && command.transition;
+                command.pending=false;
+                if(command.enabled) powered=command.powered;
+                else blades_.erase(it);
+            }
+            if(power.powered!=powered) {
+                power.powered=powered;
+                power.since=transition ? now : now-10;
+            }
             p.weaponTime=std::max(0.f,float(now-power.since));
-            p.weaponClip=active ? (p.weaponTime<.8f?"powerup":"powered") :
+            p.weaponClip=powered ? (p.weaponTime<.8f?"powerup":"powered") :
                                   (p.weaponTime<.4f?"powerdown":"off");
         }
         if(entity.dying) {

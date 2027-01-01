@@ -56,6 +56,7 @@ void test_progression_pc(const std::filesystem::path& root) {
         auto jedi=progress.options(g,pc,cls);
         check(jedi.hero.level()==3 && jedi.power_count==2 && !jedi.powers.empty());
         check(progress.grant_jedi(g,pc,cls) && !progress.grant_jedi(g,pc,cls));
+        check(pc.classes.back().level==0 && progress.level_up(g,pc));
         check(pc.classes.back().powers.size()==2 && pc.max_force>=40 && pc.level()==3 && pc.xp==3000);
         check(std::find(pc.feats.begin(),pc.feats.end(),116)!=pc.feats.end());
         int score=pc.abilities[Wis];
@@ -74,7 +75,7 @@ void test_progression_pc(const std::filesystem::path& root) {
     // The controller form previews mutations on a copy. Test a cancellation
     // followed by a manual first power and a second automatic level.
     pc=saved;
-    check(progress.grant_jedi(g,pc,4));
+    check(progress.grant_jedi(g,pc,4) && progress.level_up(g,pc));
     pc.xp=190000;
     const auto original=pc;
     LevelScreen screen;
@@ -108,4 +109,22 @@ void test_progression_pc(const std::filesystem::path& root) {
     check(screen.begin(g,pc.id));
     select(36812);
     check(screen.committed && !screen.active() && pc.level()==5);
+
+    if(!std::filesystem::exists(root/"modules"/"danm13.rim"))return;
+    Campaign training(db,load_module(root,"danm13",db.get()),menu.hero,rules.choices[menu.choice],menu.name,menu.appearance());
+    training.code="danm13";
+    auto& student=training.entities.at(Campaign::player);
+    menu.apply(student);
+    training.story.numbers["dan_path_state"]=1;
+    training.interface_command=[&](const ncs::Call& call) {
+        return call.name=="ShowLevelUpGUI"?screen.begin(training,call):true;
+    };
+    training.begin();
+    training.run("k_pdan_makejedi",student.id);
+    for(int i=0;i<20 && !screen.active();++i)training.tick(.1f);
+    check(screen.active() && student.level()==1 && student.classes.back().id==3);
+    auto automatic=std::find(screen.options.begin(),screen.options.end(),db->text(36812));
+    check(automatic!=screen.options.end() &&
+          screen.choose(training,static_cast<std::size_t>(automatic-screen.options.begin())));
+    check(student.level()==2 && student.classes.back().powers.size()==2 && screen.committed);
 }

@@ -142,6 +142,18 @@ struct Screen {
         d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),D2D1::RectF(x,y,x+width,y+height),
             brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
+    void centered(float y,int size,unsigned color,const string& s){
+        auto& fmt=formats[500+size];
+        if(!fmt){
+            check(fonts->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,float(size),L"en-US",&fmt));
+            check(fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER));
+        }
+        auto u=wide(s);
+        brush->SetColor(D2D1::ColorF(color));
+        d2->DrawText(u.data(),static_cast<UINT32>(u.size()),fmt.Get(),D2D1::RectF(123,y,W-123,y+58),
+            brush.Get(),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    }
     void choice(float x,float y,float w,const string& s,bool focus,bool enabled=true){
         if(focus){fill(x,y,w,54,0x163b4b,.96f);fill(x,y,5,54,mint);}
         label(x+19,y+6,29,enabled?(focus?mint:paper):dim,s,w-32);
@@ -178,14 +190,14 @@ struct Screen {
         std::uint64_t revision=0;
     } local_map,area_map;
     void reset_maps(){local_map={};area_map={};}
-    void map_view(k1::Campaign& game,bool small){
+    void map_view(k1::Campaign& game,bool miniView){
         if(!icons)icons=std::make_unique<k1::TextureSource>(*game.db,true);
-        auto& frame=game.automap.frame(game,*icons,small);
+        auto& frame=game.automap.frame(game,*icons,miniView);
         if(!frame.width||!frame.height||frame.pixels.empty()){
-            if(!small)label(149,321,30,dim,"No map for this area");
+            if(!miniView)label(149,321,30,dim,"No map for this area");
             return;
         }
-        auto& cache=small?local_map:area_map;
+        auto& cache=miniView?local_map:area_map;
         if(!cache.image||cache.width!=frame.width||cache.height!=frame.height){
             cache.image.Reset();cache.width=frame.width;cache.height=frame.height;cache.revision=0;
             auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
@@ -196,12 +208,12 @@ struct Screen {
             check(cache.image->CopyFromMemory(nullptr,frame.pixels.data(),frame.width*4));
             cache.revision=frame.revision;
         }
-        const float scale=small?208.f/frame.width:std::min(1000.f/frame.width,621.f/frame.height);
-        const float x=small?1589.f:171.f,y=small?91.f:274.f;
+        const float scale=miniView?208.f/frame.width:std::min(1000.f/frame.width,621.f/frame.height);
+        const float x=miniView?1589.f:171.f,y=miniView?91.f:274.f;
         const float w=scale*frame.width,h=scale*frame.height;
         fill(x-5,y-5,w+10,h+10,0x0d2939,.89f);
         auto box=D2D1::RectF(x,y,x+w,y+h);
-        d2->DrawBitmap(cache.image.Get(),&box,small?.84f:1.f,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
+        d2->DrawBitmap(cache.image.Get(),&box,miniView?.84f:1.f,D2D1_INTERPOLATION_MODE_LINEAR,nullptr,nullptr);
         int count=0;
         for(auto& m:frame.markers){
             if(m.x<0||m.y<0||m.x>1||m.y>1)continue;
@@ -211,14 +223,14 @@ struct Screen {
                 fill(xx-6,yy-6,12,12,bg);
                 fill(xx-4,yy-4,8,8,color);
                 if(m.leader)for(int i=0;i<12;++i)fill(xx-2+i*m.dx,yy-2+i*m.dy,4,4,color);
-            }else if(!small){
+            }else if(!miniView){
                 ++count;
                 fill(xx-11,yy-12,27,28,0x164655);
                 label(xx-8,yy-12,18,paper,to_string(count),26);
                 if(count<=12)label(1212,272+46.f*(count-1),24,mint,to_string(count)+"     "+m.text,544);
             }else fill(xx-2,yy-2,5,5,paper);
         }
-        if(small)fill(x-5,y+h+3,w+10,2,mint,.8f);
+        if(miniView)fill(x-5,y+h+3,w+10,2,mint,.8f);
     }
     void trim() {
         ctx->ClearState(); ctx->Flush();
@@ -235,6 +247,9 @@ struct Lab {
     std::unique_ptr<k1::Chargen> hero;
     std::unique_ptr<k1::Control> play;
     k1::Playback playback;
+    k1::Credits credits;
+    std::unique_ptr<k1::GuiIcons> library;
+    bool go_title=false,loaded_save=false;
     k1::Cinematic movie;
     std::future<k1::Session> pending;
     fs::path installed=Package::Current->InstalledLocation->Path->Data();
@@ -271,7 +286,10 @@ struct Lab {
         if(!pending.valid()||pending.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
         try {
             state=std::make_unique<k1::Session>(pending.get());
-            if(state->full())hero=std::make_unique<k1::Chargen>(*state->database,state->rules);
+            if(state->full()){
+                hero=std::make_unique<k1::Chargen>(*state->database,state->rules);
+                library=std::make_unique<k1::GuiIcons>(*state->database);
+            }
             page=Page::Title;row=0;
         }catch(const std::exception& e){state.reset();status=e.what();}
     }
@@ -341,11 +359,12 @@ struct Lab {
     }
     void to_title(){
         playback.stop();playback.pause(false);play.reset();screen->rooms.reset();screen->reset_maps();
-        state->game.reset();row=0;tab=0;page=Page::Title;clip.clear();movie={};notice=0;
+        credits.cancel();go_title=false;state->game.reset();row=0;tab=0;page=Page::Title;clip.clear();movie={};notice=0;
     }
     void start(){
         playback.stop();playback.pause(false);
         screen->rooms.reset();screen->reset_maps();revision=0;shot=0;movie={};clip.clear();play.reset();
+        loaded_save=page==Page::Restore;credits.cancel();go_title=false;
         if(page==Page::Start){
             state->choice=hero->choice;state->hero=hero->hero;
             state->start(hero->name,hero->appearance(),[&](k1::Entity& e){hero->apply(e);});
@@ -357,11 +376,14 @@ struct Lab {
             if(c.name=="DoSinglePlayerAutoSave"){deferred_save=true;return true;}
             if(play->handle(c)||playback.command(c))return true;
             if(c.name=="SetDialogPlaceableCamera"){fixed_camera=c.args.at(0).i;shot=0;return true;}
-            if(c.name=="ShowTutorialWindow"){
-                play->message("D-pad for party and journal.  Y for equipment.  Menu to pause.");
+            if(c.name=="StartCreditSequence")return credits.begin(*state->database,c);
+            if(c.name=="IsCreditSequenceInProgress")return credits.active();
+            if(c.name=="GetLoadFromSaveGame")return loaded_save;
+            if(c.name=="EndGame"){
+                if(!c.args.empty()&&!c.args[0].i)go_title=true;
+                else play->open(Panel::Dead);
                 return true;
             }
-            if(c.name=="EndGame"){play->open(Panel::Dead);return true;}
             return false;
         };
         game.flush_interface();
@@ -416,7 +438,17 @@ struct Lab {
     }
     void adventure(Buttons p){
         auto& g=*state->game;
+        if(go_title){to_title();return;}
+        if(credits.active()){
+            if(p.menu||p.b)credits.cancel();
+            else credits.tick(dt);
+            g.tick(dt);
+            playback.tick(*state,dt);
+            return;
+        }
+        loaded_save=false;
         if(!g.movies.empty()){
+            playback.pause(false);
             playback.tick(*state,dt,p.a||p.b||p.menu);
             return;
         }
@@ -639,8 +671,19 @@ struct Lab {
                 g.paragraph(949,470,25,paper,ability.text,811,311);
             }
             g.label(951,849,24,dim,game.solo?"Solo mode":"Party mode");
+        }else if(p==Panel::Tutorial){
+            auto& tip=play->tutorial;
+            heading(g,"TUTORIAL",tip.title,"A    Continue          B    Close");
+            g.paragraph(150,298,34,paper,tip.text,1492,391);
+            if(!tip.options.empty())g.choice(150,778,600,tip.options.front(),true);
+        }else if(p==Panel::Transit){
+            auto& transit=play->transit;
+            heading(g,"TRANSIT",transit.title,"A    Select          B    Cancel");
+            g.paragraph(150,287,31,paper,transit.text,1540,282);
+            for(std::size_t i=0;i<transit.options.size();++i)
+                g.choice(154,638+66.f*i,1300,transit.options[i],n==i);
         }else if(p==Panel::Map){
-            heading(g,"DATAPAD",state->location,"B    Return");
+            heading(g,"DATAPAD",state->location,"B    Return          "+(play->transit.active()?"X    "+play->transit.title:play->transit.title));
             g.map_view(game,false);
         }else if(p==Panel::Journal){
             heading(g,"DATAPAD","Journal","D-pad    Select quest          B    Return");
@@ -677,7 +720,10 @@ struct Lab {
                 g.choice(148,281+59.f*(i-start),720,label,n==i);
             }
             if(n<list.size())if(auto item=game.get(list[n])){
-                g.label(950,285,33,gold,item->name,808);
+                if(!g.icons)g.icons=std::make_unique<k1::TextureSource>(*state->database,true);
+                auto icon=party?library->portrait(*g.icons,*item):library->item(*g.icons,*item);
+                g.picture(*state->database,icon,947,260,88,88);
+                g.label(1064,282,33,gold,item->name,685);
                 if(party){
                     int goal=game.growth.next_xp(*item);
                     g.label(950,369,30,mint,"Level "+to_string(item->level())+"       "+to_string(item->xp)+" XP");
@@ -753,6 +799,12 @@ struct Lab {
     }
     void hud(Screen& g) {
         auto& game=*state->game;
+        if(credits.active()){
+            if(!credits.transparent)g.fill(0,0,W,H,0);
+            for(auto& line:credits.visible())g.centered(line.y*H,line.heading?35:28,line.heading?gold:paper,line.text);
+            g.label(1510,969,22,dim,"Menu    Skip credits");
+            return;
+        }
         if(play->fade>0){
             auto byte=[](float c){return unsigned(std::clamp(c,0.f,1.f)*255);};
             auto v=play->color;

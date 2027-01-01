@@ -300,7 +300,7 @@ struct CampaignArchive {
         f.scripts(g.actions);
         f(g.entities,g.story,g.leader,g.now,g.rng,g.solo,g.party_ai,g.queued_movies,g.input_after,
           g.fades,g.return_string,g.return_query,g.can_return,g.listening,g.patterns,
-          g.last_pazaak,g.pazaak_deck,g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
+          g.last_pazaak,g.pazaak_deck,g.tutorials,g.selected_planet,g.stealth_max,g.stealth_xp,g.stealth_decrement,
           g.stealth_enabled,g.planet_available,g.planet_selectable,
           g.scripts_run,g.commands_run,g.model_revision,g.next_id,g.next_handle,g.locations,g.events,
           g.iterators,g.queues,g.timers,g.inside,g.persistent,g.shape,g.shape_index,

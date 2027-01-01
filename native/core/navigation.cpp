@@ -16,6 +16,7 @@ float cost(P a,P b){return std::hypot(distance(a,b),a.z-b.z);}
 struct Route {
     std::deque<P> waypoints;
     P goal{};
+    float nearest=std::numeric_limits<float>::infinity();
     double expires=0,blocked=0,next_event=0;
     int steer=1;
 };
@@ -152,13 +153,24 @@ struct Navigation::State {
         if(game.now>=route.expires||cost(route.goal,goal)>1.75f){
             route.goal=goal;
             route.expires=game.now+1.8;
+            route.nearest=std::numeric_limits<float>::infinity();
             route.waypoints=plan(start,goal);
         }
         auto& waypoints=route.waypoints;
-        while(!waypoints.empty()&&distance(waypoints.front(),start)<.23f)waypoints.pop_front();
+        while(!waypoints.empty()&&distance(waypoints.front(),start)<.23f){
+            waypoints.pop_front();
+            route.nearest=std::numeric_limits<float>::infinity();
+        }
         auto aim=waypoints.empty()?goal:waypoints.front();
         const float d=distance(start,aim);
         if(d<.001f)return false;
+        // Long authored links can take many seconds to traverse. Replanning
+        // on a fixed timer would repeatedly send the walker back to the
+        // starting node when no intermediate PTH node exists.
+        if(!waypoints.empty()&&d+.3f<route.nearest){
+            route.nearest=d;
+            route.expires=game.now+1.8;
+        }
         Movement local=world;
         std::erase_if(local.blockers,[&](const Blocker& b){
             if(b.owner&&b.owner==actor.id)return true;
@@ -182,6 +194,7 @@ struct Navigation::State {
                 auto around=detour(local,start,aim);
                 if(!around.empty()){
                     waypoints.insert(waypoints.begin(),around.begin(),around.end());
+                    route.nearest=std::numeric_limits<float>::infinity();
                     route.expires=std::max(game.now+1.4,route.expires);
                     return false;
                 }

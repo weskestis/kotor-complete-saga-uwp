@@ -91,7 +91,7 @@ struct Particles {
                 center=place(poses[slot],center);
             }
             const float depth=dot(forward,sub(center,eye));
-            if(depth< -40.f || depth>farClip+40.f || p.life<=0) continue;
+            if(depth< -40.f || depth>farClip+40.f || p.life<=0 || (!p.single && p.rate<=0)) continue;
             queue.emplace_back(-depth,i);
         }
         std::sort(queue.begin(),queue.end());

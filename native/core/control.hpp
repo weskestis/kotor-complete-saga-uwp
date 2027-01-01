@@ -4,9 +4,10 @@
 #include "pazaak.hpp"
 #include "upgrade.hpp"
 #include "galaxy.hpp"
+#include "gui.hpp"
 #include <string>
 namespace k1 {
-enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store, Cards, Workshop, Galaxy, Map, Training };
+enum class Panel { Play, Pause, Inventory, Container, Journal, Abilities, Party, Dead, Roster, Store, Cards, Workshop, Galaxy, Map, Training, Transit, Tutorial };
 struct Buttons {
     bool a=false,b=false,x=false,y=false,lb=false,rb=false,menu=false,view=false;
     bool up=false,down=false,left=false,right=false;
@@ -37,6 +38,8 @@ public:
     Pazaak cards;
     UpgradeScreen workshop;
     GalaxyMap galaxy;
+    ReturnToBase transit;
+    Tutorial tutorial;
     bool buying=true;
     int markup=0,markdown=0;
     int quote(Id id) const;

@@ -13,6 +13,36 @@ void face(Pose& a,const Pose& b){
     float length=dist(a,b);
     if(length>.001f){a.dir_x=(b.x-a.x)/length;a.dir_y=(b.y-a.y)/length;}
 }
+bool overlaps(const ObjectSpawn& area,const Pose& p){
+    if(!area.contains(p.x,p.y))return false;
+    auto lower=area.pose.z,upper=lower;
+    for(const auto& v:area.polygon){lower=std::min(lower,v.z);upper=std::max(upper,v.z);}
+    return p.z>=lower-3&&p.z<=upper+3;
+}
+bool crossed(const ObjectSpawn& area,const Pose& a,const Pose& b){
+    // A single frame of movement can span an entire narrow trigger.
+    // Locate the first two distinct boundary intersections and check
+    // their midpoint to reject tangencies and crossings on another floor.
+    if(area.polygon.size()<3)return false;
+    const float dx=b.x-a.x,dy=b.y-a.y;
+    float first=2,second=2;
+    auto prev=&area.polygon.back();
+    for(const auto& vertex:area.polygon){
+        float x=prev->x-a.x,y=prev->y-a.y;
+        float sx=vertex.x-prev->x,sy=vertex.y-prev->y;
+        prev=&vertex;
+        float den=dx*sy-dy*sx;
+        if(std::abs(den)<1e-7f)continue;
+        float u=(x*dy-y*dx)/den;
+        if(u<0||u>1)continue;
+        float t=(x*sy-y*sx)/den;
+        if(t<0||t>1||std::abs(t-first)<1e-5f)continue;
+        if(t<first){second=first;first=t;}
+        else if(t<second)second=t;
+    }
+    float t=(first+second)*.5f;
+    return second<=1&&overlaps(area,{a.x+dx*t,a.y+dy*t,a.z+(b.z-a.z)*t});
+}
 }
 std::size_t Campaign::pending() const {
     std::size_t count=timers.size();
@@ -96,7 +126,12 @@ bool Campaign::task_step(Task& task,float dt) {
         if(!task.started){task.at=now+std::max(0.f,seconds);task.started=true;}
         return now>=task.at;
     };
-    if(task.action){execute(n,actor->id,task.event,task.action);return true;}
+    if(task.action){
+        // An actor's own queued script waits through stun/fear. World
+        // timers and cinematic events must still be delivered on time.
+        if(n=="ActionDoCommand"&&!talk.cursor.active&&magic.stats(actor->id).disabled)return false;
+        execute(n,actor->id,task.event,task.action);return true;
+    }
     if(n=="Listen"){
         if(actor->active&&!actor->dying)run(actor->on_dialogue,actor->id,task.event);
         return true;
@@ -161,6 +196,10 @@ bool Campaign::task_step(Task& task,float dt) {
         if(!other)return true;
         if(other!=actor)face(actor->pose,other->pose);
         auto owner=(party_member(actor->id)&&!party_member(other->id))?other:actor;
+        // Trigger scripts frequently point at an invisible placeable that
+        // owns the dialogue. The trigger itself has no conversation.
+        if(actor->kind==ObjectKind::Trigger||actor->kind==ObjectKind::Encounter||
+           (a.at(1).s.empty()&&owner->conversation.empty()&&!other->conversation.empty()))owner=other;
         start_talk(owner->id,a.at(1).s);
         return true;
     }
@@ -251,15 +290,20 @@ void Campaign::tick_tasks(float dt) {
     }
     std::vector<Id> owners;
     for(const auto& [id,q]:queues)if(!q.empty())owners.push_back(id);
-    for(auto id:owners)for(int budget=0;budget<32;++budget) {
-        if(queues[id].empty())break;
-        auto task=std::move(queues[id].front());queues[id].pop_front();
-        try {
-            if(!task_step(task,dt)){
-                queues[id].push_front(std::move(task));break;
-            }
-        }catch(const std::exception& e){report(task.type+" "+e.what());}
-        if(!movies.empty()||!transition.module.empty())return;
+    for(auto id:owners){
+        // Bound the turn by the work already posted. Patrols and recurring
+        // effects enqueue their next iteration from inside ActionDoCommand.
+        const auto count=std::min<std::size_t>(queues[id].size(),32);
+        for(std::size_t i=0;i<count;++i){
+            if(queues[id].empty())break;
+            auto task=std::move(queues[id].front());queues[id].pop_front();
+            try {
+                if(!task_step(task,dt)){
+                    queues[id].push_front(std::move(task));break;
+                }
+            }catch(const std::exception& e){report(task.type+" "+e.what());}
+            if(!movies.empty()||!transition.module.empty())return;
+        }
     }
 }
 bool Campaign::unlock(Id id) {
@@ -290,8 +334,9 @@ bool Campaign::open_object(Id id,bool open) {
 bool Campaign::interact(Id id) {
     auto e=get(id),pc=get(leader);
     if(!e||!pc||busy()||now<input_after)return false;
-    face(pc->pose,e->pose);e->last_user=leader;
+    face(pc->pose,e->pose);
     if(e->trap&&e->trap_known&&e->trap_disarmable)return disarm(*e,*pc,true);
+    e->last_user=leader;
     switch(e->kind) {
         case ObjectKind::Door:
             if(!e->on_click.empty()){run(e->on_click,id,{leader});if(busy()||!queues[id].empty())return true;}
@@ -424,7 +469,7 @@ void Campaign::detect_traps(){
 }
 void Campaign::trigger_trap(Entity& trap,Entity& subject){
     if(!trap.trap||trap.removed||!trap.active||trap.owner==subject.id)return;
-    trap.last_user=subject.id;
+    if(trap.kind!=ObjectKind::Trigger)trap.last_user=subject.id;
     auto table=db->table("traps");
     if(static_cast<unsigned>(trap.trap_type)<table.rows()){
         const auto& noise=table.get(trap.trap_type,"explosionsound");
@@ -464,16 +509,45 @@ bool Campaign::disarm(Entity& trap,Entity& subject,bool recover){
 }
 void Campaign::move_to(float x,float y,float z,float yaw){
     auto pc=get(leader);if(!pc||busy())return;
+    const auto previous=pc->pose;
     pc->pose={x,y,z,std::sin(yaw),std::cos(yaw),0};
+    regions(&previous);
+    automap.explore(*this);
+}
+void Campaign::regions(const Pose* previous){
+    auto pc=get(leader);
+    if(!pc||pc->dying||minigame_command)return;
+    const auto position=pc->pose;
+    const auto initial=next_id;
     for(auto& [id,e]:entities){
-        if(e.removed||!e.active||(e.kind!=ObjectKind::Trigger&&e.kind!=ObjectKind::Encounter))continue;
-        bool entered=e.contains(x,y);
-        if(entered){
-            auto lower=e.pose.z,upper=lower;
-            for(auto& point:e.polygon){lower=std::min(lower,point.z);upper=std::max(upper,point.z);}
-            entered=z>=lower-3&&z<=upper+3;
+        if(id>=initial)break;
+        if(e.kind!=ObjectKind::Trigger&&e.kind!=ObjectKind::Encounter)continue;
+        if(e.removed||!e.active){inside.erase(id);continue;}
+        if(e.kind==ObjectKind::Trigger&&e.trap&&e.last_user){
+            // Mines laid by a character are armed against that character's
+            // enemies. Check moving enemies even while the leader is still.
+            auto setter=get(e.last_user);
+            for(auto& [other,target]:entities){
+                if(other>=initial)break;
+                if(target.kind!=ObjectKind::Creature||!target.active||target.dying||target.removed||
+                   other==e.last_user||!overlaps(e,target.pose))continue;
+                if(reputation(setter?setter:&e,&target)>10)continue;
+                trigger_trap(e,target);
+                break;
+            }
+            if(busy())break;
+            continue;
         }
-        if(entered&&inside.insert(id).second) {
+        const bool entered=overlaps(e,position);
+        const bool at_start=previous&&overlaps(e,*previous);
+        const bool swept=previous&&!entered&&!at_start&&crossed(e,*previous,position);
+        if((entered||at_start||swept)&&inside.insert(id).second) {
+            // Arrival, a leader switch or a scripted jump can place the
+            // player on the return portal. Arm it only after they leave.
+            if(!e.linked_module.empty()&&(!previous||at_start)){
+                if(!entered)inside.erase(id);
+                continue;
+            }
             if(e.kind==ObjectKind::Encounter)start_encounter(e,*pc);
             else {
                 if(e.trap)trigger_trap(e,*pc);
@@ -481,10 +555,10 @@ void Campaign::move_to(float x,float y,float z,float yaw){
             }
             if(!busy()&&!e.linked_module.empty())transition={e.linked_module,e.linked_to,{}};
         }
-        if(!entered&&inside.erase(id)) run(e.on_exit,id,{leader});
-        if(busy())break;
+        if(!busy()&&!entered&&inside.erase(id))run(e.on_exit,id,{leader});
+        if(busy()||leader!=pc->id||pc->removed||pc->pose.x!=position.x||
+           pc->pose.y!=position.y||pc->pose.z!=position.z)break;
     }
-    automap.explore(*this);
 }
 void Campaign::companions(float dt,bool assess) {
     if(restricted||busy()||minigame_command||now<input_after)return;
@@ -548,6 +622,9 @@ void Campaign::tick(float seconds) {
     if(talk.cursor.active&&talk.paused&&movies.empty()&&transition.module.empty()){
         tick_combat(dt);return;
     }
+    // Also check at rest, after a script moved the controlled party
+    // member, or as soon as a movie or a cutscene releases control.
+    if(!busy())regions();
     if(busy())return;
     const bool assess=now>=next_notice;
     if(assess) {
