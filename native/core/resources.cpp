@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <fstream>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string_view>
@@ -138,7 +139,31 @@ std::string english(const std::uint8_t* bytes, std::size_t length) {
 }
 } // namespace
 
-Resources::Resources(const std::filesystem::path& root) : root_(root) {
+// Only indexed NCS records are cached. Module scripts and loose overrides
+// have already taken precedence. Each installation owns its own cache, and
+// readers get independent buffers. No file I/O runs under the cache lock.
+struct Resources::ScriptCache {
+    struct Entry { fs::file_time_type modified; Bytes data; };
+    std::map<std::uint32_t,Entry> entries;
+    std::size_t bytes = 0;
+    std::mutex mutex;
+
+    void store(std::uint32_t id,fs::file_time_type modified,const Bytes& data) {
+        constexpr std::size_t budget = 4 * MiB;
+        if (data.empty() || data.size() > budget) return;
+        std::lock_guard lock(mutex);
+        if (entries.contains(id)) return; // Another reader filled it.
+        if (entries.size() >= 256 || data.size() > budget - bytes) {
+            entries.clear();
+            bytes = 0;
+        }
+        entries.emplace(id,Entry{modified,data});
+        bytes += data.size();
+    }
+};
+
+Resources::Resources(const std::filesystem::path& root)
+    : scripts_(std::make_shared<ScriptCache>()), root_(root) {
     const auto files = list(root, true);
     File key(required(files, "chitin.key"));
     const Bytes raw = key.part(0, key.size, 16 * MiB);
@@ -276,7 +301,24 @@ std::vector<std::uint8_t> Resources::read(std::string ref, std::uint16_t type) c
     if (hit == index_.end()) throw std::runtime_error("PC resource not found: " + ref);
     const auto id = hit->second;
     const auto& archive = archives_[id >> 20];
-    File file(required(data_,archive.name));
+    const auto& path = required(data_,archive.name);
+    fs::file_time_type modified{};
+    bool cacheable = false;
+    if (type == 2010) {
+        // Re-open changed BIFs through the normal checked path. On storage
+        // without timestamps, fall back to reading the record every time.
+        std::error_code ec;
+        modified = fs::last_write_time(path,ec);
+        cacheable = !ec && fs::file_size(path,ec) == archive.size && !ec;
+        std::lock_guard lock(scripts_->mutex);
+        auto previous = scripts_->entries.find(id);
+        if (previous != scripts_->entries.end()) {
+            if (cacheable && previous->second.modified == modified) return previous->second.data;
+            scripts_->bytes -= previous->second.data.size();
+            scripts_->entries.erase(previous);
+        }
+    }
+    File file(path);
     check(file.size == archive.size, "Archive length differs from KEY");
     const auto header = file.part(0,20,20);
     magic(header, "BIFFV1  ", "Unsupported BIF version");
@@ -289,7 +331,9 @@ std::vector<std::uint8_t> Resources::read(std::string ref, std::uint16_t type) c
     check(le32(record,0) == id && le32(record,12) == type, "KEY and BIF disagree");
     const auto offset = le32(record,4);
     check(offset >= start + 16ull*count, "BIF payload overlaps index");
-    return file.part(offset,le32(record,8),limit);
+    auto payload = file.part(offset,le32(record,8),limit);
+    if (cacheable) scripts_->store(id,modified,payload);
+    return payload;
 }
 
 TwoDA Resources::table(std::string ref) const {

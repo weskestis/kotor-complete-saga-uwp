@@ -2,7 +2,9 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.6.0.1
+## Series X build 0.6.0.2
+
+The resource reader keeps up to 4 MiB of frequently used global script records per installation. It checks archive size and modification time and gives module and loose overrides priority. Relaunch after changing an installation, especially if the archive timestamps were preserved.
 
 The 60 and 120 FPS targets use a high-resolution waitable timer when available. A standard wait remains available if timer creation or scheduling fails. Windows tests time both wait paths separately from rendering. A paused or disconnected controller can reuse the scene, and drawing the pause menu no longer queries the selected save file on every frame. Loading and overwriting still check the installation directly. The movie clock continues through a silent tail if the audio queue ends before the last frame.
 

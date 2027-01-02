@@ -1,4 +1,4 @@
-K1 Native   |   Xbox Developer Mode   |   x64   |   0.6.0.1
+K1 Native   |   Xbox Developer Mode   |   x64   |   0.6.0.2
 
 This is an in-development port for the English PC game. It requires your own
 game data. The installer and dependency contain no game files. Keep your

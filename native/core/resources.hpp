@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -45,6 +46,8 @@ public:
     std::string text(std::uint32_t strref) const;
 
 private:
+    struct ScriptCache;
+    std::shared_ptr<ScriptCache> scripts_;
     struct Archive {
         std::string name;
         std::uint32_t size;

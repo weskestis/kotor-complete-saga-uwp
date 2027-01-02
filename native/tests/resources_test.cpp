@@ -5,6 +5,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -138,6 +139,38 @@ void test_resources() {
     const k1::Resources db(root);
     require(db.count()==3 && db.table("classes").integer(0,"VaLuE")==41);
     require(db.read("CLASSES",2010)==Bytes{88});
+    // Repeated reads from a shared index must return independent buffers.
+    const auto reader = [&db] {
+        for (unsigned i=0; i<128; ++i) {
+            auto copy = db.read("Classes",2010);
+            require(copy==Bytes{88});
+            copy.front()=0;
+        }
+    };
+    auto other = std::async(std::launch::async,reader);
+    reader();
+    other.get();
+    // A changed archive must not silently return an earlier script. Neither
+    // truncate nor a failed validation may leave a stale entry usable.
+    const auto stamp = fs::last_write_time(bifPath);
+    auto edited = archive();
+    edited.back()=99;
+    save(bifPath,edited);
+    fs::last_write_time(bifPath,stamp-std::chrono::seconds(5));
+    require(db.read("classes",2010)==Bytes{99});
+    auto truncated = edited;
+    truncated.pop_back();
+    save(bifPath,truncated);
+    fs::last_write_time(bifPath,stamp-std::chrono::seconds(5));
+    rejected([&]{db.read("classes",2010);});
+    save(bifPath,archive());
+    require(db.read("classes",2010)==Bytes{88});
+    write32(edited,48,2017);
+    save(bifPath,edited);
+    fs::last_write_time(bifPath,stamp-std::chrono::seconds(10));
+    rejected([&]{db.read("classes",2010);});
+    save(bifPath,archive());
+    require(db.read("classes",2010)==Bytes{88});
     require(db.text(0)=="\xe2\x80\x9c" "A" "\xc3\xa9\xe2\x80\x9d");
     require(db.text(1).empty() && db.text(0xffffffffu).empty());
     rejected([&]{db.text(2);});
@@ -176,6 +209,12 @@ void test_resources() {
     const k1::Resources patched(root);
     require(patched.table("classes").integer(0,"value")==91);
     require(patched.read("classes",2010)==Bytes{88});
+    const auto loose = root/"oVERRide"/"CLASSES.ncs";
+    save(loose,Bytes{17});
+    const k1::Resources withScript(root);
+    require(withScript.read("classes",2010)==Bytes{17});
+    save(loose,Bytes{19});
+    require(withScript.read("classes",2010)==Bytes{19});
     save(root/"oVERRide"/"CLASSES.2da",Bytes{1,2,3});
     rejected([&]{patched.table("classes");});
 }
