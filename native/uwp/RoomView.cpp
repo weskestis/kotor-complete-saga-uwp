@@ -252,6 +252,26 @@ Frame makeFrame(const RoomCamera& camera, UINT width, UINT height) {
 
 struct RoomView::Impl {
     ComPtr<ID3D11Device> device;
+    D3D11_RECT crop{};
+    ComPtr<ID3D11Texture2D> pausedFrame;
+    bool triedPause=false;
+    // Only the 3D image is frozen. Direct2D still draws each menu and
+    // notification at the selected DPI after this copy. No CPU readback.
+    void capture(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target) {
+        if(triedPause)return;
+        triedPause=true;
+        ComPtr<ID3D11Resource> source;
+        target->GetResource(&source);
+        ComPtr<ID3D11Texture2D> texture;
+        if(FAILED(source.As(&texture)))return;
+        D3D11_TEXTURE2D_DESC desc{};
+        texture->GetDesc(&desc);
+        desc.BindFlags=desc.CPUAccessFlags=desc.MiscFlags=0;
+        desc.Usage=D3D11_USAGE_DEFAULT;
+        // A low-memory device can simply keep drawing live frames.
+        if(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&pausedFrame)))
+            ctx->CopyResource(pausedFrame.Get(),source.Get());
+    }
     ComPtr<ID3D11Buffer> positions, surfaces, indices, frame, material;
     ComPtr<ID3D11Buffer> influences,palette;
     ComPtr<ID3D11ShaderResourceView> paletteInput;
@@ -436,6 +456,8 @@ struct RoomView::Impl {
             ctx->UpdateSubresource(frame.Get(),0,nullptr,&view,0,0);
             constexpr float side=static_cast<float>(materials::ShadowArea::resolution);
             const D3D11_VIEWPORT square={0,0,side,side,0,1};
+            const D3D11_RECT fullMap={0,0,LONG(side),LONG(side)};
+            ctx->RSSetScissorRects(1,&fullMap);
             ctx->RSSetViewports(1,&square);
             ctx->OMSetRenderTargets(0,nullptr,shadowDepth.Get());
             ctx->ClearDepthStencilView(shadowDepth.Get(),D3D11_CLEAR_DEPTH,1,0);
@@ -488,6 +510,7 @@ struct RoomView::Impl {
         flush();
         const D3D11_VIEWPORT viewport={0,0,float(width),float(height),0,1};
         ctx->RSSetViewports(1,&viewport);
+        ctx->RSSetScissorRects(1,&crop);
         ctx->OMSetRenderTargets(1,&target,depth.Get());
         ctx->PSSetShader(meshPS.Get(),nullptr,0);
         ctx->PSSetShaderResources(4,1,shadowInput.GetAddressOf());
@@ -724,6 +747,17 @@ struct RoomView::Impl {
             else ctx->DrawIndexed(draw.count,draw.start,0);
         };
         const auto& f=view.forward;
+        // Precompute the two pairs of frustum planes once per camera.
+        // The pillarbox trims the horizontal plane without moving the lens.
+        struct Axis {
+            float x,y,z,size2,extent;
+            Axis(XMFLOAT4 a,float scale):x(a.x*scale),y(a.y*scale),z(a.z*scale),
+                size2(x*x+y*y+z*z),extent(std::sqrt(size2*(1+size2))) {}
+            bool outside(float dx,float dy,float dz,float depth,float radius) const {
+                return std::abs(dx*x+dy*y+dz*z)>depth*size2+radius*extent;
+            }
+        };
+        const Axis horizontal(view.right,float(crop.right-crop.left)/float(width)),vertical(view.up,1);
         for(std::size_t i=0;i<batches.size();++i) {
             const auto& draw=batches[i];
             if(!seen[draw.areaRoom] || (draw.object>=0 && !visibleActors[static_cast<UINT>(draw.object)])) continue;
@@ -751,11 +785,8 @@ struct RoomView::Impl {
             const float x=center.x-view.eye.x,y=center.y-view.eye.y,z=center.z-view.eye.z;
             const float viewDepth=f.x*x+f.y*y+f.z*z;
             if(!unbounded && (viewDepth+radius<view.eye.w || viewDepth-radius>view.forward.w)) continue;
-            const auto outside=[&](const DirectX::XMFLOAT4& axis) {
-                const float size2=axis.x*axis.x+axis.y*axis.y+axis.z*axis.z;
-                return std::abs(x*axis.x+y*axis.y+z*axis.z)>viewDepth*size2+radius*std::sqrt(size2*(1+size2));
-            };
-            if(!unbounded && ((view.display.z==0 && outside(view.right)) || outside(view.up))) continue;
+            if(!unbounded && ((view.display.z==0 && horizontal.outside(x,y,z,viewDepth,radius)) ||
+                              vertical.outside(x,y,z,viewDepth,radius))) continue;
             if(draw.blend==Blend::Add || draw.blend==Blend::Alpha || opacity<1)
                 transparent.emplace_back(-viewDepth,i);
             else submit(draw,true);
@@ -840,6 +871,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
         raster.FillMode = D3D11_FILL_SOLID;
         raster.CullMode = D3D11_CULL_NONE;
         raster.DepthClipEnable = TRUE;
+        raster.ScissorEnable = TRUE;
         check(device->CreateRasterizerState(&raster, next->twoSided.GetAddressOf()), "Cannot create two-sided room state");
         raster.DepthBias=-2;
         raster.SlopeScaledDepthBias=-.5f;
@@ -1012,7 +1044,7 @@ void RoomView::load(ID3D11Device* device, const std::filesystem::path& root, con
 
 void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
                     unsigned width, unsigned height, const RoomCamera& camera,
-                    const std::vector<Instance>* objects) {
+                    const std::vector<Instance>* objects,bool classic,bool paused) {
     if (!width || !height) return;
     if (!ctx || !target || !ready()) throw std::runtime_error("Missing room render target or geometry");
     auto& r = *impl_;
@@ -1020,6 +1052,18 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     const bool filter=!r.batches.empty() && camera.effect>=0 &&
         static_cast<std::size_t>(camera.effect)<env.video.size();
     const bool offscreen=filter || r.batches.empty();
+    if(objects && objects->size()!=r.instances.size()) throw std::runtime_error("Scene poses do not match models");
+    const LONG inset=classic?LONG(width/8):0;
+    if(!paused||width!=r.width||height!=r.height||inset!=r.crop.left){
+        r.pausedFrame.Reset();
+        r.triedPause=false;
+    }else if(r.pausedFrame){
+        ComPtr<ID3D11Resource> back;
+        target->GetResource(&back);
+        ctx->CopyResource(back.Get(),r.pausedFrame.Get());
+        return;
+    }
+    r.crop={inset,0,LONG(width)-inset,LONG(height)};
     r.resize(width, height,offscreen);
     auto data = makeFrame(camera, width, height);
     const auto ambient=env.ambient;
@@ -1037,11 +1081,14 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
         data.display.y=std::chrono::duration<float>(std::chrono::steady_clock::now()-r.began).count();
     }
     const D3D11_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
-    if(objects && objects->size()!=r.instances.size()) throw std::runtime_error("Scene poses do not match models");
     const UINT strides[]={sizeof(Position),sizeof(Surface),sizeof(Influence)}, offsets[3]{};
     ID3D11Buffer* buffers[]={r.positions.Get(),r.surfaces.Get(),r.influences.Get()};
     const float clear[4]{};
     ctx->RSSetViewports(1, &viewport);
+    // The inspection shader samples depth up to 18 pixels beyond the
+    // visible edge. Leave its source uncropped, then clip the final pass.
+    const D3D11_RECT full={0,0,LONG(width),LONG(height)};
+    ctx->RSSetScissorRects(1,r.batches.empty()?&full:&r.crop);
     ctx->RSSetState(r.twoSided.Get());
     ctx->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
     ctx->OMSetDepthStencilState(nullptr, 0);
@@ -1064,7 +1111,10 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     if(!r.batches.empty()) {
         r.render(ctx,destination,data,objects ? *objects : r.instances);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
-        if(!filter) return;
+        if(!filter) {
+            if(paused)r.capture(ctx,target);
+            return;
+        }
     } else {
         ctx->UpdateSubresource(r.frame.Get(),0,nullptr,&data,0,0);
         ID3D11SamplerState* samplers[]={r.repeat.Get(),r.clamp.Get()};
@@ -1074,8 +1124,9 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
         ctx->DrawIndexed(r.count, 0, 0);
     }
 
-    // Full-screen triangle covers the entire back buffer, including the
-    // zero-depth background. Release both bindings before the D2D overlay.
+    // Keep the full viewport for projection and texture reads. The UI
+    // paints solid black over the two excluded columns after composition.
+    ctx->RSSetScissorRects(1,&r.crop);
     ctx->OMSetRenderTargets(1, &target, nullptr);
     ctx->IASetInputLayout(nullptr);
     ctx->VSSetShader(r.lightVS.Get(), nullptr, 0);
@@ -1085,5 +1136,6 @@ void RoomView::draw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
     ID3D11ShaderResourceView* empty = nullptr;
     ctx->PSSetShaderResources(0, 1, &empty);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    if(paused)r.capture(ctx,target);
 }
 } // namespace k1

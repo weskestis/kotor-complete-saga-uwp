@@ -112,16 +112,20 @@ struct Screen : Overlay {
     }
     ComPtr<ID2D1Bitmap1> video;
     UINT videoW=0,videoH=0;
-    void film(const k1::media::Picture& frame) {
+    std::uint64_t videoRevision=0;
+    void film(const k1::media::Picture& frame,std::uint64_t frameRevision) {
         d2->Clear(D2D1::ColorF(0u));
         if(!video||videoW!=frame.width||videoH!=frame.height){
-            video.Reset();
+            video.Reset();videoRevision=0;
             videoW=frame.width;videoH=frame.height;
             auto props=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
                  D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),96,96);
             check(d2->CreateBitmap(D2D1::SizeU(videoW,videoH),nullptr,0,&props,video.GetAddressOf()));
         }
-        check(video->CopyFromMemory(nullptr,frame.bgra.data(),videoW*4));
+        if(!videoRevision||frameRevision!=videoRevision){
+            check(video->CopyFromMemory(nullptr,frame.bgra.data(),videoW*4));
+            videoRevision=frameRevision;
+        }
         auto r=viewport.movie(videoW,videoH);
         auto box=D2D1::RectF(r.left,r.top,r.right,r.bottom);
         d2->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -1023,7 +1027,8 @@ struct Lab {
     void dialogue(Screen& g,const k1::DialogueState& d){
         g.fill(0,0,W,71,0);
         auto blank=[](const string& s){return s.find_first_not_of(" \r\n\t")==string::npos;};
-        bool choices=d.responses.size()>1||(!d.responses.empty()&&!blank(d.responses.front()));
+        // Entry scripts can prepare replies while the speaker is still approaching.
+        const bool choices=!d.paused&&(d.responses.size()>1||(!d.responses.empty()&&!blank(d.responses.front())));
         if(d.caption.empty()&&!choices){g.fill(0,1009,W,71,0);return;}
         // An empty reply is automatic only when it is the sole link. Give
         // empty alternatives a visible label without changing their indices.
@@ -1422,7 +1427,7 @@ struct Lab {
                         view.fov=ui.preview_fov(view.fov);
                         auto objects=preview->instances;
                         objects.front().yaw+=preview_yaw;
-                        g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&objects);
+                        g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&objects,g.display.classic);
                         model_drawn=true;
                     }
                 }catch(const std::exception&){
@@ -1438,21 +1443,23 @@ struct Lab {
                         revision=~std::uint64_t(0);
                     }
                     auto view=k1::title_camera(*opening,k1::UiViewport(g.display).aspect());
-                    g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&opening->instances);
+                    g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,view,&opening->instances,g.display.classic);
                     title_drawn=true;
                 }catch(const std::exception&){
                     if(FAILED(g.dev->GetDeviceRemovedReason()))return false;
                     g.rooms.reset();revision=0;opening.reset();
                 }
             }
-            if((page==Page::Preview||(page==Page::Game&&!movie_handoff))&&!playback.picture()){
+            const bool covered=page==Page::Game&&((credits.active()&&!credits.transparent)||(!credits.active()&&play->fade>=1));
+            if(!covered&&(page==Page::Preview||(page==Page::Game&&!movie_handoff))&&!playback.picture()){
                 if(!g.rooms.ready()||revision!=state->revision){
                     g.rooms.load(g.dev.Get(),installed,state->geometry);
                     revision=state->revision;
                 }
                 k1::PartySightline view;
                 if(page==Page::Game)view.follow(*state,{camera.x,camera.y,camera.z});
-                g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,camera,&state->geometry.instances);
+                g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,camera,&state->geometry.instances,
+                             g.display.classic,page==Page::Game&&play->paused()&&!credits.active());
             }
         }catch(const std::exception& e){
             // Buffer uploads can detect removal before DXGI Present.
@@ -1468,13 +1475,13 @@ struct Lab {
         // commits the new swap-chain resolution and presentation settings.
         g.begin_ui(page==Page::Settings?k1::DisplayMode::from(profile):g.display);
         if(page==Page::Game){
-            if(auto frame=playback.picture())g.film(*frame);
+            if(auto frame=playback.picture())g.film(*frame,playback.picture_revision());
             else if(movie_handoff)g.d2->Clear(D2D1::ColorF(0u));
             else hud(g);
         }else if(page==Page::Settings)settings_menu(g);
         else if(page==Page::Movies)theater(g);
         else if(page==Page::Replay){
-            if(auto frame=playback.picture())g.film(*frame);
+            if(auto frame=playback.picture())g.film(*frame,playback.picture_revision());
             else g.d2->Clear(D2D1::ColorF(0,0,0));
         }else if(page==Page::Quit){
             g.d2->Clear(D2D1::ColorF(bg));

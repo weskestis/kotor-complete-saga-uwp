@@ -24,7 +24,7 @@ public:
     void reset() noexcept;
     void draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* target,
               unsigned width, unsigned height, const RoomCamera& camera,
-              const std::vector<Instance>* objects=nullptr);
+              const std::vector<Instance>* objects=nullptr, bool classic=false, bool paused=false);
 
 private:
     struct Impl;

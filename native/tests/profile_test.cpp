@@ -98,6 +98,32 @@ void test_profile(const std::filesystem::path& scratch){
                 auto d=DisplayMode::from(screen);
                 check(d.height==height&&d.width*9==d.height*16&&d.classic==(ratio==1)&&
                       d.safe_percent==100u-5u*margin);
+                // Exercise all 192 combinations, including a missed frame
+                // and a long scene-load stall, with a synthetic clock.
+                for(unsigned hz:{60u,120u})for(int sync:{0,1})for(int counter:{0,1}){
+                    auto options=screen;
+                    if(hz==120)options.adjust(Profile::FrameLimit,1);
+                    if(!sync)options.adjust(Profile::VSync,-1);
+                    if(counter)options.adjust(Profile::FrameCounter,1);
+                    const auto mode=DisplayMode::from(options);
+                    check(mode.hz==hz&&mode.interval==unsigned(sync)&&mode.counter==bool(counter)&&
+                          mode.height==height&&mode.classic==d.classic&&mode.safe_percent==d.safe_percent);
+                    FramePacer pacing;
+                    FrameMeter rate;
+                    const auto period=1000000000ll/hz;
+                    auto now=1000000000ll;
+                    for(unsigned i=0;i<3*hz;++i){
+                        const auto next=pacing.schedule(now,mode.hz);
+                        check(next>=now&&next<=now+period);
+                        if(mode.counter)rate.sample(next);
+                        now=next+(sync?period:period/3);
+                    }
+                    check(rate.rate==(counter?hz:0));
+                    now+=3*period;
+                    check(pacing.schedule(now,hz)==now);
+                    now+=5000000000ll;
+                    check(pacing.schedule(now,hz)==now&&pacing.schedule(now+1,hz)==now+period);
+                }
                 UiViewport ui(d);
                 const auto close=[](float a,float b){return std::abs(a-b)<.001f;};
                 check(close(d.ui_dpi()/96.f*1080,float(height))&&close(ui.x(960),960)&&close(ui.y(540),540));

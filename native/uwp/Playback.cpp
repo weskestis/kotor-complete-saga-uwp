@@ -179,6 +179,8 @@ struct Playback::Impl {
     std::string warning,area;
     std::unique_ptr<media::Movie> film;
     media::Picture image;
+    // Monotonic across clips, even if two first frames share a timestamp.
+    std::uint64_t imageRevision=0;
     std::deque<media::Picture> waiting;
     using Clock=std::chrono::steady_clock;
     Clock::time_point last{};
@@ -244,7 +246,7 @@ struct Playback::Impl {
         movie_audio.collect();
         auto present=[&](){
             while(!waiting.empty()&&waiting.front().at<=time){
-                image=std::move(waiting.front());waiting.pop_front();
+                image=std::move(waiting.front());waiting.pop_front();++imageRevision;
             }
         };
         // Bink pictures depend on earlier frames. Decode all of them but
@@ -257,7 +259,7 @@ struct Playback::Impl {
                 if(!silent_movie)movie_audio.submit(engine.Get(),std::move(chunk),.9f*video_gain);
             });
             if(!eof){
-                if(frame.at<=time)image=std::move(frame);
+                if(frame.at<=time){image=std::move(frame);++imageRevision;}
                 else waiting.push_back(std::move(frame));
             }
         }
@@ -410,6 +412,7 @@ float Playback::speech_time(float fallback)const{
     return static_cast<float>(position);
 }
 const media::Picture* Playback::picture()const{return p->image.bgra.empty()?nullptr:&p->image;}
+std::uint64_t Playback::picture_revision()const{return p->imageRevision;}
 const std::string& Playback::warning()const{return p->warning;}
 void Playback::cue(Session& s,const std::string& ref){
     if(!s.media||!p->engine||ref.empty())return;

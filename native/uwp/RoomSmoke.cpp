@@ -6,6 +6,9 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -49,7 +52,7 @@ struct TestMotion final:k1::Motion {
 
 static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* context, k1::RoomView& view,
                                  k1::RoomCamera camera, UINT w, UINT h,
-                                 const std::vector<k1::Instance>* objects=nullptr) {
+                                 const std::vector<k1::Instance>* objects=nullptr,bool classic=false) {
     D3D11_TEXTURE2D_DESC t{};
     t.Width = w;
     t.Height = h;
@@ -64,7 +67,7 @@ static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* cont
     t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     t.BindFlags = 0;
     need(SUCCEEDED(device->CreateTexture2D(&t, nullptr, staging.GetAddressOf())), "Test staging texture");
-    view.draw(context, target.Get(), w, h, camera,objects);
+    view.draw(context, target.Get(), w, h, camera,objects,classic);
     context->CopyResource(staging.Get(), output.Get());
     std::vector<Pixel> pixels(w * h);
     D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -73,6 +76,84 @@ static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* cont
         std::memcpy(&pixels[y * w], static_cast<const unsigned char*>(mapped.pData) + y * mapped.RowPitch, w * sizeof(Pixel));
     context->Unmap(staging.Get(), 0);
     return pixels;
+}
+
+// Time completed D3D work on the software device only. All samples use
+// the same opaque wall and translucent panel. Resource allocation, first
+// frame, UI drawing, texture readback and presentation are outside timing.
+static void display_probe(ID3D11Device* device,ID3D11DeviceContext* context,k1::RoomView& view){
+    using Clock=std::chrono::steady_clock;
+    D3D11_QUERY_DESC eventDesc{D3D11_QUERY_EVENT,0};
+    ComPtr<ID3D11Query> fence;
+    need(SUCCEEDED(device->CreateQuery(&eventDesc,&fence)),"Completion query");
+    auto finish=[&](){
+        context->End(fence.Get());
+        context->Flush();
+        HRESULT hr;
+        while((hr=context->GetData(fence.Get(),nullptr,0,0))==S_FALSE)std::this_thread::yield();
+        need(hr==S_OK,"Frame completion");
+    };
+    for(UINT h:{720u,1080u,1440u,2160u}){
+        const UINT w=h/9*16;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=w;desc.Height=h;
+        desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> output,staging;
+        ComPtr<ID3D11RenderTargetView> target;
+        need(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&output)),"Timing texture");
+        need(SUCCEEDED(device->CreateRenderTargetView(output.Get(),nullptr,&target)),"Timing target");
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        need(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&staging)),"Timing readback");
+        const auto wide=render(device,context,view,{},w,h);
+        for(bool classic:{false,true}){
+            auto draw=[&](bool paused,bool away=false){
+                k1::RoomCamera camera{};
+                if(away)camera.yaw=3.14159265f;
+                view.draw(context,target.Get(),w,h,camera,nullptr,classic,paused);
+            };
+            auto verify=[&](bool away){
+                context->CopyResource(staging.Get(),output.Get());
+                D3D11_MAPPED_SUBRESOURCE pixels{};
+                need(SUCCEEDED(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&pixels)),"Read frame");
+                const UINT inset=classic?w/8:0;
+                bool ok=true;
+                for(UINT y=0;y<h;++y){
+                    const auto row=reinterpret_cast<const Pixel*>(
+                        static_cast<const unsigned char*>(pixels.pData)+pixels.RowPitch*y);
+                    if(away)ok=ok&&row[w/2]!=wide[y*w+w/2];
+                    else ok=ok&&!std::memcmp(row+inset,wide.data()+y*w+inset,(w-2*inset)*sizeof(Pixel));
+                    if(classic)ok=ok&&row[0]!=wide[y*w]&&row[w-1]!=wide[y*w+w-1];
+                }
+                context->Unmap(staging.Get(),0);
+                need(ok,"Framing, pause background or resume mismatch");
+            };
+            auto median=[&](bool paused){
+                draw(paused);draw(paused);finish();
+                std::array<double,9> samples{};
+                for(auto& sample:samples){
+                    const auto start=Clock::now();
+                    draw(paused);
+                    finish();
+                    sample=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                }
+                std::sort(samples.begin(),samples.end());
+                return samples[samples.size()/2];
+            };
+            const auto scene=median(false);
+            verify(false);
+            const auto pause=median(true);
+            // Simulate an overlay overwriting the backbuffer. Change the
+            // camera to prove pause reuses the original image, then resume.
+            const float green[4]={0,1,0,1};
+            context->ClearRenderTargetView(target.Get(),green);
+            draw(true,true);verify(false);
+            draw(false,true);verify(true);
+            std::printf("WARP probe %ux%u %s live %.3f ms paused %.3f ms (median of 9)\n",
+                        w,h,classic?"4:3":"16:9",scene,pause);
+        }
+    }
 }
 
 int wmain(int argc, wchar_t** argv) try {
@@ -129,6 +210,7 @@ int wmain(int argc, wchar_t** argv) try {
     mesh.instances.resize(1);
     mesh.environment.video.push_back({{1,1,1},0,false});
     view.load(device.Get(),argv[1],mesh);
+    display_probe(device.Get(),context.Get(),view);
     const auto layered=frame();
     const auto redPixel=layered[80*240+60],mixPixel=layered[80*240+180];
     std::printf("Material probe %08x %08x\n",redPixel,mixPixel);
@@ -188,6 +270,10 @@ int wmain(int argc, wchar_t** argv) try {
     k1::RoomCamera monitor;
     monitor.effect=0;
     const auto filtered=frame(monitor);
+    const auto filteredClassic=render(device.Get(),context.Get(),view,monitor,240,160,nullptr,true);
+    for(int y=0;y<160;++y)
+        need(!std::memcmp(filtered.data()+y*240+30,filteredClassic.data()+y*240+30,180*sizeof(Pixel)),
+             "Classic monitor changed visible pixels");
     const auto grey=filtered[80*240+60]&0xffffffu;
     need(grey==0x262626u && frame()==layered,"Video effect or restoration");
     // Exercise the console target sizes on the same view. The color filter
@@ -299,6 +385,10 @@ int wmain(int argc, wchar_t** argv) try {
         view.load(device.Get(),argv[1],scene);
         const k1::RoomCamera overhead{0,0,4,0,-1.5707963f};
         auto projected=frame(overhead);
+        auto cropped=render(device.Get(),context.Get(),view,overhead,240,160,nullptr,true);
+        for(int y=0;y<160;++y)
+            need(!std::memcmp(projected.data()+y*240+30,cropped.data()+y*240+30,180*sizeof(Pixel)),
+                 "Pillarbox cropped the character shadow map");
         const auto at=68*240+139;
         const auto shadowRed=(projected[at]>>16)&255;
         scene.instances[0].visible=false;

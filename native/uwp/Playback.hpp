@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstdint>
 #include <memory>
 #include "ncs.hpp"
 #include <string>
@@ -29,6 +30,7 @@ public:
     float speech_level() const;
     float speech_time(float fallback) const;
     const media::Picture* picture() const;
+    std::uint64_t picture_revision() const;
     const std::string& warning() const;
 };
 }
