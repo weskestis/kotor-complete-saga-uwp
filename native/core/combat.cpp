@@ -3,8 +3,20 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace k1 {
+namespace {
+bool locked_object(const Entity& target) {
+    return target.locked&&(target.kind==ObjectKind::Door||target.kind==ObjectKind::Placeable);
+}
+// Preview the same HP change for the HUD before damage scripts run. An
+// ignored hit skips OnDamaged, while a hit absorbed by hardness still fires it.
+std::optional<int> hp_after_hit(const Campaign& game,const Entity& target,int amount) {
+    if(amount<=0||target.plot||(locked_object(target)&&!game.bashable(target.id)))return std::nullopt;
+    return std::max(target.min_one_hp?1:0,target.hp-std::max(0,amount-target.hardness));
+}
+}
 int Campaign::adjusted_damage(Id victim,int amount) const {
     if(amount<=0)return 0;
     if(!party_member(victim))return amount;
@@ -53,13 +65,11 @@ void Campaign::damage(Id victim,int amount,Id by,int type) {
     auto target=get(victim);
     if(!target||target->dying||amount<=0)return;
     target->last_enemy=by;
-    // Plot actors can enter combat before the scene removes their protection.
-    if(target->plot)return;
-    const bool lock=target->locked&&(target->kind==ObjectKind::Door||target->kind==ObjectKind::Placeable);
-    if(lock&&!bashable(victim))return;
+    const auto after=hp_after_hit(*this,*target,amount);
+    if(!after)return;
+    const bool lock=locked_object(*target);
     const int before=target->hp;
-    const auto floor=target->min_one_hp?1:0;
-    target->hp=std::max(floor,target->hp-std::max(0,amount-target->hardness));
+    target->hp=*after;
     target->last_damage_type=type;target->last_damager=by;target->last_damage=before-target->hp;
     bool dead=target->hp<=0;
     if(dead){target->dying=true;target->killed_by=by;target->target=0;}
@@ -281,8 +291,10 @@ void Campaign::tick_combat(float dt) {
             for(int i=0;i<sneak;++i)amount+=roll(6);
             amount=weapon.no_damage?0:defense.resist(std::max(1,amount),weapon.damage_type);
             amount=adjusted_damage(t->id,magic.absorb(t->id,amount,weapon.damage_type));
-            if(party_member(id)||party_member(t->id))
-                notification=e.name+" hit "+t->name+" for "+std::to_string(amount);
+            if(party_member(id)||party_member(t->id)){
+                const int after=hp_after_hit(*this,*t,amount).value_or(t->hp);
+                notification=e.name+" hit "+t->name+" for "+std::to_string(std::max(0,t->hp-after));
+            }
             if(attack_event)attack_event(id,t->id,e.last_attack_result,weapon.ranged,offhand);
             damage(t->id,amount,id,weapon.damage_type);
             if(!t->removed&&!t->dying)magic.on_hit(*this,id,t->id,weapon);

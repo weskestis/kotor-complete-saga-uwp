@@ -67,6 +67,22 @@ void synthetic() {
     auto info=vm.inspect(plain);
     check(info.instructions==10 && info.calls.size()==1 && info.calls[0]==0,"Script inspection");
 
+    // A cache hit still uses a fresh stack and handler. Replacing the
+    // program in a nested call cannot invalidate the outer execution.
+    VM reused(actions);
+    check(reused.run_cached(plain,42,inc).value.i==6,"Initial cached script");
+    auto other=plain;
+    other.at(28)=11; // change the first constant without changing the size
+    auto nested=reused.run_cached(plain,77,[&](const Call& c){
+        check(c.self==77&&c.args.at(0).i==5,"Cached script retained its old context");
+        check(reused.run_cached(other,42,inc).value.i==8,"Same-sized program reused stale code");
+        return Value::integer(12);
+    });
+    check(nested.value.i==12&&nested.steps==10,"Nested execution evicted the active program");
+    other.back()=255;
+    reject([&]{reused.run_cached(other,42,inc);});
+    check(reused.run_cached(plain,42,inc).value.i==6,"Rejected program poisoned cache");
+
     // Capture a global string plus a local integer, mutate the originals,
     // and resume twice with different owners after the source no longer exists.
     Continuation task;

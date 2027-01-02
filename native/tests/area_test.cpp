@@ -46,9 +46,6 @@ void exercise(const Session& source,const Chargen& actor,const std::string& code
     }
     if(!g.faults.empty())throw std::runtime_error(g.faults.begin()->first);
     for(const auto& [name,count]:g.missing){
-        // Some installed rockfall triggers reference an absent PC script.
-        // Keep these visible in the test report. Animation and sound have
-        // independent game-data checks in the inventory regression.
         std::cout<<code<<" missing resource "<<name<<" ("<<count<<")\n";
         ++result.unavailable;
     }

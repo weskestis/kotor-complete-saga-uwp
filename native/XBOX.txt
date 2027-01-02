@@ -1,4 +1,4 @@
-K1 Native   |   Xbox Developer Mode   |   x64   |   0.5.2.2
+K1 Native   |   Xbox Developer Mode   |   x64   |   0.6.0.0
 
 This is an in-development port for the English PC game. It requires your own
 game data. The installer and dependency contain no game files. Keep your
@@ -72,6 +72,11 @@ original game and earlier saves in their original location.
    target nor disabling sync forces a 120 Hz signal to your display.
    An unsupported mode can revert to the 1080p default.
 
+   The scene stays still behind paused menus. Check the counter during
+   movement and combat to judge gameplay speed. At the same resolution,
+   4:3 skips work behind the black bars. UI safe area changes only the
+   interface. It does not reduce the resolution of the world.
+
 5. Use the left stick to move and the right stick to look. Let the left
    stick return to center after entering a new area. Click the left
    stick for the map and the right stick for actions. Select a target with
@@ -94,6 +99,10 @@ original game and earlier saves in their original location.
    X uses an item. In containers, Y takes all, LB/RB switch between taking
    and giving, A moves the selected item and B closes the container.
    In conversations, up/down select a reply and A confirms.
+   After the Leviathan spacewalk, check each character's weapon. The
+   airlock removes weapons from both hands. Press Y to open inventory,
+   select the weapon and press A to equip it. Press B, switch characters
+   with Left or Right, then check the next party member.
 
 7. Press X at the title screen to continue the latest readable save.
    The five manual slots and autosave live in LocalState/Saves. Left/right

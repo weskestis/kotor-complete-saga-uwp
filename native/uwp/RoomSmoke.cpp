@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <thread>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -80,19 +79,13 @@ static std::vector<Pixel> render(ID3D11Device* device, ID3D11DeviceContext* cont
 
 // Time completed D3D work on the software device only. All samples use
 // the same opaque wall and translucent panel. Resource allocation, first
-// frame, UI drawing, texture readback and presentation are outside timing.
+// frame, full texture readback and presentation are outside
+// timing. A single pixel copy and blocking Map finish each batch without
+// polling the driver or yielding the thread for a scheduler timeslice.
 static void display_probe(ID3D11Device* device,ID3D11DeviceContext* context,k1::RoomView& view){
     using Clock=std::chrono::steady_clock;
-    D3D11_QUERY_DESC eventDesc{D3D11_QUERY_EVENT,0};
-    ComPtr<ID3D11Query> fence;
-    need(SUCCEEDED(device->CreateQuery(&eventDesc,&fence)),"Completion query");
-    auto finish=[&](){
-        context->End(fence.Get());
-        context->Flush();
-        HRESULT hr;
-        while((hr=context->GetData(fence.Get(),nullptr,0,0))==S_FALSE)std::this_thread::yield();
-        need(hr==S_OK,"Frame completion");
-    };
+    k1::ui::Overlay ui;
+    init_overlay(device,ui);
     for(UINT h:{720u,1080u,1440u,2160u}){
         const UINT w=h/9*16;
         D3D11_TEXTURE2D_DESC desc{};
@@ -100,14 +93,27 @@ static void display_probe(ID3D11Device* device,ID3D11DeviceContext* context,k1::
         desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
         desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
         desc.BindFlags=D3D11_BIND_RENDER_TARGET;
-        ComPtr<ID3D11Texture2D> output,staging;
+        ComPtr<ID3D11Texture2D> output,staging,pixel;
         ComPtr<ID3D11RenderTargetView> target;
         need(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&output)),"Timing texture");
         need(SUCCEEDED(device->CreateRenderTargetView(output.Get(),nullptr,&target)),"Timing target");
         desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         need(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&staging)),"Timing readback");
+        desc.Width=desc.Height=1;
+        need(SUCCEEDED(device->CreateTexture2D(&desc,nullptr,&pixel)),"Completion texture");
+        auto finish=[&](){
+            const D3D11_BOX box{w/2,h/2,0,w/2+1,h/2+1,1};
+            context->CopySubresourceRegion(pixel.Get(),0,0,0,0,output.Get(),0,&box);
+            D3D11_MAPPED_SUBRESOURCE tiny{};
+            need(SUCCEEDED(context->Map(pixel.Get(),0,D3D11_MAP_READ,0,&tiny)),"Frame completion");
+            context->Unmap(pixel.Get(),0);
+        };
         const auto wide=render(device,context,view,{},w,h);
+        k1::DisplayMode mode;
+        mode.width=w;mode.height=h;
+        bind_overlay(ui,output.Get(),mode.ui_dpi());
         for(bool classic:{false,true}){
+            mode.classic=classic;
             auto draw=[&](bool paused,bool away=false){
                 k1::RoomCamera camera{};
                 if(away)camera.yaw=3.14159265f;
@@ -129,30 +135,45 @@ static void display_probe(ID3D11Device* device,ID3D11DeviceContext* context,k1::
                 context->Unmap(staging.Get(),0);
                 need(ok,"Framing, pause background or resume mismatch");
             };
-            auto median=[&](bool paused){
-                draw(paused);draw(paused);finish();
-                std::array<double,9> samples{};
+            auto median=[&](bool paused,bool menu){
+                auto compose=[&](){
+                    draw(paused);
+                    if(!menu)return;
+                    ui.d2->BeginDraw();
+                    ui.begin_ui(mode);
+                    ui.pause_choices("Northern station",1,"Slot 5",true,true);
+                    ui.label(1000,314,38,k1::ui::paper,"Test character",750);
+                    ui.label(1000,387,28,k1::ui::mint,"Level 15       112000 XP",750);
+                    ui.status_line("","Display test");
+                    ui.finish_ui();
+                    k1::ui::check(ui.d2->EndDraw());
+                };
+                compose();compose();finish();
+                std::array<double,7> samples{};
+                constexpr int batch=4;
                 for(auto& sample:samples){
                     const auto start=Clock::now();
-                    draw(paused);
+                    for(int i=0;i<batch;++i)compose();
                     finish();
-                    sample=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                    sample=std::chrono::duration<double,std::milli>(Clock::now()-start).count()/batch;
                 }
                 std::sort(samples.begin(),samples.end());
                 return samples[samples.size()/2];
             };
-            const auto scene=median(false);
+            const auto scene=median(false,false);
             verify(false);
-            const auto pause=median(true);
+            const auto redraw=median(false,true);
+            const auto pause=median(true,true);
             // Simulate an overlay overwriting the backbuffer. Change the
             // camera to prove pause reuses the original image, then resume.
             const float green[4]={0,1,0,1};
             context->ClearRenderTargetView(target.Get(),green);
             draw(true,true);verify(false);
             draw(false,true);verify(true);
-            std::printf("WARP probe %ux%u %s live %.3f ms paused %.3f ms (median of 9)\n",
-                        w,h,classic?"4:3":"16:9",scene,pause);
+            std::printf("WARP probe %ux%u %s live %.3f ms menu-redraw %.3f ms menu-reuse %.3f ms (median of 7 x 4)\n",
+                        w,h,classic?"4:3":"16:9",scene,redraw,pause);
         }
+        ui.d2->SetTarget(nullptr);
     }
 }
 

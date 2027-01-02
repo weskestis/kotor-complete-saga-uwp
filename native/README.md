@@ -2,7 +2,17 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.5.2.2
+## Series X build 0.6.0.0
+
+A continuous controller regression created a new character and reached the light-side ending and the end of the credits. It never read a save. The test used the native simulation with the tomb and combat fixes, started on Normal, then selected Easy on Taris. It advanced dialogue, logged movie requests and skipped video and audio. Additional changes to pursuit, equipment, response timing and performance have separate regression tests. This is a desktop test of one story route.
+
+During scripted pauses in a conversation, choices now appear when the controls accept a reply. A successful equipment change clears an earlier equip warning. Scripted inventory transfers leave creature hides and natural weapons in their original slots. This preserves Canderous’s built-in regeneration through the Leviathan locker sequence.
+
+The renderer clips the masked columns in Classic mode while retaining the full shadow map. Both aspect ratios reuse the 3D image while a menu is paused. The UI continues to redraw at native resolution, and the room resumes when the menu closes. If there is insufficient memory for the extra texture, the normal render path stays active. Movies upload each new decoded frame once. Repeated NPC scripts can reuse a bounded cache of validated bytecode when the entire program matches.
+
+The stock Korriban tombs reference two rockfall scripts that are absent from the supplied PC installation. For those specific one-shot traps, the engine plays the installed roof-collapse sound and uses the activation clip from the trap model. A custom handler or an installed script still takes precedence. The fallback adds no guessed damage. Other missing trap scripts still produce diagnostics.
+
+Returning to a previously visited area now ends a cached enemy pursuit when the party reappears beyond both sight and hearing. Nearby threats, long-range scouts and fights between NPCs remain active. Combat notices now show how many hit points the target actually lost after hardness, protection and minimum health limits.
 
 Import checks both RIM files for all 117 English PC 1.03 modules. An opening-only folder or a missing later pair no longer hides a usable game archive or a complete recovery installation. Opening dialogue can resolve its shared script even if the next area is stored at the top level. Nonempty files in a manual installation are checked for presence, while the archive importer verifies file checksums during extraction.
 
@@ -21,7 +31,7 @@ The Undercity cleanup script now keeps its raw object tags off the HUD. This bui
 **Development status**  
 The current target supports character creation, scripted area changes, containers, party management, turn-based combat, equipment, level advancement, conversations, cinematics, journal, maps, stores, workbenches, Pazaak, swoop racing and turret sequences. These systems are still under test. The long controller regression plays the Endar Spire, crosses the bridge, uses the security terminal, takes the escape pod, enters the apartment complex on Taris and verifies the post-raid save. It skips movie playback and advances voice lines on a timer. Media and renderer tests run separately.
 
-Private controller testing reached both endings using successive saves across development builds. The dark-side route used Easy difficulty from the Leviathan and the light-side route used Normal. Both characters reached level 18. The app logic also replayed the final sequences from campaign saves with voice, video and a simulated output device, then returned to the title screen. Longer controller runs used accelerated dialogue and skipped movie playback. The command center tests cover a droid leading the party into the area, both party branches and the lightning scene.
+Earlier private controller tests reached both endings using successive saves across development builds. The dark-side route used Easy difficulty from the Leviathan and the light-side route used Normal. Both characters reached level 18. The app logic also replayed the final sequences from campaign saves with voice, video and a simulated output device, then returned to the title screen. Longer controller runs used accelerated dialogue and skipped movie playback. The command center tests cover a droid leading the party into the area, both party branches and the lightning scene.
 
 Compatibility tests loaded 629 development checkpoints across the first three save versions. The five early layouts that shared the version 1 header must match a single complete, validated structure. Saving a recovered slot writes the current format and preserves the previous valid file as a backup.
 
@@ -69,7 +79,7 @@ python3 native/tools/pack_pc.py /path/to/game /tmp/K1PC.k1pack
 K1_REFERENCE=/path/to/reconstruction bash native/test.sh /path/to/game /tmp/K1PC.k1pack --story
 ```
 
-Append `--areas` after `--story` to exercise the entry scripts and camera of each installed PC module in a fresh world. Each fixture runs up to ten seconds of simulated controller input. It stops at a movie or area transition and checks save and restore where permitted. For the original English data, Korriban can report a missing rockfall script. The independent trap tests check the available sound and animation. This sweep does not reproduce a consecutive campaign.
+Append `--areas` after `--story` to exercise the entry scripts and camera of each installed PC module in a fresh world. Each fixture runs up to ten seconds of simulated controller input. It stops at a movie or area transition and checks save and restore where permitted. The separate inventory tests exercise 16 Korriban rockfall placements across four tomb areas and verify their audio cues, animation timing and cleanup. This sweep does not reproduce a consecutive campaign.
 
 The optional story test uses controller input for the opening ship, a native save round trip and the first apartment raid. Separate level-20 encounter fixtures initialize the final area with gear, supplies and either prior story choice. These replay the fight and require all eight recovery phases, both ending routes, movie dispatch, credits and the return-to-title command. The test consumes movie events without rendering them. It does not test the intervening campaign or real hardware.
 

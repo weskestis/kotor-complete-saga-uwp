@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -91,11 +92,15 @@ struct Inspection {
 };
 class VM {
     const Actions& actions_;
+    std::map<std::size_t,std::shared_ptr<const Bytes>> programs_;
+    std::size_t program_bytes_=0, action_count_=0;
+    Result execute(std::shared_ptr<const Bytes>, Object, const Handler&, const Options&) const;
 public:
     explicit VM(const Actions& actions) : actions_(actions) {}
     VM(Actions&&) = delete;
     Inspection inspect(const Bytes& bytes) const;
     Result run(const Bytes& bytes, Object self, const Handler& handler, const Options& options = {}) const;
+    Result run_cached(Bytes bytes, Object self, const Handler& handler, const Options& options = {});
     Result resume(const Continuation& saved, Object self, const Handler& handler, const Options& options = {}) const;
 };
 } // namespace ncs

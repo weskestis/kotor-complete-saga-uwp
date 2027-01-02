@@ -48,11 +48,13 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
             float4 spriteColor : TEXCOORD3, bool clockwise : SV_IsFrontFace) : SV_Target
 {
     float3 viewer = eye.xyz - world;
-    float3 n = cross(ddx(world), ddy(world));
-    n *= rsqrt(max(dot(n, n), 1.0e-20));
-    if (dot(n, viewer) < 0) n = -n;
     // Keep an inspection path for earlier compact geometry-only imports.
-    [branch] if (tint.w < 0) return float4(n, dot(world - eye.xyz, forward.xyz));
+    [branch] if (tint.w < 0) {
+        float3 face = cross(ddx(world), ddy(world));
+        face *= rsqrt(max(dot(face,face),1.0e-20));
+        if (dot(face,viewer) < 0) face = -face;
+        return float4(face, dot(world - eye.xyz, forward.xyz));
+    }
     // The room triangles face out counterclockwise. Our two-sided raster
     // state reports clockwise triangles as front faces. For inset cameras
     // reject only the reverse side of nearby opaque room surfaces.
@@ -73,9 +75,19 @@ float4 main(float4 pixel : SV_Position, float3 world : TEXCOORD0,
         return 0;
     }
     [branch] if (surfaceMode.y > 0) return base * spriteColor;
-    if (dot(normal, normal) > .0001) n = normalize(normal);
-    if (dot(n, viewer) < 0) n = -n;
-    if (bump.w > 0)
+    // Static lightmapped walls often need no normal at all. Test only
+    // uniform material/frame flags so the derivatives stay quad coherent.
+    float3 n = 0;
+    bool needsNormal = rotation.z > 0 || shadowSource.z > 0 || weaponLights[1].w > 0 ||
+                       field.w >= 0 || features.z > 0;
+    [branch] if (needsNormal)
+    {
+        n = cross(ddx(world),ddy(world));
+        n *= rsqrt(max(dot(n,n),1.0e-20));
+        if (dot(normal,normal) > .0001) n = normalize(normal);
+        if (dot(n,viewer) < 0) n = -n;
+    }
+    if (needsNormal && bump.w > 0)
     {
         float3 dpdx = ddx(world), dpdy = ddy(world);
         float2 dx = ddx(uv.xy), dy = ddy(uv.xy);

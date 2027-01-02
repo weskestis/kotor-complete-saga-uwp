@@ -90,6 +90,35 @@ void test_inventory_pc(const std::filesystem::path& root){
  std::size_t modules=0, placed=0, templates=0, resolved=0;
  const auto origin=rules.choices.front();
  auto actor=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+ if(db->has("p_cand",2027)){
+  // Leviathan's locker script repeatedly transfers the first inventory
+  // item. Canderous' regeneration is a permanent hide, not loot.
+  Campaign g(db,Module{},actor,origin,"Test",looks.player(origin.profession,origin.gender));
+  const auto owner=g.add(g.module.spawn(ObjectKind::Creature,"p_cand",db.get()));
+  auto invoke=[&](const char* name,std::vector<ncs::Value> args){
+   ncs::Call c;c.name=name;c.self=owner;c.args=std::move(args);
+   return g.dispatch(c).object;
+  };
+  using V=ncs::Value;
+  auto equipped=[&](int slot){return invoke("GetItemInSlot",{V::integer(slot),V::obj(owner)});};
+  auto first=[&]{return invoke("GetFirstItemInInventory",{V::obj(owner)});};
+  auto next=[&]{return invoke("GetNextItemInInventory",{V::obj(owner)});};
+  const auto hide=equipped(17),weapon=equipped(4);
+  const auto after=g.add_item(owner,"g_i_medeqpmnt01");
+  require(hide && weapon && after && g.gear.stats(g,*g.get(owner)).regeneration>0);
+  auto visible=g.get(owner)->inventory;
+  visible.erase(std::remove(visible.begin(),visible.end(),hide),visible.end());
+  std::vector<Id> seen;
+  for(auto id=first();id;id=next())seen.push_back(id);
+  require(seen==visible && seen.back()==after && std::find(seen.begin(),seen.end(),weapon)!=seen.end());
+  for(auto id:visible){
+   require(first()==id);
+   invoke("GiveItem",{V::obj(id),V::obj(g.player)});
+   require(g.get(id)->owner==g.player && !g.get(id)->equipped);
+  }
+  require(!first() && !next() && equipped(17)==hide && g.get(hide)->owner==owner);
+  require(g.gear.stats(g,*g.get(owner)).regeneration>0);
+ }
  {
   // A Taris duelist can drop to 1 HP at blaster range. His damage
   // script clears his actions just before calling SurrenderToEnemies.
@@ -460,10 +489,11 @@ void test_inventory_pc(const std::filesystem::path& root){
   require(!field.get(id)->trap && field.get(foe)->hp<100 && field.faults.empty());
   require(field.get(id)->animation==trap_motion::activate && looks.model(field,*field.get(id)).body=="v_mnfrag");
  }
- if(std::filesystem::exists(root/"modules"/"korr_m37aa.rim")&&db->has("v_mndeadfall_2",2002)){
+ for(const std::string code:{"korr_m37aa","korr_m38aa","korr_m38ab","korr_m39aa"}){
+  if(!std::filesystem::exists(root/"modules"/(code+".rim"))||!db->has("v_mndeadfall_2",2002))continue;
   // Keep the tomb's actual GIT footprints, templates and scene, without
   // the quest scripts or NPCs. Verify one-shot behavior for both models.
-  auto tomb=load_module(root,"korr_m37aa",db.get());
+  auto tomb=load_module(root,code,db.get());
   Module area;area.area=tomb.area;
   for(const auto& e:tomb.objects)if(e.kind==ObjectKind::Trigger&&e.trap&&(e.trap_type==12||e.trap_type==13))
    area.objects.push_back(e);
@@ -483,6 +513,10 @@ void test_inventory_pc(const std::filesystem::path& root){
    require(looks.model(g,e).body.empty());
    pc.pose=e.pose;pc.pose.x-=2;
    g.move_to(e.pose.x,e.pose.y,e.pose.z,0);
+   // The native handler must have the clip lifetime before the renderer
+   // creates a rig. The generic hidden-trap bound is 15 seconds.
+   if(e.trap_type==12)require(e.anim_time>13.f&&e.anim_time<13.2f);
+   else require(e.anim_time>9.8f&&e.anim_time<9.9f);
    session.refresh();
    require(!e.trap&&e.animation==trap_motion::activate&&!g.sound_queue.empty()&&g.sound_queue.back()=="pl_rooffall");
    auto it=std::find(session.actors.begin(),session.actors.end(),id);
@@ -491,8 +525,7 @@ void test_inventory_pc(const std::filesystem::path& root){
    const auto& instance=session.geometry.instances.at(index);
    require(instance.clip=="activate"&&!instance.loop);
    require(session.specs.at(index).body==(e.trap_type==12?"v_mndeadfall_2":"v_mndeadfall_1"));
-   if(e.trap_type==12)require(e.anim_time>13.f&&e.anim_time<13.2f);
-   else require(e.anim_time>9.8f&&e.anim_time<9.9f);
+   require(session.geometry.rigs.at(index).motion->duration("activate")==e.anim_time);
    require(std::any_of(session.geometry.emitters.begin(),session.geometry.emitters.end(),[&](const auto& fx){
     return fx.object==static_cast<int>(index)&&fx.activation&&!fx.activation->empty();
    }));
@@ -500,11 +533,12 @@ void test_inventory_pc(const std::filesystem::path& root){
    g.move_to(e.pose.x,e.pose.y,e.pose.z,0);
   }
   require(pc.hp==hp&&g.sound_queue.size()==4&&g.faults.empty());
-  require(g.missing["Trap script k_kor_rocks01"]==2&&g.missing["Trap script k_kor_rocks02"]==2);
+  require(g.missing.empty());
   for(int i=0;i<61;++i)g.tick(.25f);
   session.refresh();
   for(const auto& [id,e]:g.entities)if(e.kind==ObjectKind::Trigger)
    require(looks.model(g,e).body.empty()&&std::find(session.actors.begin(),session.actors.end(),id)==session.actors.end());
+  if(code!="korr_m37aa")continue;
   // An explicit OnTrapTriggered occupies the handler slot instead of
   // also running the trap-type script. Use a stock no-op script.
   auto& customized=g.entities.at(g.find("k_kor_rockfall1"));
@@ -512,7 +546,19 @@ void test_inventory_pc(const std::filesystem::path& root){
   auto count=g.scripts_run;
   pc.pose=customized.pose;pc.pose.x-=2;
   g.move_to(customized.pose.x,customized.pose.y,customized.pose.z,0);
-  require(!customized.trap&&g.scripts_run==count+1&&g.missing["Trap script k_kor_rocks01"]==2);
+  require(!customized.trap&&g.scripts_run==count+1&&g.missing.empty()&&g.sound_queue.size()==5);
+  // A replacement NCS wins even if its name matches the native fallback.
+  g.move_to(customized.pose.x-2,customized.pose.y,customized.pose.z,0);
+  customized.trap=true;customized.on_trap="default";
+  g.module.files[{"k_kor_rocks01",2010}]=db->read("k_def_disturb01",2010);
+  g.move_to(customized.pose.x,customized.pose.y,customized.pose.z,0);
+  require(!customized.trap&&g.scripts_run==count+2&&g.missing.empty()&&g.sound_queue.size()==6);
+  // An unrelated template with a missing script must still be diagnosed.
+  g.move_to(customized.pose.x-2,customized.pose.y,customized.pose.z,0);
+  g.module.files.erase({"k_kor_rocks01",2010});
+  customized.trap=true;customized.resref="other_template";
+  g.move_to(customized.pose.x,customized.pose.y,customized.pose.z,0);
+  require(!customized.trap&&g.missing.at("Trap script k_kor_rocks01")==1&&g.sound_queue.size()==7);
   auto def=std::find_if(tomb.objects.begin(),tomb.objects.end(),[](const auto& e){
    return e.kind==ObjectKind::Trigger&&e.trap&&e.trap_type==1;
   });

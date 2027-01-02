@@ -39,6 +39,47 @@ void test_campaign_pc(const std::filesystem::path& root) {
         require(pc.dying&&ally.dying&&!g.can_save(),"Total party defeat");
     }
     {
+        // Return through a different door while a companion is carrying
+        // the party. A cached pursuer must not keep the whole area in combat.
+        const auto origin=rules.choices.front();
+        auto hero=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+        Campaign g(db,Module{},hero,origin,"Test",look.player(origin.profession,origin.gender));
+        g.begin();
+        ObjectSpawn actor;actor.hp=actor.max_hp=20;
+        const auto ally=g.add(actor),guard=g.add(actor);
+        g.story.party.push_back(ally);
+        ObjectSpawn door;door.kind=ObjectKind::Waypoint;door.tag="return_here";door.pose.x=30;
+        g.add(door);
+        const auto home=g.code;
+        g.attack(guard,ally);
+        g.enter_module(Module{},"other",{});
+        g.damage(g.player,1000,0);
+        g.enter_module(Module{},home,door.tag);
+        require(!g.get(guard)->target&&!g.get(guard)->last_enemy&&!g.get(ally)->last_enemy,
+                "Cached pursuit survived distant re-entry");
+        for(int i=0;i<21;++i)g.tick(.25f);
+        require(!g.get(g.player)->dying&&g.get(g.player)->hp==1,"Distant pursuit prevented party recovery");
+
+        // Re-enter with everyone conscious. The regular guard is still
+        // out of range, but another guard is nearby and a scout sees farther.
+        g.attack(guard,ally);
+        actor.pose.x=10;
+        const auto nearby=g.add(actor);
+        g.attack(nearby,g.player);
+        actor.pose.x=0;actor.perception_range=10;
+        const auto scout=g.add(actor);
+        g.attack(scout,g.player);
+        actor.perception_range=11;
+        const auto a=g.add(actor),b=g.add(actor);
+        g.attack(a,b);
+        g.enter_module(Module{},"other",{});
+        g.enter_module(Module{},home,door.tag);
+        require(!g.get(guard)->target&&!g.get(guard)->last_enemy,"Distant pursuit persisted with healthy party");
+        require(g.get(nearby)->target==g.player&&g.get(scout)->target==g.player&&g.get(g.player)->last_enemy==scout,
+                "Local pursuit lost on re-entry");
+        require(g.get(a)->target==b&&g.get(b)->target==a,"Unrelated NPC duel interrupted on re-entry");
+    }
+    {
         // A moving NPC must enter a thin scripted region exactly once,
         // even if the whole width is traversed in one simulation step.
         auto origin=rules.choices.at(2);
@@ -133,6 +174,49 @@ void test_campaign_pc(const std::filesystem::path& root) {
         g.tick(.05f);
         require(pc.last_attack_result==9&&g.magic.stats(pc.id).temporary_hp<40&&
                 g.magic.stats(enemy.id).temporary_hp==40,"Reflected shot charged the wrong shield");
+    }
+    {
+        // The Sith base transformer has hardness 5. Compare the displayed
+        // damage with the HP lost, even on protected and finishing hits.
+        auto base=load_module(root,"tar_m09aa",db.get());
+        auto transformer=base.find("tar09_transformer");
+        require(transformer&&transformer->hardness==5,"Missing Sith base transformer");
+        auto origin=rules.choices.front();
+        auto hero=new_character(rules,origin.profession,rules.classes[origin.profession].recommended);
+        Campaign g(db,Module{},hero,origin,"Tester",look.player(origin.profession,origin.gender));
+        g.begin();
+        auto& pc=g.entities.at(g.player);
+        auto hit=[&](Entity& target){
+            target.pose=pc.pose;target.pose.x+=1;target.pose.dir_x=-1; // no sneak dice
+            target.cooldown=100;
+            const int before=target.hp;
+            g.attack(pc.id,target.id);
+            for(int i=0;i<20;++i){
+                pc.cooldown=0;pc.last_attack_result=0;
+                g.tick(.05f);
+                if(pc.last_attack_result==4)continue;
+                const auto loss=before-target.hp;
+                require(g.notification==pc.name+" hit "+target.name+" for "+std::to_string(loss),
+                        "Combat notification disagrees with actual HP lost");
+                return loss;
+            }
+            throw std::runtime_error("No hit landed in combat notification test");
+        };
+        auto& device=g.entities.at(g.add(*transformer));
+        pc.abilities[Str]=10;
+        require(hit(device)==0&&device.last_damager==pc.id,"Hardness did not absorb an unarmed hit");
+        pc.abilities[Str]=22;
+        const auto loss=hit(device); // 1d3 + 6 strength - 5 hardness
+        require(loss>=2&&loss<=4&&loss==device.last_damage,"Partial hardness mitigation");
+        ObjectSpawn door;door.kind=ObjectKind::Door;door.hp=door.max_hp=10;door.locked=door.key_required=true;
+        require(hit(g.entities.at(g.add(door)))==0,"Protected door took damage");
+        ObjectSpawn actor;actor.hp=actor.max_hp=2;actor.min_one_hp=true;
+        auto& foe=g.entities.at(g.add(actor));
+        require(hit(foe)==1,"Minimum HP ignored");
+        foe.min_one_hp=false;foe.plot=true;
+        require(hit(foe)==0&&foe.last_damage==1,"Protected actor lost HP or damage history");
+        foe.plot=false;
+        require(hit(foe)==1&&foe.dying,"Finishing hit did not use remaining HP");
     }
     {
         // Opening another character's door must not borrow the player's

@@ -6,9 +6,8 @@
 #pragma comment(lib,"d2d1.lib")
 #pragma comment(lib,"dwrite.lib")
 
-static void overlay_test(ID3D11Device* device,ID3D11DeviceContext* context){
+static void init_overlay(ID3D11Device* device,k1::ui::Overlay& g){
     using namespace k1::ui;
-    Overlay g;
     ComPtr<IDXGIDevice> dx;
     check(device->QueryInterface(IID_PPV_ARGS(&dx)));
     ComPtr<ID2D1Factory1> factory;
@@ -17,6 +16,24 @@ static void overlay_test(ID3D11Device* device,ID3D11DeviceContext* context){
     check(factory->CreateDevice(dx.Get(),&d2device));
     check(d2device->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE,&g.d2));
     g.init_text();
+}
+
+static void bind_overlay(k1::ui::Overlay& g,ID3D11Texture2D* output,float dpi){
+    using namespace k1::ui;
+    ComPtr<IDXGISurface> surface;
+    check(output->QueryInterface(IID_PPV_ARGS(&surface)));
+    ComPtr<ID2D1Bitmap1> bitmap;
+    auto options=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE),dpi,dpi);
+    check(g.d2->CreateBitmapFromDxgiSurface(surface.Get(),&options,&bitmap));
+    g.d2->SetTarget(bitmap.Get());
+    g.d2->SetDpi(dpi,dpi);
+}
+
+static void overlay_test(ID3D11Device* device,ID3D11DeviceContext* context){
+    using namespace k1::ui;
+    Overlay g;
+    init_overlay(device,g);
     // Long strings must be shortened to a single row without spilling
     // behind the price, scrollbar or adjacent row.
     DWRITE_TEXT_METRICS metrics{};
@@ -36,15 +53,7 @@ static void overlay_test(ID3D11Device* device,ID3D11DeviceContext* context){
         desc.Usage=D3D11_USAGE_STAGING;
         desc.BindFlags=0;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         check(device->CreateTexture2D(&desc,nullptr,&staging));
-        ComPtr<IDXGISurface> surface;
-        check(output.As(&surface));
-        ComPtr<ID2D1Bitmap1> bitmap;
-        const float dpi=mode.ui_dpi();
-        auto options=D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET|D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(desc.Format,D2D1_ALPHA_MODE_IGNORE),dpi,dpi);
-        check(g.d2->CreateBitmapFromDxgiSurface(surface.Get(),&options,&bitmap));
-        g.d2->SetTarget(bitmap.Get());
-        g.d2->SetDpi(dpi,dpi);
+        bind_overlay(g,output.Get(),mode.ui_dpi());
         for(bool classic:{false,true})for(unsigned margin:{100u,95u,90u})for(int page:{0,1}){
             mode.classic=classic;mode.safe_percent=margin;
             g.d2->BeginDraw();

@@ -668,8 +668,29 @@ Inspection VM::inspect(const Bytes& b) const {
 
 Result VM::run(const Bytes& b,Object self,const Handler& handler,const Options& options) const {
     validate(b,actions_,nullptr);
+    return execute(std::make_shared<const Bytes>(b),self,handler,options);
+}
+
+Result VM::run_cached(Bytes b,Object self,const Handler& handler,const Options& options) {
+    // Heartbeats and perception handlers often execute the same large program.
+    // Size is only an index. Compare every byte before reusing the validated
+    // copy, including when a different module overrides a script of that size.
+    const Size length=b.size();
+    const auto found=programs_.find(length);
+    if(action_count_==actions_.size()&&found!=programs_.end()&&*found->second==b)
+        return execute(found->second,self,handler,options);
+    validate(b,actions_,nullptr);
+    auto program=std::make_shared<const Bytes>(std::move(b));
+    if(action_count_!=actions_.size()||programs_.size()>=256||length>max_program-program_bytes_){
+        programs_.clear();
+        program_bytes_=0;action_count_=actions_.size();
+    }
+    if(programs_.insert_or_assign(length,program).second)program_bytes_+=length;
+    return execute(std::move(program),self,handler,options);
+}
+
+Result VM::execute(std::shared_ptr<const Bytes> program,Object self,const Handler& handler,const Options& options) const {
     // Executing a command can unload the module that owns the source bytes.
-    auto program=std::make_shared<const Bytes>(b);
     Runner runner(actions_,self,handler,options,*program);
     runner.code=std::move(program);
     return runner.execute();

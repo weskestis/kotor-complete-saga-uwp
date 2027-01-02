@@ -129,9 +129,12 @@ void Control::items(const Buttons& p){
         }else{
             auto player=g.get(g.leader);
             const auto mask=item->equipped&&!p.rb?0:g.gear.slot(g,*player,*item,p.rb);
-            if(!mask&&!item->equipped){message("Cannot equip this item");return;}
+            constexpr auto invalid="Cannot equip this item";
+            constexpr auto unmet="Equipment requirements not met";
+            if(!mask&&!item->equipped){message(invalid);return;}
             g.equip(player->id,id,mask);
-            if(item->equipped!=mask){message("Equipment requirements not met");return;}
+            if(item->equipped!=mask){message(unmet);return;}
+            if(toast==invalid||toast==unmet){toast.clear();timeout=0;}
             g.sound_queue.push_back("gui_invselect");
         }
         refresh_list();s.refresh();
@@ -814,9 +817,10 @@ void Control::step(const Buttons& p,float dt) {
     if(!g.movies.empty())return;
     if(g.talk.cursor.active) {
         auto& t=g.talk;
-        auto count=t.responses.size();
-        t.selected=cycle(t.selected,count,int(p.down)-int(p.up));
-        if((p.a||p.x)&&!t.paused)g.reply(t.selected);
+        if(!t.paused){
+            t.selected=cycle(t.selected,t.responses.size(),int(p.down)-int(p.up));
+            if(p.a||p.x)g.reply(t.selected);
+        }
     }else if(s.mini.active()){
         if(p.menu)open(Panel::Pause);
         else s.mini.tick(dt,std::clamp(p.side+p.yaw,-1.f,1.f),std::clamp(p.forward+p.pitch,-1.f,1.f),p.held||p.a);

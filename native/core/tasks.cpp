@@ -34,6 +34,30 @@ void animate_trap(Entity& trap,int animation,double now){
     // renderer shortens this bound to the actual MDL clip length.
     trap.anim_time=15.f;
 }
+void activate_trap(Campaign& game,Entity& trap,const std::string& sound){
+    if(!sound.empty()&&game.sound_queue.size()<64)game.sound_queue.push_back(sound);
+    animate_trap(trap,trap_motion::activate,game.now);
+}
+bool native_rockfall(Campaign& game,Entity& trap,const TwoDA& table,
+                     const std::string& script,const std::string& sound){
+    // The PC tombs provide one-shot emitter models and a roof collapse
+    // sound, but neither NCS. The ordinary mine script handles types 0–11.
+    if(trap.kind!=ObjectKind::Trigger||!trap.trap_once)return false;
+    const auto& model=table.get(trap.trap_type,"model");
+    const bool first=script=="k_kor_rocks01"&&model=="v_mndeadfall_1"&&
+        (trap.resref=="k_kor_rockfalltr"||trap.resref=="k_kor_deadrocktr");
+    const bool second=script=="k_kor_rocks02"&&model=="v_mndeadfall_2"&&trap.resref=="k_kor_rockfall2";
+    if((!first&&!second)||!game.db->has(sound,4))return false;
+    // A hidden trigger has no rig yet. Give it the actual clip lifetime
+    // from the first simulation tick, including before a save or redraw.
+    std::size_t budget=4*1024*1024;
+    const auto clip=motion::load_hook(*game.db,model,{},budget);
+    const auto length=motion::duration(clip,"activate");
+    if(!(length>0))return false;
+    activate_trap(game,trap,sound);
+    trap.anim_time=length;
+    return true;
+}
 bool overlaps(const ObjectSpawn& area,const Pose& p){
     if(!area.contains(p.x,p.y))return false;
     // GIT trigger polygons describe a footprint. Their edit-plane height
@@ -699,14 +723,13 @@ void Campaign::trigger_trap(Entity& trap,Entity& subject){
     const bool fallback=trap.on_trap.empty()||trap.on_trap=="default";
     if(static_cast<unsigned>(trap.trap_type)<table.rows()){
         const auto& noise=table.get(trap.trap_type,"explosionsound");
-        if(!noise.empty()&&sound_queue.size()<64)sound_queue.push_back(noise);
-        animate_trap(trap,trap_motion::activate,now);
-        if(fallback){
-            // The PC loader chooses one handler. Some stock rockfalls
-            // have sound and an activation clip but no compiled script.
-            const auto& script=table.get(trap.trap_type,"trapscript");
-            if(!script.empty()&&module.has(script,2010,db.get()))run(script,trap.id,{subject.id});
-            else if(!script.empty())++missing["Trap script "+script];
+        const auto& script=table.get(trap.trap_type,"trapscript");
+        const bool compiled=fallback&&!script.empty()&&module.has(script,2010,db.get());
+        const bool absent=fallback&&!script.empty()&&!compiled;
+        if(!absent||!native_rockfall(*this,trap,table,script,noise)){
+            activate_trap(*this,trap,noise);
+            if(compiled)run(script,trap.id,{subject.id});
+            if(absent)++missing["Trap script "+script];
         }
     }
     if(!fallback)run(trap.on_trap,trap.id,{subject.id});

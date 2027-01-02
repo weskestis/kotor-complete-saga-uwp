@@ -219,6 +219,7 @@ private:
     double next_heartbeat=0;
     int depth=0;
     bool began=false;
+    ncs::VM vm{actions};
     void populate();
     int execute(std::string script,Id self, EventInfo event, ncs::Continuation resume={},
                 std::vector<Id>* timer_removals=nullptr);

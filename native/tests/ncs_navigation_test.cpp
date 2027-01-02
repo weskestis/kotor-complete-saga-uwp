@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "campaign.hpp"
+#include "control.hpp"
 #include "navigation.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -26,6 +28,43 @@ void test_navigation_pc(const std::filesystem::path& root){
         Position feet{78.f,75.f,.75f};
         check(corridor.snap(feet)&&corridor.move(feet,5,0)&&feet.x>82.9f&&
               corridor.move(feet,-5,0)&&feet.x<78.1f,"Tomb corridor interior seam blocked passage");
+    }
+    if(std::filesystem::exists(root/"modules"/"unk_m41aa.rim")){
+        // The reunion prepares three replies while Carth is still walking.
+        // Drive its real trigger and dialogue without other beach encounters.
+        auto beach=load_module(root,"unk_m41aa",db.get());
+        std::erase_if(beach.objects,[](const ObjectSpawn& e){
+            return e.kind!=ObjectKind::Waypoint&&e.tag!="unk41_fincs";
+        });
+        beach.on_load=beach.on_enter=beach.on_client_enter=beach.on_start="";
+        Session s;s.database=db;s.rules=rules;s.appearance=std::make_unique<Appearance>(*db);
+        s.game=std::make_unique<Campaign>(db,std::move(beach),hero,origin,"Test",130);
+        auto& scene=*s.game;
+        scene.code="unk_m41aa";scene.story.numbers["g_finalchoice"]=2;
+        ObjectSpawn npc;npc.hp=npc.max_hp=100;npc.tag="carth";
+        npc.pose=scene.entities.at(scene.find("carthstart")).pose;
+        scene.add(npc);
+        for(auto tag:{"jolee","juhani"}){
+            npc.tag=tag;scene.story.party.push_back(scene.add(npc));
+        }
+        scene.begin();
+        scene.run("k_punk_fincs_en",scene.find("unk41_fincs"),{scene.player});
+        s.refresh(true);
+        Control pad(s);
+        auto& talk=scene.talk;
+        for(int i=0;i<400&&talk.cursor.entry!=38;++i){
+            Buttons b;b.a=talk.cursor.active&&!talk.paused;pad.step(b,.05f);
+        }
+        check(talk.paused&&talk.cursor.entry==38&&talk.responses.size()==3&&talk.cursor.replies.front()==56,
+              "Missing pending reunion replies");
+        const auto line=talk.revision;
+        for(int i=0;i<80;++i)pad.step({},.05f);
+        Buttons early;early.down=early.a=true;pad.step(early,.05f);
+        check(talk.paused&&!talk.selected&&talk.revision==line,"Input changed a hidden reunion reply");
+        for(int i=0;i<200&&talk.paused;++i)pad.step({},.05f);
+        check(!talk.paused&&talk.revision==line,"Reunion restarted or failed to resume");
+        Buttons choose;choose.a=true;pad.step(choose,.05f);
+        check(talk.cursor.entry==43&&scene.faults.empty(),"First available reply did not advance the reunion");
     }
     if(std::filesystem::exists(root/"modules"/"unk_m43aa.rim")){
         // Enter the settlement after accepting the prisoner's rescue.

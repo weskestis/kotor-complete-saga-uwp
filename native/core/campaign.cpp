@@ -225,10 +225,24 @@ void Campaign::enter_module(Module next,std::string name,std::string waypoint) {
     if(arrival.fade_out&&arrival.at+arrival.seconds<=now)
         fades.push_back({now,.35f,arrival.r,arrival.g,arrival.b,false});
     code=std::move(destination);module=std::move(next);
+    const bool returning=persistent.contains(code);
     populate();
     Pose pose=module.entry;
     if(auto e=get(find(waypoint)))pose=e->pose;
     for(auto id:story.party)if(auto e=get(id)){e->pose=pose;e->target=0;}
+    // All party members arrive at the same waypoint. Retire cached pursuit
+    // beyond both sight and hearing before entry scripts issue new orders.
+    // World geometry is not bound yet, so use the full authored ranges.
+    if(returning)for(auto& [id,e]:entities){
+        if(e.kind!=ObjectKind::Creature||!e.active||e.dying||e.removed||
+           !e.target||party_member(id)||!party_member(e.target))continue;
+        const int row=e.perception_range>=8&&e.perception_range<=13?e.perception_range:11;
+        const int radius=std::max(ranges.integer(row,"primaryrange",20),ranges.integer(row,"secondaryrange",20));
+        if(std::hypot(e.pose.x-pose.x,e.pose.y-pose.y,e.pose.z-pose.z)<=radius)continue;
+        if(auto other=get(e.target);other&&other->last_enemy==id)other->last_enemy=0;
+        if(party_member(e.last_enemy))e.last_enemy=0;
+        e.target=0;
+    }
     began=false;begin();
 }
 void Campaign::report(const std::string& error) {
@@ -275,8 +289,7 @@ int Campaign::execute(std::string script,Id self,EventInfo event,ncs::Continuati
             }
             return dispatch(cmd);
         };
-        ncs::VM vm(actions);
-        auto result=resume?vm.resume(resume,self,handler):vm.run(module.read(running,2010,db.get()),self,handler);
+        auto result=resume?vm.resume(resume,self,handler):vm.run_cached(module.read(running,2010,db.get()),self,handler);
         answer=result.value.i;
     } catch(const std::exception& e) { report(e.what()); }
     --depth;running=std::move(before);context=prior;

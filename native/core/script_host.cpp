@@ -735,7 +735,13 @@ ncs::Value Campaign::dispatch(const ncs::Call& c) {
     if(n=="GetFirstItemInInventory"||n=="GetNextItemInInventory"){
         auto e=who(0);if(!e)return V::obj(0);
         auto& index=iterators[e->id];if(n=="GetFirstItemInInventory")index=0;
-        return V::obj(index<e->inventory.size()?e->inventory[index++]:0);
+        // Natural weapons and hides belong to the creature. Keep them
+        // accessible via GetItemInSlot, out of scripted inventory transfers.
+        while(index<e->inventory.size()){
+            auto item=get(e->inventory[index++]);
+            if(item&&item->equipped<0x4000)return V::obj(item->id);
+        }
+        return V::obj(0);
     }
     if(n=="GetItemStackSize"||n=="GetNumStackedItems")return answer(who(0)?who(0)->item.stack:0);
     if(n=="SetItemStackSize"){if(auto e=who(0))e->item.stack=std::max(0,num(1));return done;}

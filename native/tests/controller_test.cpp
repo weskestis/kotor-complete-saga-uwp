@@ -92,6 +92,12 @@ void test_controller_pc(const std::filesystem::path& root){
     need(pad.panel==Panel::Container&&pad.list.size()>=4,"Loot interaction");
     press(&Buttons::y);press(&Buttons::y);
     need(pad.panel==Panel::Inventory,"Open inventory");
+    // A failed bumper equip on a medpac must not persist after the next
+    // successful equip, even if both happen within the toast timeout.
+    for(std::size_t i=0;i<pad.list.size()&&
+        g.get(pad.list.at(pad.row))->resref!="g_i_medeqpmnt01";++i)press(&Buttons::down);
+    press(&Buttons::rb);
+    need(pad.toast=="Cannot equip this item"&&pad.timeout>0,"Non-equipment warning");
     for(auto slot:{2u,16u}){
         for(std::size_t i=0;i<pad.list.size();++i){
             auto item=g.get(pad.list.at(pad.row));
@@ -101,6 +107,7 @@ void test_controller_pc(const std::filesystem::path& root){
         bool equipped=false;
         for(auto id:pad.list)if(g.entities.at(id).equipped==slot)equipped=true;
         need(equipped,"Equip from locker");
+        need(pad.toast!="Cannot equip this item"||!pad.timeout,"Stale equipment warning");
     }
     press(&Buttons::b);wait(450);
     need(g.story.party.size()==2,"Companion did not join");
