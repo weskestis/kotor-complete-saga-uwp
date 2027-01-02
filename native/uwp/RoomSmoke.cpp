@@ -1,5 +1,6 @@
 // Host-only test. The synthetic planes and readback code are never packaged.
 #include "RoomView.hpp"
+#include "FrameWait.hpp"
 #include "geometry.hpp"
 #include "animation.hpp"
 #include "materials.hpp"
@@ -177,6 +178,31 @@ static void display_probe(ID3D11Device* device,ID3D11DeviceContext* context,k1::
     }
 }
 
+// Measure the actual Windows wait path separately from drawing and DXGI.
+// The host can be preempted, so only early wakeups fail the check.
+static void wait_probe(){
+    using Wait=k1::FrameWait;
+    for(unsigned hz:{60u,120u}){
+        for(bool request:{false,true}){
+            Wait wait(request);
+            k1::FramePacer pacing;
+            std::array<long long,60> late{};
+            const auto start=Wait::now();
+            wait.until(pacing.schedule(start,hz));
+            for(auto& delay:late){
+                const auto due=pacing.schedule(Wait::now(),hz);
+                wait.until(due);
+                delay=Wait::now()-due;
+                need(delay>=0,"Frame wait returned early");
+            }
+            const auto elapsed=Wait::now()-start;
+            std::sort(late.begin(),late.end());
+            std::printf("Frame wait %u target %s %.2f ticks/s p95 late %.3f ms worst %.3f ms (no GPU or Present)\n",
+                hz,wait.precise()?"precise":"standard",6.0e10/elapsed,late[56]/1.0e6,late.back()/1.0e6);
+        }
+    }
+}
+
 int wmain(int argc, wchar_t** argv) try {
     need(argc == 2, "Pass the unpacked package root");
     ComPtr<ID3D11Device> device;
@@ -184,6 +210,7 @@ int wmain(int argc, wchar_t** argv) try {
     need(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
              nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "WARP unavailable");
 
+    wait_probe();
     overlay_test(device.Get(),context.Get());
 
     // An asymmetrical near panel to the right and a larger, farther wall.

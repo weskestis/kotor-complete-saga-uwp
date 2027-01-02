@@ -2,6 +2,8 @@
 #include "profile.hpp"
 #include "display.hpp"
 #include "runtime_log.hpp"
+#include "frame_sample.hpp"
+#include "movie_time.hpp"
 #include <fstream>
 #include <stdexcept>
 namespace {
@@ -9,6 +11,28 @@ void check(bool valid){if(!valid)throw std::runtime_error("Local profile test fa
 }
 void test_profile(const std::filesystem::path& scratch){
     using namespace k1;
+    // A decoder can still have pictures queued when the last audio sample
+    // has already played. Also exercise silent files and audio catching up.
+    check(movie_time(1.,1.,false,.05,.4)==1.4);
+    check(movie_time(1.,1.,true,.05,.4)==1.);
+    check(movie_time(1.,-1.,false,.5,.2)==1.5);
+    check(movie_time(2.,1.,true,.05,.4)==2.);
+    check(movie_time(2.,3.,false,.05,.4)==3.);
+    check(movie_time(1.,-1.,false,.05,20.)==2.);
+    FrameSample trace;
+    check(!trace.rate()&&!trace.p95()&&!trace.worst());
+    check(!trace.push(1)&&!trace.push(11)&&trace.count==1);
+    check(!trace.push(10)&&trace.count==0);
+    check(!trace.push(9000000000ll)&&trace.count==0);
+    trace.interrupt();
+    check(!trace.push(10)&&!trace.push(1500000010));
+    check(!trace.push(3000000010)&&!trace.push(4500000010));
+    check(trace.push(5100000010)&&trace.worst()==1500000&&trace.p95()==1500000);
+    trace.interrupt();
+    check(trace.finished&&trace.count==4&&trace.worst()==1500000);
+    trace.reset();
+    for(int i=0;i<768;++i)check(!trace.push(1+i*1000));
+    check(trace.push(768001)&&trace.worst()==1);
     RuntimeLog log;
     log.begin(scratch,1,2,3,4);
     log.mark("Ready");
@@ -108,6 +132,22 @@ void test_profile(const std::filesystem::path& scratch){
                     const auto mode=DisplayMode::from(options);
                     check(mode.hz==hz&&mode.interval==unsigned(sync)&&mode.counter==bool(counter)&&
                           mode.height==height&&mode.classic==d.classic&&mode.safe_percent==d.safe_percent);
+                    trace.reset();
+                    for(unsigned i=0;i<=hz*5;++i){
+                        // One 4 ms late frame and recovery, with the first
+                        // and last presentation still exactly 5 s apart.
+                        const auto t=1+i*1000000000ll/hz+(i==10?4000000:0);
+                        check(trace.push(t)==(i==hz*5));
+                    }
+                    check(!trace.push(6500000000ll)&&trace.rate()==hz&&trace.count==hz*5);
+                    check(trace.p95()==(hz==60?16667u:8333u)&&trace.worst()==trace.p95()+4000);
+                    char line[224]{};
+                    trace.describe(line,mode,sync?hz:0,sync);
+                    std::string report=line;
+                    check(report.find(mode.classic?"4:3":"16:9")!=std::string::npos);
+                    check(report.find(sync?"Hz":"refresh=unknown")!=std::string::npos);
+                    check(report.find("appFPS="+std::to_string(hz))!=std::string::npos);
+                    check(report.find("max=")!=std::string::npos);
                     FramePacer pacing;
                     FrameMeter rate;
                     const auto period=1000000000ll/hz;

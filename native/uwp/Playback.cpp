@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Playback.hpp"
+#include "movie_time.hpp"
 #include "profile.hpp"
 #include "session.hpp"
 #include "voice_level.hpp"
@@ -239,8 +240,7 @@ struct Playback::Impl {
             // continues to consume PCM at the device rate during long frames.
             const auto played=movie_audio.position();
             const auto elapsed=std::chrono::duration<double>(Clock::now()-last).count();
-            if(played>=0 && (!eof||movie_audio.active()))time=std::max(time,played);
-            else time=std::max(played,time+std::min(1.,std::max(double(dt),elapsed)));
+            time=movie_time(time,played,played>=0&&movie_audio.active(),dt,elapsed);
         }
         last=Clock::now();
         movie_audio.collect();

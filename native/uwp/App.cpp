@@ -10,7 +10,8 @@
 #include "profile.hpp"
 #include "display.hpp"
 #include "Overlay.hpp"
-#include <thread>
+#include "FrameWait.hpp"
+#include "frame_sample.hpp"
 #include "install.hpp"
 #include <atomic>
 #include "pack.hpp"
@@ -301,6 +302,8 @@ struct Lab {
         if(rumble_left>0){vibrate();rumble_left=0;}
     }
     void interrupt(){
+        sample.interrupt();pacer={};meter={};refresh={};
+        shown_slot=k1::SaveSlots::count;
         if(page!=Page::Game&&page!=Page::Replay&&page!=Page::Settings){playback.pause(true);return;}
         silence();playback.pause(true);interrupted=true;
     }
@@ -316,19 +319,14 @@ struct Lab {
             else rumble_left-=dt;
         }
     }
+    k1::FrameWait frame_wait;
+    k1::FrameSample sample;
     k1::FramePacer pacer;
     k1::FrameMeter meter;
     k1::RefreshMeter refresh;
     bool apply_mode=false;
-    static std::int64_t nanos(){
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
-    }
     void pace(){
-        using namespace std::chrono;
-        auto now=nanos();
-        const auto goal=pacer.schedule(now,screen->display.hz);
-        if(goal-now>1200000)std::this_thread::sleep_for(nanoseconds(goal-now-800000));
-        while(nanos()<goal)std::this_thread::yield();
+        frame_wait.until(pacer.schedule(k1::FrameWait::now(),screen->display.hz));
     }
     void reduce_mode(){
         k1::DisplayMode::safe_mode(profile);
@@ -349,10 +347,18 @@ struct Lab {
     bool deferred_save=false;
     k1::SaveSlots slots;
     bool recent=false;
+    unsigned shown_slot=k1::SaveSlots::count;
+    bool shown_present=false;
+    // Display hint only. Save and load actions still probe both files.
+    bool pause_slot_present(){
+        if(shown_slot!=slot){shown_present=has_save();shown_slot=slot;}
+        return shown_present;
+    }
     unsigned confirm_slot=0;
     float confirm_left=0;
     fs::path save_file() const {return k1::SaveSlots::path(local/"Saves",slot);}
     void refresh_slots(){
+        shown_slot=k1::SaveSlots::count;
         slots.clear();recent=k1::SaveSlots::any(local/"Saves");confirm_slot=0;confirm_left=0;
     }
     const k1::SaveSlots::Slot& slot_info(){return slots.inspect(state->database,local/"Saves",slot);}
@@ -367,6 +373,7 @@ struct Lab {
             log.mark(automatic?"Autosave written":"Slot written");
             if(!automatic)tell("Game saved in slot "+to_string(slot));
         }catch(const std::exception& e){
+            shown_slot=k1::SaveSlots::count;
             log.mark("Save error");
             tell(string(automatic?"Autosave failed. ":"Save failed. ")+e.what());
         }
@@ -719,7 +726,7 @@ struct Lab {
             playback.tick(*state,dt);
         }
         if(last_area!=g.code){
-            last_area=g.code;deferred_save=true;
+            last_area=g.code;deferred_save=true;sample.interrupt();
             log.mark("Area loaded");
         }
         if(deferred_save&&play->panel==Panel::Play&&!state->mini.active()&&g.can_save()){
@@ -777,6 +784,7 @@ struct Lab {
         }
     }
     void step(){
+        if(page!=Page::Game||!play||play->panel!=Panel::Pause)shown_slot=k1::SaveSlots::count;
         auto p=input();
         if(page!=Page::Game||!play||play->panel!=Panel::Pause||interrupted||!connected||
            p.lb||p.rb)confirm_left=0;
@@ -1096,7 +1104,7 @@ struct Lab {
             g.choice(listX,listY+stride*float(i-start),listWidth,text,n==i,enabled);
         };
         if(p==Panel::Pause){
-            g.pause_choices(state->location,n,slot_name(),slot&&game.can_save(),has_save());
+            g.pause_choices(state->location,n,slot_name(),slot&&game.can_save(),pause_slot_present());
             g.label(1000,314,38,paper,pc->name,750);
             g.label(1000,387,28,mint,"Level "+to_string(pc->level())+"       "+to_string(pc->xp)+" XP",750);
             g.label(1000,462,27,dim,"Credits      "+to_string(game.get(game.player)->credits),750);
@@ -1403,7 +1411,7 @@ struct Lab {
                     reduce_mode();
                     return false;
                 }
-                apply_mode=false;meter={};pacer={};refresh={};
+                apply_mode=false;meter={};pacer={};refresh={};sample.reset();
                 log.mark("Render height",wanted.height);
                 log.mark(wanted.classic?"4:3 UI percent":"16:9 UI percent",wanted.safe_percent);
                 log.mark(wanted.interval?"Synced target":"Unsynced target",wanted.hz);
@@ -1459,7 +1467,7 @@ struct Lab {
                 k1::PartySightline view;
                 if(page==Page::Game)view.follow(*state,{camera.x,camera.y,camera.z});
                 g.rooms.draw(g.ctx.Get(),g.target.Get(),g.display.width,g.display.height,camera,&state->geometry.instances,
-                             g.display.classic,page==Page::Game&&play->paused()&&!credits.active());
+                             g.display.classic,page==Page::Game&&(play->paused()||interrupted)&&!credits.active());
             }
         }catch(const std::exception& e){
             // Buffer uploads can detect removal before DXGI Present.
@@ -1512,7 +1520,8 @@ struct Lab {
         hr=g.chain->Present(g.display.interval,0);
         if(hr==S_OK&&g.display.counter){
             const auto before=meter.start;
-            meter.sample(nanos());
+            const auto now=k1::FrameWait::now();
+            meter.sample(now);
             if(before!=meter.start){
                 DXGI_FRAME_STATISTICS stats{};
                 LARGE_INTEGER freq{};
@@ -1520,7 +1529,17 @@ struct Lab {
                     refresh.sample(stats.SyncQPCTime.QuadPart,stats.SyncRefreshCount,freq.QuadPart);
                 else refresh={};
             }
-        }
+            if(!sample.finished){
+                if(page!=Page::Game||!play||interrupted||play->paused()||credits.active()||
+                   movie_handoff||playback.picture()||play->fade>0||state->game->talk.cursor.active)
+                    sample.interrupt();
+                else if(sample.push(now)){
+                    char line[224]{};
+                    sample.describe(line,g.display,refresh.hz,frame_wait.precise());
+                    log.mark(line);
+                }
+            }
+        }else sample.interrupt();
         if(FAILED(hr)&&!g.display.conservative()){
             log.mark("Presentation rejected",hr);
             reduce_mode();return false;

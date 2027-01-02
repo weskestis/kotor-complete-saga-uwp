@@ -1,4 +1,4 @@
-K1 Native   |   Xbox Developer Mode   |   x64   |   0.6.0.0
+K1 Native   |   Xbox Developer Mode   |   x64   |   0.6.0.1
 
 This is an in-development port for the English PC game. It requires your own
 game data. The installer and dependency contain no game files. Keep your
@@ -71,6 +71,13 @@ original game and earlier saves in their original location.
    timing data, Hz shows the measured refresh rate. Neither a 120 FPS
    target nor disabling sync forces a 120 Hz signal to your display.
    An unsupported mode can revert to the 1080p default.
+
+   For a local measurement, turn the frame counter on and press B to
+   apply Options. Play uninterrupted for at least six seconds, outside
+   menus, dialogue and movies. In LocalState/K1Startup.txt, find Gameplay.
+   appFPS measures completed app frames. refresh can be unknown. p95 is
+   the interval that 95% of frames met. max is the longest interval.
+   Both are in microseconds. Apply Options again to take another sample.
 
    The scene stays still behind paused menus. Check the counter during
    movement and combat to judge gameplay speed. At the same resolution,

@@ -2,7 +2,11 @@
 
 This branch adapts subsystems of the PC reconstruction for a native x64 UWP AppContainer. The campaign reads the player's English GOG 1.03 installation. The app does not launch the PC executable, require a Win32 desktop companion or use Boxedwine.
 
-## Series X build 0.6.0.0
+## Series X build 0.6.0.1
+
+The 60 and 120 FPS targets use a high-resolution waitable timer when available. A standard wait remains available if timer creation or scheduling fails. Windows tests time both wait paths separately from rendering. A paused or disconnected controller can reuse the scene, and drawing the pause menu no longer queries the selected save file on every frame. Loading and overwriting still check the installation directly. The movie clock continues through a silent tail if the audio queue ends before the last frame.
+
+With the frame counter enabled, applying Options arms a single five-second gameplay sample in LocalState/K1Startup.txt. The measurement uses consecutive successful Present calls. Entering a menu, movie, conversation, fade, area change or interruption restarts an incomplete sample. The line contains display settings, the application frame rate, the 95th percentile and longest frame intervals in microseconds, and the measured refresh rate when available. It stays on the device. Hardware measurements are still needed.
 
 A continuous controller regression created a new character and reached the light-side ending and the end of the credits. It never read a save. The test used the native simulation with the tomb and combat fixes, started on Normal, then selected Easy on Taris. It advanced dialogue, logged movie requests and skipped video and audio. Additional changes to pursuit, equipment, response timing and performance have separate regression tests. This is a desktop test of one story route.
 
